@@ -1,11 +1,13 @@
 import { CAPSULE, CARD_GRID, PageHeader } from "../home/PageHeader";
 import { CARD_BOX } from "../home/ProjectCard";
 import { useEffect, useState } from "react";
-import { FileUp, FolderOpen, LayoutTemplate, Pencil, Plus, Trash2 } from "lucide-react";
+import { FileUp, FolderOpen, LayoutTemplate, Pencil, Plus, Trash2, Users } from "lucide-react";
 import { exportTemplate, importTemplate, loadTemplates, openSaveTemplate, startFromTemplate, trashTemplate, useTemplates } from "../../lib/templates";
 import { projectDuration, useEditor } from "../../lib/store";
 import { TRASH } from "../../lib/system";
-import type { TemplateInfo } from "../../lib/types";
+import { useTeamHome } from "../../lib/teamHome";
+import { useTeams } from "../../lib/teams";
+import type { Team, TemplateInfo } from "../../lib/types";
 import { Button, Menu, gridKeys, type MenuEntry } from "../ui";
 import { TemplateCard } from "./TemplateCard";
 
@@ -13,12 +15,14 @@ type MenuState = { template: TemplateInfo; at: { x: number; y: number }; keyboar
 
 const BUILT_IN = "A template made by Nuzky stays as it is.";
 
-function items(template: TemplateInfo): MenuEntry[] {
+function items(template: TemplateInfo, teams: Team[]): MenuEntry[] {
   const own = template.builtIn ? BUILT_IN : null;
+  const share = teams.map((team) => ({ label: teams.length > 1 ? team.name : `Share with ${team.name}…`, run: () => useTeamHome.setState({ sharing: { team: team.id, ids: [template.id], all: 1 } }) }));
   const broken = template.error ? "This file can't be opened." : null;
   return [
     { label: "Start a video", icon: <Plus size={15} />, keys: "Enter", run: () => startFromTemplate(template), disabled: broken },
     { label: "Save to a file…", icon: <FileUp size={15} />, run: () => void exportTemplate(template), disabled: broken },
+    ...(share.length > 1 ? [{ label: "Share with a team", icon: <Users size={15} />, submenu: share, disabled: own ?? broken }] : share.map((entry) => ({ ...entry, icon: <Users size={15} />, disabled: own ?? broken }))),
     { label: "Rename", icon: <Pencil size={15} />, keys: "F2", run: () => useTemplates.setState({ renaming: template.id }), disabled: own ?? broken },
     "separator",
     { label: `Move to ${TRASH}`, icon: <Trash2 size={15} />, danger: true, run: () => void trashTemplate(template), disabled: own },
@@ -26,9 +30,13 @@ function items(template: TemplateInfo): MenuEntry[] {
 }
 
 /** Templates as cards in one Tab stop; the arrow keys move by where they sit. */
-function Grid({ templates, label }: { templates: TemplateInfo[]; label: string }) {
+export function TemplateGrid({ templates, label }: { templates: TemplateInfo[]; label: string }) {
   const [focused, setFocused] = useState<string | null>(null);
   const [menu, setMenu] = useState<MenuState | null>(null);
+  const views = useTeams((s) => s.view?.teams);
+  const shown = useTeams((s) => s.shown);
+  // While the home screen shows a team, its own is the one meant.
+  const teams = (views ?? []).filter(({ team, sync }) => sync.state !== "blocked" && (!shown || team.id === shown)).map(({ team }) => team);
   const tabStop = templates.some((t) => t.id === focused) ? focused : templates[0]?.id;
 
   return (
@@ -47,7 +55,7 @@ function Grid({ templates, label }: { templates: TemplateInfo[]; label: string }
       </div>
       {menu && (
         <Menu
-          items={items(menu.template)}
+          items={items(menu.template, teams)}
           at={menu.at}
           label={menu.template.name}
           keyboard={menu.keyboard}
@@ -71,7 +79,7 @@ export function TemplatesSection({ title, className = "" }: { title: string; cla
   return (
     <section aria-label="Templates" hidden={!list?.length} className={className}>
       <h2 className={heading}>{title}</h2>
-      <Grid templates={list ?? []} label="Templates" />
+      <TemplateGrid templates={list ?? []} label="Templates" />
     </section>
   );
 }
@@ -122,14 +130,14 @@ export function TemplatesPage() {
             <section aria-label="Your templates">
               <h2 className={heading}>Yours</h2>
               {mine.length > 0 ? (
-                <Grid templates={mine} label="Your templates" />
+                <TemplateGrid templates={mine} label="Your templates" />
               ) : (
                 <p className="max-w-[440px] text-[13px] text-muted">None yet. Save a finished project here, and your next video starts with its titles, music and cuts.</p>
               )}
             </section>
             <section aria-label="Templates made by Nuzky">
               <h2 className={heading}>Made by Nuzky</h2>
-              <Grid templates={nuzky} label="Templates made by Nuzky" />
+              <TemplateGrid templates={nuzky} label="Templates made by Nuzky" />
             </section>
           </div>
         )}

@@ -153,6 +153,13 @@ The values are in `src/index.css`.
 - A question, warning or failure sits between a dialog's scrolling form and its footer, so it stays in view.
 - An empty state is one centred block of icon, title and line, without a frame.
 
+**Teams**
+
+- A square mark with an initial is a team, a circle is a person.
+- In a video of a team, the team's things come first under its mark and name, the person's own wait folded behind Show, and Nuzky's own come last. Every tool a panel has without a team stays.
+- Someone in no team sees nothing of teams but New team in Settings › Account.
+- What a change does to everyone in the team is said before it happens, by the team's name: "Accept for the team", "Add to Alpine Co.".
+
 **Other people's work**
 
 - A service or an AI agent shows its own mark, never a stand-in icon. Without a mark in `src/components`, show only its name.

@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { pickFiles } from "./pick";
 import { api } from "./api";
 import { makeProjects, newProjectFromDraft, openProject, refreshLibrary, useLibrary } from "./library";
+import { inShownTeam } from "./teams";
 import { blobUrl, toast, useEditor } from "./store";
 import { stored } from "./stored";
 import type { CapCutDraft, LibraryProject } from "./types";
@@ -79,7 +80,7 @@ export function openDraft(draft: CapCutDraft, again = false) {
     async () => {
       useCapCut.setState({ opening: draft.path });
       try {
-        return await api.openCapCutDraft(draft.path);
+        return await api.openCapCutDraft(draft.path, inShownTeam());
       } finally {
         useCapCut.setState({ opening: null });
       }
@@ -96,7 +97,7 @@ export function openDraft(draft: CapCutDraft, again = false) {
 /** Makes a project of each draft while the home screen or setup stays; a toast says how it went. The drafts stay as they were. */
 export async function bringOverDrafts(drafts: CapCutDraft[]) {
   if (useEditor.getState().aiRun) return toast({ kind: "warning", text: "An AI agent is editing, so the CapCut drafts were not brought over. Open them from CapCut drafts once it is done." });
-  const failures = await makeProjects(drafts.map((draft) => () => api.openCapCutDraft(draft.path)));
+  const failures = await makeProjects(drafts.map((draft) => () => api.openCapCutDraft(draft.path, inShownTeam())));
   await welcomeClosed();
   const made = drafts.length - failures.size;
   const count = `${made} CapCut ${made === 1 ? "draft" : "drafts"}`;

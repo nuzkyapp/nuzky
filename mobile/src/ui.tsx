@@ -178,14 +178,18 @@ type RowProps = {
   onPress?: () => void;
   /** Pressing it does something here instead of opening another screen. */
   acts?: boolean;
+  /** It deletes or leaves something. */
+  danger?: boolean;
   disabled?: boolean;
+  /** Why it cannot be pressed now, which pressing it says. */
+  reason?: string | null;
   toggle?: { value: boolean; onChange: (value: boolean) => void };
   right?: ReactNode;
   style?: StyleProp<ViewStyle>;
 };
 
 /** A setting with its value beside it, or under it where the system's text is too large for both on a line. */
-export function Row({ Icon, label, detail, value, onPress, acts, disabled, toggle, right, style }: RowProps) {
+export function Row({ Icon, label, detail, value, onPress, acts, danger, disabled, reason, toggle, right, style }: RowProps) {
   const stacked = useWindowDimensions().fontScale >= LARGE_TEXT;
   const plain = !onPress && !toggle && !right;
   const end = (
@@ -199,10 +203,10 @@ export function Row({ Icon, label, detail, value, onPress, acts, disabled, toggl
     </>
   );
   const body = (
-    <View accessible={plain} style={[styles.row, detail || stacked ? styles.rowTall : null, disabled && styles.dimmed, style]}>
-      {Icon && <Icon size={18} color={color.muted} />}
+    <View accessible={plain} style={[styles.row, detail || stacked ? styles.rowTall : null, (disabled || !!reason) && styles.dimmed, style]}>
+      {Icon && <Icon size={18} color={danger ? color.danger : color.muted} />}
       <View style={[styles.rowText, stacked && styles.rowStacked]}>
-        <Text style={styles.rowLabel}>{label}</Text>
+        <Text style={[styles.rowLabel, danger && { color: color.danger }]}>{label}</Text>
         {detail && <Text style={styles.rowDetail}>{detail}</Text>}
         {stacked && end}
       </View>
@@ -217,10 +221,10 @@ export function Row({ Icon, label, detail, value, onPress, acts, disabled, toggl
       accessibilityRole="button"
       accessibilityLabel={label}
       accessibilityValue={value ? { text: value } : undefined}
-      accessibilityHint={detail}
-      accessibilityState={{ disabled }}
+      accessibilityHint={reason ?? detail}
+      accessibilityState={{ disabled: disabled || !!reason }}
       disabled={disabled}
-      onPress={onPress}>
+      onPress={() => (reason ? sayWhy(reason) : onPress())}>
       {body}
     </Pressable>
   );

@@ -28,6 +28,9 @@ import {
   Upload,
   X,
   SwatchBook,
+  House,
+  UserRound,
+  Users,
 } from "lucide-react";
 import { followPointer } from "../../lib/drag";
 import { addDraftFolder, findDrafts, useCapCut } from "../../lib/capcut";
@@ -43,6 +46,7 @@ import {
   duplicateProject,
   fold,
   matches,
+  makePersonal,
   moveToCollection,
   newProject,
   openProject,
@@ -71,7 +75,7 @@ import { FormatShape } from "../FormatShape";
 import { useEditor } from "../../lib/store";
 import { formatLength } from "../../lib/time";
 import { quotedAfter } from "../../lib/transcript";
-import type { NearbyProject, Collection, LibraryProject, Said } from "../../lib/types";
+import type { NearbyProject, Collection, LibraryProject, Said, Team } from "../../lib/types";
 import { JobIndicator } from "../TopBar";
 import { AiRunCapsule } from "../AiRunCapsule";
 import { ExportCapsule } from "../ExportCapsule";
@@ -96,6 +100,13 @@ import { ArrivingCard, CopyingLine } from "./Nearby";
 import { keyLabel } from "../settings/KeysPane";
 import { useSyncedLabel } from "../settings/AccountPane";
 import { TRASH } from "../../lib/system";
+import { ended, forgetLeft, hasTeams, listedIn, loadTeamItems, openTeamHome, teamOf, useTeams, waitingProposals } from "../../lib/teams";
+import { openNewTeam, teamDialogOpen } from "../../lib/teamHome";
+import { HomeTeamSwitcher } from "../TeamSwitcher";
+import { ItemPane, closeItem } from "../team/ItemPane";
+import { TeamHome, TeamTemplates, useTeamTemplates } from "../team/TeamHome";
+import { TeamMark } from "../team/TeamMark";
+import { talkBlocked, useTalkBlocked } from "../../lib/teamVideo";
 
 type MenuState = { items: MenuEntry[]; at: { x: number; y: number; align?: "start" | "end"; above?: boolean }; label: string; keyboard: boolean; back: HTMLElement | null; /** The card it acts on. */ target?: string };
 
@@ -120,14 +131,17 @@ function toggleStyleChat() {
 
 function AiButton() {
   const working = useAgent((s) => s.status !== "idle");
-  const open = useStyle((s) => s.chatOpen);
-  const title = `${open ? "Close the AI" : "Talk about your style with the AI"} (${systemKey("Ctrl+J")})`;
+  const blocked = useTalkBlocked();
+  const open = useStyle((s) => s.chatOpen) && !blocked;
+  const title = blocked ?? `${open ? "Close the AI" : "Talk about your style with the AI"} (${systemKey("Ctrl+J")})`;
   return (
     <Button
       variant={open ? "accent" : "ghost"}
       pill
       aria-pressed={open}
-      title={working ? `${title}. It is still working.` : title}
+      disabled={!!blocked}
+      disabledReason={blocked ?? undefined}
+      title={working && !blocked ? `${title}. It is still working.` : title}
       onClick={toggleStyleChat}
       className={`h-[34px] gap-[7px] font-medium! ${open ? "px-3.5" : "w-[94px] px-0 text-fg/[.87]! shadow-[inset_0_0_0_1px_rgb(255_255_255/.08)] hover:text-fg!"}`}
     >
@@ -140,15 +154,21 @@ function AiButton() {
 /** The AI beside Your style: what the creator says there is about their style. */
 function StyleChat() {
   const panel = useRef<HTMLElement>(null);
-  return <AiPanel about="style" panelRef={panel} className="w-[340px] shrink-0" onClose={() => useStyle.setState({ chatOpen: false })} />;
+  return <AiPanel about="style" panelRef={panel} className="mr-2 w-[340px] shrink-0" onClose={() => useStyle.setState({ chatOpen: false })} />;
 }
 
 export function Home() {
-  const projects = useLibrary((s) => s.projects);
+  const all = useLibrary((s) => s.projects);
+  const team = useTeams((s) => teamOf(s.view, s.shown)?.team ?? null);
+  const teamTab = useTeams((s) => s.tab);
+  const teamItem = useTeams((s) => s.item);
+  const projects = useMemo(() => all?.filter((p) => listedIn(p, team?.id ?? null)) ?? null, [all, team?.id]);
   const collections = useLibrary((s) => s.collections);
   const filter = useLibrary((s) => s.filter);
   const page = useLibrary((s) => s.page);
-  const chatOpen = useStyle((s) => s.chatOpen);
+  usePageOfTeam(team?.id ?? null);
+  const talk = useTalkBlocked();
+  const chatOpen = useStyle((s) => s.chatOpen) && !talk;
   const sort = useLibrary((s) => s.sort);
   const selection = useLibrary((s) => s.selection);
   const loadError = useLibrary((s) => s.loadError);
@@ -186,11 +206,14 @@ export function Home() {
   }, [handed]);
 
   const collectionOf = (id: string | null) => collections.find((c) => c.id === id);
-  const inView = useMemo(() => (projects ?? []).filter((p) => filter === "all" || p.collection === filter), [projects, filter]);
-  const sorted = useMemo(() => (sort === "name" ? [...inView].sort((a, b) => byName.compare(a.name, b.name)) : inView), [inView, sort]);
   const searching = query.trim().length > 0;
+  // A search from the palette goes through all projects, whoever they are for.
+  const pool = searching && filter === "all" ? all : projects;
+  const inView = useMemo(() => (pool ?? []).filter((p) => filter === "all" || p.collection === filter), [pool, filter]);
+  const sorted = useMemo(() => (sort === "name" ? [...inView].sort((a, b) => byName.compare(a.name, b.name)) : inView), [inView, sort]);
   const found = useMemo(() => (searching ? sorted.filter((p) => matches(p, query, collections)) : sorted), [sorted, searching, query, collections]);
-  const firstRun = filter === "all" && !searching && onlyPristine(projects, current);
+  const fresh = filter === "all" && !searching && onlyPristine(projects, current);
+  const firstRun = fresh && !team;
   const hits = useMemo(
     () => (said.result && said.query === query ? said.result.hits.filter((h) => inView.some((p) => p.path === h.path)) : []),
     [said, query, inView],
@@ -264,6 +287,16 @@ export function Home() {
         run: () => openSaveTemplate(p),
         disabled: many ? "Save one project at a time." : (reason ?? (p.durationUs > 0 ? null : "The project has nothing on its timeline.")),
       },
+      ...(p.team && p.teamLeft
+        ? [
+            {
+              label: many ? `Make ${sel.length} personal` : "Make it personal",
+              icon: <UserRound size={15} />,
+              disabled: reason,
+              run: () => void makePersonal((useLibrary.getState().projects ?? []).filter((x) => sel.includes(x.path) && x.team && x.teamLeft)),
+            },
+          ]
+        : []),
       { label: "Show in folder", icon: <Folder size={15} />, run: () => void showInFolder(p.path), disabled: many ? "Show one project at a time." : null },
       "separator",
       {
@@ -369,7 +402,7 @@ export function Home() {
   // Keys of the home screen: Esc clears the search or goes back to the editor, typing opens the palette.
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
-      if (menu || useEditor.getState().launcherOpen || useLibrary.getState().pendingSwitch || document.querySelector("dialog[open]") || useStyle.getState().learnOpen || useTemplates.getState().saving || useSetup.getState().open) return;
+      if (menu || useEditor.getState().launcherOpen || useLibrary.getState().pendingSwitch || document.querySelector("dialog[open]") || teamDialogOpen() || useStyle.getState().learnOpen || useTemplates.getState().saving || useSetup.getState().open) return;
       const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
       // The style page's fields take what is typed.
       const style = useLibrary.getState().page === "style";
@@ -378,6 +411,7 @@ export function Home() {
       if (e.key === "Escape" && !typing) {
         if (searching) setQuery("");
         else if (useLibrary.getState().selection.length > 0) select([]);
+        else if (useLibrary.getState().page === "team" && useTeams.getState().item) closeItem();
         else showEditor();
       } else if (mod && (key === "k" || key === "f")) {
         e.preventDefault();
@@ -385,7 +419,7 @@ export function Home() {
       } else if (mod && key === "z" && !e.shiftKey && !typing) {
         // Undo here takes back the last Trash, move or deleted collection, while its toast still offers it.
         if (undoLastToast()) e.preventDefault();
-      } else if (mod && key === "j" && style) {
+      } else if (mod && key === "j" && (style || talksOfTeam()) && !talkBlocked()) {
         e.preventDefault();
         toggleStyleChat();
       } else if (mod && key === "o") {
@@ -448,12 +482,14 @@ export function Home() {
         <AiRunCapsule />
         <JobIndicator />
         <ExportCapsule home />
-        {page === "style" && <AiButton />}
+        {(page === "style" || (page === "team" && teamTab === "style" && !teamItem && chatOpen)) && <AiButton />}
       </header>
-      <div className="flex min-h-0 flex-1 gap-1.5 pb-2 pl-2">
-        <Sidebar drag={drag} creating={creating} setCreating={setCreating} showMenu={showMenu} paletteKey={keyOnHome} />
-        <main className="relative flex min-w-0 flex-1 flex-col" aria-label={page === "style" ? "Your style" : page === "templates" ? "Templates" : page === "drafts" ? "CapCut drafts" : searching ? title : place}>
-          {page === "style" ? (
+      <div className="relative flex min-h-0 flex-1 gap-1.5 pb-2 pl-2">
+        <Sidebar projects={projects} team={team} drag={drag} creating={creating} setCreating={setCreating} showMenu={showMenu} paletteKey={keyOnHome} />
+        <main className="relative flex min-w-0 flex-1 flex-col" aria-label={page === "team" ? "Team home" : page === "style" ? "Your style" : page === "templates" ? "Templates" : page === "drafts" ? "CapCut drafts" : searching ? title : place}>
+          {page === "team" ? (
+            <TeamHome />
+          ) : page === "style" ? (
             <StylePage />
           ) : page === "templates" ? (
             <TemplatesPage />
@@ -464,7 +500,7 @@ export function Home() {
             detail={
               page === "drafts"
                 ? draftCount > 0 && (draftCount === 1 ? "1 draft on this computer" : `${draftCount} drafts on this computer`)
-                : projects && !searching && <CopyingLine>{!firstRun && (inView.length === 1 ? "1 project" : `${inView.length} projects`)}</CopyingLine>
+                : projects && !searching && <CopyingLine>{!fresh && (inView.length === 1 ? "1 project" : `${inView.length} projects`)}</CopyingLine>
             }
             beside={
               searching &&
@@ -483,7 +519,7 @@ export function Home() {
               )
             ) : (
               <>
-                {!firstRun && (
+                {!fresh && (
                   <button
                     type="button"
                     aria-haspopup="menu"
@@ -509,7 +545,7 @@ export function Home() {
                   <FolderOpen size={15} className="text-muted" /> Open…
                 </button>
                 <Button
-                  variant={firstRun ? "secondary" : "primary"}
+                  variant={fresh ? "secondary" : "primary"}
                   pill
                   data-new-project
                   aria-haspopup="menu"
@@ -528,6 +564,8 @@ export function Home() {
           <div className="toast-room min-h-0 flex-1 overflow-y-auto pr-10 pb-24 pl-8">
             {page === "drafts" ? (
               <DraftsPage />
+            ) : fresh && team ? (
+              <TeamFirstRun team={team} />
             ) : firstRun ? (
               <>
                 <FirstRun />
@@ -547,7 +585,8 @@ export function Home() {
               )
             ) : (
               <>
-                {arriving.length > 0 && !searching && filter === "all" && (
+                {!searching && filter === "all" && !team && <LeftTeams projects={projects} />}
+                {arriving.length > 0 && !searching && filter === "all" && !team && (
                   <section aria-label="On their way from your phone" className={`mb-7 ${CARD_GRID}`}>
                     {arriving.map((p) => (
                       <ArrivingCard key={p.id} p={p} />
@@ -564,7 +603,7 @@ export function Home() {
                             <ProjectCard
                               key={p.path}
                               p={p}
-                              collection={filter === "all" ? collectionOf(p.collection)?.name : undefined}
+                              collection={[searching && p.team && !p.teamLeft && p.team.name, filter === "all" && collectionOf(p.collection)?.name].filter(Boolean).join(" · ") || undefined}
                               focusable={p.path === tabStop}
                               selected={selection.includes(p.path)}
                               menuOpen={menu?.target === p.path}
@@ -580,7 +619,7 @@ export function Home() {
                     ))}
                   </div>
                 )}
-                {searching && <SaidResults query={query} said={said} hits={hits} projects={projects} first={found.length === 0} />}
+                {searching && <SaidResults query={query} said={said} hits={hits} projects={pool ?? projects} first={found.length === 0} />}
                 {found.length === 0 && !searching && filter !== "all" && (
                   <Empty icon={<Folder size={28} className="text-muted" />} title={`No projects in ${place} yet`}>
                     <span className="block">Drag projects onto it from All projects, or start a new one here.</span>
@@ -607,13 +646,14 @@ export function Home() {
             <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-black/45">
               <div className="overlay overlay-solid flex w-[320px] flex-col items-center gap-2 rounded-[20px] px-6 py-7 text-center">
                 <Upload size={28} className="text-accent" />
-                <div className="text-[15px] font-semibold text-fg">Drop to start a new project</div>
-                <div className="text-[13px] text-muted">It takes the format of the first video.</div>
+                <div className="text-[15px] font-semibold text-fg">{page === "team" && team ? `Drop to add to ${team.name}` : "Drop to start a new project"}</div>
+                <div className="text-[13px] text-muted">{page === "team" ? "Images, sounds, fonts and .cube filters. Teams don't share videos." : "It takes the format of the first video."}</div>
               </div>
             </div>
           )}
         </main>
-        {page === "style" && chatOpen && <StyleChat />}
+        {page === "team" && <ItemPane />}
+        {(page === "style" || (page === "team" && teamTab === "style" && !teamItem)) && chatOpen && <StyleChat />}
       </div>
       {menu && <Menu items={menu.items} at={menu.at} label={menu.label} keyboard={menu.keyboard} onClose={closeMenu} />}
       {drag && (
@@ -621,6 +661,103 @@ export function Home() {
           {drag.paths.length === 1 ? (projects?.find((p) => p.path === drag.paths[0])?.name ?? "Project") : `${drag.paths.length} projects`}
         </div>
       )}
+    </div>
+  );
+}
+
+/** Whether a team's Style is shown, which the AI can talk about beside it. */
+const talksOfTeam = () => useLibrary.getState().page === "team" && useTeams.getState().tab === "style";
+
+/**
+ * Keeps the page right for whose things show: in a team, Team home stands in for Templates and Your style, and a
+ * collection with nothing of theirs gives way to all projects.
+ */
+function usePageOfTeam(team: string | null) {
+  const before = useRef(team);
+  useEffect(() => {
+    const switched = before.current !== team;
+    // Signed out or removed, one did not choose to look at their own.
+    const chose = !!teamOf(useTeams.getState().view, before.current);
+    before.current = team;
+    const { page } = useLibrary.getState();
+    if (switched) useLibrary.setState({ filter: "all", selection: [] });
+    if (team && (page === "templates" || page === "style")) {
+      useTeams.setState({ tab: page, item: null });
+      useLibrary.setState({ page: "team" });
+    } else if (!team && page === "team") {
+      const { tab } = useTeams.getState();
+      useTeams.setState({ item: null });
+      useLibrary.setState({ page: switched && chose && (tab === "templates" || tab === "style") ? tab : "projects" });
+    } else if (switched) useTeams.setState({ item: null });
+  }, [team]);
+}
+
+/** News that the person is no longer in a team, over their videos made for it. */
+function LeftTeams({ projects }: { projects: LibraryProject[] }) {
+  const left = useTeams((s) => s.left);
+  if (left.length === 0) return null;
+  const videos = projects.filter((p) => p.teamLeft && left.some((team) => team.id === p.team?.id));
+  const names = left.map((team) => team.name).join(" and ");
+  return (
+    <div role="status" data-left-team className="mb-6 flex items-center gap-3.5 rounded-xl bg-white/[.045] px-4 py-3 shadow-[inset_0_0_0_1px_rgb(255_255_255/.06)]">
+      <TeamMark name={left[0].name} className="size-7 rounded-[7px] text-[14px]" />
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="text-[13px] font-semibold text-fg">{`You're no longer in ${ended(names)}`}</span>
+        <span className="text-[13px] text-muted">
+          {`Its logos, music and style are gone from here.${videos.length > 0 ? ` Your ${videos.length === 1 ? "video" : `${videos.length} videos`} made for it ${videos.length === 1 ? "is" : "are"} below and ${videos.length === 1 ? "works" : "work"} as before.` : ""}`}
+        </span>
+      </span>
+      {videos.length > 0 && (
+        <Button pill onClick={() => void makePersonal(videos).then(forgetLeft)} className="h-7 shrink-0 px-3 text-[12px]">
+          {videos.length === 1 ? "Make it personal" : "Make them personal"}
+        </Button>
+      )}
+      <IconButton label="Dismiss" round onClick={forgetLeft}>
+        <X size={15} />
+      </IconButton>
+    </div>
+  );
+}
+
+/** No video for the team yet: its templates to start from, or an empty one. */
+function TeamFirstRun({ team }: { team: Team }) {
+  const view = useTeams((s) => teamOf(s.view, team.id));
+  const items = useTeams((s) => s.items[team.id]);
+  const all = useTeamTemplates(team.id);
+  const templates = items?.filter(({ item }) => item.kind === "template") ?? [];
+  useEffect(() => void loadTeamItems(team.id), [team.id]);
+  if (view && templates.length > 0)
+    return (
+      <div className="flex flex-col gap-5">
+        <div className="flex items-end gap-4">
+          <div className="flex min-w-0 flex-1 flex-col gap-1">
+            <h2 className="text-[17px] font-semibold text-fg">{`Start your first ${team.name} video`}</h2>
+            <p className="text-[13px] text-muted">Pick a template and put your videos in. Only you see them.</p>
+          </div>
+          <Button pill onClick={() => void pickVideosForNewProject()} className="h-[34px] shrink-0 px-4">
+            <Film size={16} /> Open a video…
+          </Button>
+        </div>
+        <TeamTemplates view={view} entries={templates.slice(0, 6)} templates={all} />
+        {templates.length > 6 && (
+          <button type="button" onClick={() => openTeamHome(team.id, "templates")} className="self-start text-[13px] font-medium text-accent hover:underline">
+            {`Show all ${templates.length}`}
+          </button>
+        )}
+      </div>
+    );
+  return (
+    <div className="mx-auto flex max-w-[460px] flex-col items-center gap-5 pt-24 text-center">
+      <TeamMark name={team.name} className="size-11 rounded-[11px] text-[20px]" />
+      <div className="flex flex-col gap-1.5">
+        <h2 className="text-[17px] font-semibold text-fg">{`No videos for ${team.name} yet`}</h2>
+        <p className="text-[13px] text-muted">The ones you make here follow its style, and its logos and music are at hand. Only you see them.</p>
+      </div>
+      <div className="flex gap-2">
+        <Button variant="primary" pill onClick={() => void pickVideosForNewProject()} className="h-[34px] px-4">
+          <Film size={16} /> Open a video…
+        </Button>
+      </div>
     </div>
   );
 }
@@ -846,12 +983,17 @@ function SelectionBar({ showMenu, newCollection }: { showMenu: (items: MenuEntry
  * onto a collection move; at the foot the version or the update, Get set up, the intro, Settings and the account.
  */
 function Sidebar({
+  projects,
+  team,
   drag,
   creating,
   setCreating,
   showMenu,
   paletteKey,
 }: {
+  /** Those of the team shown, or the personal ones. */
+  projects: LibraryProject[] | null;
+  team: Team | null;
   drag: { over: string | null } | null;
   /** Projects waiting for a new collection, or null; an empty list is a new collection from the sidebar. */
   creating: string[] | null;
@@ -859,9 +1001,13 @@ function Sidebar({
   showMenu: (items: MenuEntry[], at: MenuState["at"], label: string, keyboard: boolean) => void;
   paletteKey: string;
 }) {
-  const projects = useLibrary((s) => s.projects);
+  const every = useLibrary((s) => s.projects);
   const collections = useLibrary((s) => s.collections);
   const filter = useLibrary((s) => s.filter);
+  const teams = useTeams(hasTeams);
+  const waiting = useTeams(waitingProposals(team?.id));
+  // One that holds only what is not shown now would read as empty.
+  const elsewhere = (id: string) => teams && filter !== id && !!every?.some((p) => p.collection === id) && !projects?.some((p) => p.collection === id);
   const empty = onlyPristine(projects, useEditor((s) => s.snap));
   const [renaming, setRenaming] = useState<string | null>(null);
   const count = (id: string) => projects?.filter((p) => p.collection === id).length ?? 0;
@@ -895,7 +1041,13 @@ function Sidebar({
 
   return (
     <div className="pane flex w-[226px] shrink-0 flex-col outline-white/[.05]">
-      <div className="shrink-0 px-2 pt-2.5">
+      <div className="flex shrink-0 flex-col gap-2 px-2 pt-2.5">
+        <HomeTeamSwitcher
+          more={[
+            ...(team ? [{ label: "Manage team…", icon: <Users size={15} />, run: () => openTeamHome(team.id, "people") }] : []),
+            { label: "New team…", icon: <Plus size={15} />, run: openNewTeam },
+          ]}
+        />
         <button
           type="button"
           data-search
@@ -912,16 +1064,30 @@ function Sidebar({
       <nav aria-label="Collections" className="flex min-h-0 flex-1 flex-col">
         <div data-sidebar-list className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2 pt-3 pb-2">
           <Row icon={<LayoutGrid size={16} />} label="All projects" count={empty ? 0 : projects?.length} on={page === "projects" && filter === "all"} onClick={() => pick("all")} onKeyDown={rowKeys} />
-          <Row icon={<LayoutTemplate size={16} />} label="Templates" count={undefined} on={page === "templates"} onClick={() => useLibrary.setState({ page: "templates", selection: [] })} onKeyDown={rowKeys} />
-          <Row
-            icon={<SwatchBook size={16} />}
-            label="Your style"
-            count={suggestions || undefined}
-            countLabel={suggestions === 1 ? "1 suggestion" : `${suggestions} suggestions`}
-            on={page === "style"}
-            onClick={() => useLibrary.setState({ page: "style", selection: [] })}
-            onKeyDown={rowKeys}
-          />
+          {team ? (
+            <Row
+              icon={<House size={16} />}
+              label="Team home"
+              count={waiting || undefined}
+              countLabel={waiting === 1 ? "1 suggested change waits" : `${waiting} suggested changes wait`}
+              on={page === "team"}
+              onClick={() => openTeamHome(team.id, waiting > 0 && page !== "team" ? "style" : "everything")}
+              onKeyDown={rowKeys}
+            />
+          ) : (
+            <>
+              <Row icon={<LayoutTemplate size={16} />} label="Templates" count={undefined} on={page === "templates"} onClick={() => useLibrary.setState({ page: "templates", selection: [] })} onKeyDown={rowKeys} />
+              <Row
+                icon={<SwatchBook size={16} />}
+                label="Your style"
+                count={suggestions || undefined}
+                countLabel={suggestions === 1 ? "1 suggestion" : `${suggestions} suggestions`}
+                on={page === "style"}
+                onClick={() => useLibrary.setState({ page: "style", selection: [] })}
+                onKeyDown={rowKeys}
+              />
+            </>
+          )}
           <Row icon={<Film size={16} />} label="CapCut drafts" count={drafts || undefined} on={page === "drafts"} onClick={() => useLibrary.setState({ page: "drafts", selection: [] })} onKeyDown={rowKeys} />
           <div className="flex h-[30px] shrink-0 items-center justify-between pt-3 pr-[5px] pl-2.5">
             <h2 className="text-[12px] font-semibold text-muted">Collections</h2>
@@ -935,7 +1101,7 @@ function Sidebar({
               <Plus size={14} />
             </button>
           </div>
-          {collections.map((c) =>
+          {collections.filter((c) => !elsewhere(c.id)).map((c) =>
             renaming === c.id ? (
               <NameField
                 key={c.id}

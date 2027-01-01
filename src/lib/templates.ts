@@ -2,11 +2,14 @@ import { pickFiles, pickSavePath } from "./pick";
 import { create } from "zustand";
 import { api, errorText, plainError } from "./api";
 import { newProjectFromTemplate, showHome, useLibrary } from "./library";
+import { inShownTeam, openTeamHome, teamOf, useTeams } from "./teams";
+import { useTeamHome } from "./teamHome";
 import { openAi } from "./plugins";
 import { emptyShots, planFill } from "./shots";
+import { silentSong } from "./songs";
 import { undoAction, useEditor, toast, showError as failed } from "./store";
 import { TRASH } from "./system";
-import type { EmptyClip, TemplateInfo } from "./types";
+import type { EmptyClip, TemplateInfo, TemplatePictures } from "./types";
 
 // Templates: finished projects kept as their format (docs/INTERACTION.md, Templates). A template also carries the rules
 // of a video the project was cut like, which lib/template.ts measures.
@@ -19,7 +22,7 @@ interface TemplatesState {
   /** null until read; the user's own first. */
   list: TemplateInfo[] | null;
   /** Card pictures by template id, with the version of the template they show; `url` null for one that cannot be drawn. */
-  posters: Record<string, { version: number; url: string | null }>;
+  posters: Record<string, { version: number } & TemplatePictures>;
   /** The template a project is being made of. */
   opening: string | null;
   /** Its card's name is being typed. */
@@ -42,20 +45,31 @@ export async function loadTemplates() {
 const loading = new Set<string>();
 
 /** Asks for the card's picture once per version of the template. */
-export function loadPoster({ id, modifiedMs }: TemplateInfo) {
+export function loadPoster({ id, modifiedMs }: Pick<TemplateInfo, "id" | "modifiedMs">) {
   const key = `${id}:${modifiedMs}`;
   if (useTemplates.getState().posters[id]?.version === modifiedMs || loading.has(key)) return;
   loading.add(key);
   api
-    .templatePoster(id)
-    .catch(() => null)
-    .then((url) => useTemplates.setState((s) => ({ posters: { ...s.posters, [id]: { version: modifiedMs, url } } })))
+    .templatePictures(id)
+    .catch(() => ({ urls: [], drawn: false }))
+    .then((pictures) => useTemplates.setState((s) => ({ posters: { ...s.posters, [id]: { version: modifiedMs, ...pictures } } })))
     .finally(() => loading.delete(key));
 }
 
+/** The templates page, or while the home screen shows a team the templates of that team. */
 export function showTemplates() {
+  const team = useTeams.getState().shown;
+  if (team) return openTeamHome(team, "templates");
   useLibrary.setState({ page: "templates", selection: [] });
   showHome();
+}
+
+/** Says what this computer lacks for the project just opened from the template, but not of songs that came with it. */
+export function tellLacking({ missing, songs }: TemplateInfo) {
+  const silent = useEditor.getState().snap?.project.assets.map(silentSong) ?? [];
+  const came = songs.filter((song) => !silent.includes(song.videoId)).map((song) => `The song “${song.title}”`);
+  const lines = missing.filter((line) => !came.some((start) => line.startsWith(start)));
+  if (lines.length > 0) toast({ kind: "warning", text: lines.join(" ") });
 }
 
 let startedAt = 0;
@@ -71,7 +85,7 @@ export function startFromTemplate(template: TemplateInfo) {
     async () => {
       useTemplates.setState({ opening: template.id });
       try {
-        return await api.newProjectFromTemplate(template.id);
+        return await api.newProjectFromTemplate(template.id, inShownTeam());
       } finally {
         useTemplates.setState({ opening: null });
       }
@@ -80,7 +94,7 @@ export function startFromTemplate(template: TemplateInfo) {
       useEditor.setState({ panelTab: "media" });
       // The moment of the card's picture (`poster_time` in the library), so the template's title shows at once.
       useEditor.getState().seek(Math.min(template.durationUs / 10, 1_500_000));
-      if (template.missing.length > 0) toast({ kind: "warning", text: template.missing.join(" ") });
+      tellLacking(template);
     },
   );
 }
@@ -166,7 +180,10 @@ export async function saveTemplate(name: string, empty: EmptyClip[], replace: bo
       showTemplates();
       focusCard(saved.id);
     };
-    toast({ kind: "success", text: `Saved “${saved.name}” as a template`, action: { label: "Show", run: show } });
+    const team = teamOf(useTeams.getState().view, useTeams.getState().shown)?.team;
+    if (team)
+      toast({ kind: "success", text: `Saved “${saved.name}” among your own templates.`, action: { label: `Share with ${team.name}…`, run: () => useTeamHome.setState({ sharing: { team: team.id, ids: [saved.id], all: 1 } }) } });
+    else toast({ kind: "success", text: `Saved “${saved.name}” as a template`, action: { label: "Show", run: show } });
     return null;
   } catch (e) {
     return plainError(errorText(e));

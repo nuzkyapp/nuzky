@@ -502,6 +502,7 @@ impl Team {
     ) -> anyhow::Result<Member> {
         let path = folder.join(format!("{}.nuzky", i + 1));
         nuzky_session::store::create(&path, base)?;
+        nuzky_mcp::cut_level::carry(&host.session.path(), &path)?;
         let session = ProjectSession::open_with_idle_timeout(&path, Open::Write, COPY_IDLE, None)?;
         let team = Arc::downgrade(self);
         let turns = Turns::new(queue.clone(), move |waits| {

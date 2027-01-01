@@ -10,8 +10,8 @@ use nuzky_engine::{
         MAX_CANVAS_SIDE, MAX_CHAPTER_TITLE_CHARS, MAX_CHAPTERS, MAX_CLIP_EFFECTS, MAX_CORRECTION_CHARS,
         MAX_FONT_HEIGHT_RATIO, MAX_LEFT_OUT, MAX_LEFT_OUT_CHARS, MAX_MASK_OFFSET, MAX_MASK_SIZE, MAX_MASKS,
         MAX_REEL_HOOK_CHARS, MAX_REEL_TITLE_CHARS, MAX_REEL_WHY_CHARS, MAX_SCRIPT_CHARS, MAX_SHADOW, MAX_SHAPE_SIDE,
-        MAX_SHAPE_STROKE, MAX_SPEECH_CUTS, MAX_TEXT_WIDTH_RATIO, MaskKind, ReelCandidate, ReelStatus, Stabilize,
-        TextStyle, Thumbnail, TrackKind, Transform, language_name, max_stroke_width, unit_of,
+        MAX_SHAPE_STROKE, MAX_SPEECH_CUTS, MAX_TEXT_WIDTH_RATIO, MaskKind, ProjectTeam, ReelCandidate, ReelStatus,
+        Stabilize, TextStyle, Thumbnail, TrackKind, Transform, language_name, max_stroke_width, unit_of,
     },
     timelines::{Closed, MAX_TIMELINE_NAME_CHARS, MAX_TIMELINES},
 };
@@ -19,12 +19,14 @@ use nuzky_engine::{
 /// More words than any caption shows; bounds the per-frame search for the spoken word.
 const MAX_CAPTION_WORDS: usize = 1000;
 const MAX_TEXT_LINES: u8 = 20;
+const MAX_TEAM_NAME_CHARS: usize = 80;
 /// A LUT's name is its file's name, which file systems keep under 256 characters.
 const MAX_LUT_NAME: usize = 255;
 
 /// Structural validity of the project and all its timelines; missing media is reported by media tools, not by editing.
 pub fn validate(project: &Project) -> Result<()> {
     timelines(project)?;
+    project.team.as_ref().map_or(Ok(()), team)?;
     for (timeline, _) in project.closed() {
         validate_open(&project.viewing(&timeline.id)?).with_context(|| in_timeline(&timeline.name))?;
     }
@@ -61,6 +63,20 @@ fn timelines(project: &Project) -> Result<()> {
             "INVALID_PROJECT: a timeline has an id and a name of at most {MAX_TIMELINE_NAME_CHARS} characters"
         );
     }
+    Ok(())
+}
+
+/// The id of a team is part of a folder's name in Nuzky's data folder, so it is a UUID and nothing else.
+pub(crate) fn team(team: &ProjectTeam) -> Result<()> {
+    let uuid = team.id.len() == 36
+        && team.id.bytes().enumerate().all(|(at, b)| match at {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => matches!(b, b'0'..=b'9' | b'a'..=b'f'),
+        });
+    ensure!(
+        uuid && !team.name.trim().is_empty() && team.name.chars().count() <= MAX_TEAM_NAME_CHARS,
+        "INVALID_PROJECT: a team has an id and a name of at most {MAX_TEAM_NAME_CHARS} characters"
+    );
     Ok(())
 }
 

@@ -135,6 +135,7 @@ private let listener: NzListener = { kind, json, data, len in
   if name == "frame", let data, len > 0 {
     PreviewView.show(text, Data(bytes: data, count: len))
   }
+  if name == "closed" { PreviewView.forget() }
   if name == "job" { Work.shared.report(text) }
   if name == "sound" { Sound.shared.heard(text) }
   NuzkyEngineModule.current?.sendEvent("onEngine", ["kind": name, "json": text])
@@ -452,6 +453,8 @@ final class SignIn: NSObject, ASWebAuthenticationPresentationContextProviding {
 
 public class PreviewView: ExpoView {
   private static var views = NSHashTable<PreviewView>.weakObjects()
+  /// The newest frame of the open project, for a view made after it was drawn: the next one may be long in coming.
+  private static var last: CGImage?
   private let ambient = CALayer()
   private let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
   private let scrim = CALayer()
@@ -473,6 +476,7 @@ public class PreviewView: ExpoView {
     layer.addSublayer(video)
     PreviewView.views.add(self)
     setAmbient(false)
+    if let last = PreviewView.last { present(last) }
   }
 
   func setAmbient(_ on: Bool) {
@@ -505,10 +509,15 @@ public class PreviewView: ExpoView {
     else { return }
     let delay = (info["delay"] as? Double) ?? 0
     DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+      last = image
       for view in views.allObjects {
         view.present(image)
       }
     }
+  }
+
+  static func forget() {
+    DispatchQueue.main.async { last = nil }
   }
 
   private func present(_ image: CGImage) {

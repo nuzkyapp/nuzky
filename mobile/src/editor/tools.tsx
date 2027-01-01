@@ -4,6 +4,7 @@ import {
   Captions,
   ChevronLeft,
   ChevronRight,
+  Clapperboard,
   ClipboardCopy,
   Copy,
   Gauge,
@@ -41,6 +42,7 @@ import {
   type ScrollViewInstance,
 } from 'react-native';
 
+import { shotOf } from '../../../src/lib/shots';
 import { askAi } from '../ai';
 import { edit, message, playhead, useEngine } from '../engine';
 import { sayWhy } from '../Messages';
@@ -205,6 +207,14 @@ export const ITEM_TOOLS: ItemTool[] = [
     Panel: FramePanel,
   },
   {
+    id: 'fillShot',
+    label: 'Fill',
+    Icon: Clapperboard,
+    kinds: ['video', 'overlay'],
+    when: ({ clip }, project) => !!shotOf(project, clip.id),
+    run: async ({ clip }, project) => router.push({ pathname: '/fill-shots', params: { clip: shotOf(project, clip.id)?.clip.id } }),
+  },
+  {
     id: 'replace',
     label: 'Replace',
     Icon: Replace,
@@ -264,6 +274,7 @@ export const ITEM_TOOLS: ItemTool[] = [
 /** The toolbar's order for every kind: what the clip is most often changed by, Split, its other tools, then cutting a
  * side and copying. Delete stays at the toolbar's end. */
 const ORDER = [
+  'fillShot',
   TEXT_EDIT,
   GRAPHIC_EDIT,
   'captionText',

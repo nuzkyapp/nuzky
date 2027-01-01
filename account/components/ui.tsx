@@ -3,7 +3,7 @@ import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode } from "react
 export function Sheet({ title, children }: { title: string; children: ReactNode }) {
   return (
     <main className="flex min-h-dvh justify-center px-5 pt-[12vh] pb-10">
-      <div className="flex w-full max-w-[300px] flex-col gap-3">
+      <div className="flex w-full max-w-[300px] flex-col gap-3 wrap-anywhere">
         <Logo />
         <h1 className="text-center text-xl font-semibold">{title}</h1>
         {children}
@@ -27,7 +27,7 @@ export function Logo() {
 export function Panel({ id, title, children }: { id?: string; title: string; children: ReactNode }) {
   return (
     <section id={id} className="flex min-w-0 flex-col gap-3 rounded-xl bg-white/5.5 p-4 shadow-[inset_0_0_0_1px_rgb(255_255_255/.06)]">
-      <h2 className="text-[13px] font-semibold">{title}</h2>
+      <h2 className="text-[13px] font-semibold wrap-anywhere">{title}</h2>
       {children}
     </section>
   );

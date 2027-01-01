@@ -32,6 +32,13 @@ Three containers on the Oracle Cloud VM (Ubuntu 24.04, aarch64, Docker with the 
 
 6. **Backups.** In OCI Object Storage create a private bucket, for example `nuzky-account-backup`, in the VM's region. Under your user (better: a user that may only write to that bucket) create a Customer Secret Key; its access key and secret are the S3 credentials. The endpoint is `https://<namespace>.compat.objectstorage.<region>.oraclecloud.com`, where the namespace is shown on the bucket's page. Fill in the `LITESTREAM_*` lines.
 
+7. **Files of teams.** In the Cloudflare dashboard choose R2 Object Storage and subscribe to it, which needs a payment card; the first 10 GB are free. Then:
+   - Create bucket: a name such as `nuzky-teams`, Location: Specify jurisdiction, European Union (EU). The jurisdiction can't be changed later, and the server only talks to the EU one. Leave public access off, both the `r2.dev` address and custom domains, and add no CORS rules: only the server reads the bucket.
+   - Manage API tokens → Create API token: permission Object Read & Write, applied to that bucket only, with no expiry. Cloudflare shows the Access Key ID and the Secret Access Key once; keep them in the password manager and put them in `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`.
+   - Put the bucket's name in `R2_BUCKET` and the Account ID, 32 characters shown on the R2 overview, in `R2_ACCOUNT_ID`.
+
+   The server never deletes a bucket's object that a team still has, so set no lifecycle rule that deletes objects. Without these four lines teams share everything but files. The bucket is not backed up.
+
 ## First start
 
 ```sh
@@ -43,7 +50,7 @@ docker compose up -d --build
 docker compose logs -f account
 ```
 
-The server refuses to start in production with a missing or short secret, an `http` base URL, the file mail transport, a Google or Apple discovery address other than theirs, or only some of the Apple settings, and says which. It creates the tables and the `nuzky-desktop` client by itself.
+The server refuses to start in production with a missing or short secret, an `http` base URL, the file mail transport, a Google or Apple discovery address other than theirs, or only some of the Apple or R2 settings, and says which. It creates the tables and the `nuzky-desktop` client by itself.
 
 Check it from your computer: `https://account.nuzky.app/api/auth/.well-known/openid-configuration` answers JSON, and `https://account.nuzky.app/sign-in` shows the sign-in page.
 
@@ -62,6 +69,8 @@ Deploy this server before a release of the app on the computer or the phone that
 3. Publish nuzky.app, whose privacy policy describes the account.
 4. Release the desktop app and submit the phone app.
 
+Before a release with teams, set up the bucket as above, add the four `R2_*` lines and update the server. Then found a team in the app, add a logo and see it in the bucket under `team/`.
+
 Migrations run at start. The `AUTH_SECRET` must stay the same: it encrypts the signing keys and Google's and Apple's tokens, and a new one signs everyone out of the browser and the app.
 
 ## Restoring a backup
@@ -77,6 +86,10 @@ docker compose start account litestream
 ```
 
 `litestream restore -timestamp 2026-11-14T12:00:00Z …` restores the database as it was at that moment instead. `litestream ltx -config /etc/litestream.yml /data/account.db` lists what the bucket holds.
+
+An older copy also brings back people who were removed from a team since, and roles and invitations as they were: tell the admins of the teams to look through People.
+
+The files of teams are not in the database. After going back to an older copy, files added since then stay in the bucket without a team naming them, and an item whose file was deleted since then answers `503` for it until someone adds the file again as another one.
 
 ## What runs where
 

@@ -10,6 +10,7 @@ import { say } from './Messages';
 import { allowModel, letGo, type Picked } from './picked';
 import { useSettings } from './settings';
 import { speechArgs } from './speech';
+import { inShownTeam } from './teams';
 import type { Job } from './types';
 
 export type { StyleView };
@@ -114,7 +115,9 @@ export function reviewSuggestions() {
 /** Shows Your style, whatever screen is open. */
 export function openStyle() {
   if (router.canDismiss()) router.dismissAll();
-  router.navigate('/style');
+  // While Home shows a team, its tab has the team in the place of Your style.
+  if (inShownTeam()) router.push('/your-style');
+  else router.navigate('/style');
 }
 
 const videosOf = (pairs: Pair[]) => pairs.flatMap((pair) => [pair.recording, pair.cut]);

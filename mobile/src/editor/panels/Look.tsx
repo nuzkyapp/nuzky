@@ -20,11 +20,14 @@ import { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { adjustmentName } from '../../../../src/lib/effects';
-import { COMMON_PROFILES, LOG_PROFILES, lookOf, lutEdit, lutOf, profileOf } from '../../../../src/lib/looks';
+import { COMMON_PROFILES, LOG_PROFILES, lookOf, lutEdit, lutOf, profileOf, type LutInfo } from '../../../../src/lib/looks';
 import { ADJUST_ROWS, ADJUST_TINTS, DEFAULT_TRANSFORM, FILTERS, NO_ADJUST, NO_SHAPE, sameAdjust } from '../../../../src/lib/presets';
 import type { Adjust, EditCmd, LogProfile } from '../../../../src/lib/types';
+import { showActionSheet } from '../../ActionSheet';
 import { edit, fail, useEngine } from '../../engine';
 import { say, sayWhy } from '../../Messages';
+import { addOwnThing } from '../../team/items';
+import { useTeamLuts } from '../../team/looks';
 import { FIXED_TEXT, choice, color, font } from '../../theme';
 import type { Clip, Project } from '../../types';
 import { changeClips, selectMade, showChange, type Change } from '../clipActions';
@@ -340,10 +343,23 @@ function Luts({ project, items }: Props) {
     if (!list) loadLuts();
   }, [list]);
   const luts = looks.map((l) => lutOf(l.lut));
+  const { team, luts: shared } = useTeamLuts();
+  const [ownShown, setOwnShown] = useState(false);
+  const theirs = shared.map(({ look }) => look);
+  const mine = (list ?? []).filter((lut) => !theirs.some((other) => other.id === lut.id));
+  const folded = !!team && mine.length > 0 && !ownShown;
   const same = luts.every((l) => l?.id === luts[0]?.id);
   const chosen = same ? luts[0] : null;
-  const lost = chosen && list && !list.some((l) => l.id === chosen.id) && missing.includes(chosen.name);
+  const lost = chosen && list && ![...list, ...theirs].some((l) => l.id === chosen.id) && missing.includes(chosen.name);
   const off = () => apply(() => ({ lut: { type: 'none' } }));
+  const ownLut = (lut: LutInfo) =>
+    showActionSheet(
+      { title: lut.name, options: [`Add to ${team?.name}`, 'Delete', 'Cancel'], cancelButtonIndex: 2, destructiveButtonIndex: 1, userInterfaceStyle: 'dark' },
+      (i) => {
+        if (i === 0 && team) void addOwnThing(team, `lut:${lut.id}`, lut.name, false);
+        else if (i === 1) removeLut(lut);
+      },
+    );
   const add = () => (lock ? sayWhy(lock) : importLut(items.map((i) => i.clip.id)));
   const strength =
     (v: number) =>
@@ -358,9 +374,11 @@ function Luts({ project, items }: Props) {
       why: lock,
       onPress: () => !(same && !chosen) && off(),
     },
-    ...(list ?? []).map((lut): Tile => {
+    ...[...theirs, ...(folded ? [] : mine)].map((lut): Tile => {
       const on = chosen?.id === lut.id;
+      const from = theirs.includes(lut) ? team : null;
       return {
+        team: from?.name,
         id: lut.id,
         label: lut.name,
         scene: scene({ lut: { type: 'file', ...lut, strength: 1 } }),
@@ -373,9 +391,10 @@ function Luts({ project, items }: Props) {
                 items.map((i) => i.clip.id),
                 ({ clip }) => lookOf(clip) && lutEdit(clip, lut),
               ).catch(fail),
-        hold: { label: 'Delete', run: () => removeLut(lut) },
+        hold: from ? undefined : team ? { label: 'Delete or share', run: () => ownLut(lut) } : { label: 'Delete', run: () => removeLut(lut) },
       };
     }),
+    ...(folded ? [{ id: 'own', label: 'Your filters', name: `Show your ${mine.length} filters`, on: false, adds: true, count: mine.length, onPress: () => setOwnShown(true) }] : []),
     {
       id: 'import',
       label: 'Import',

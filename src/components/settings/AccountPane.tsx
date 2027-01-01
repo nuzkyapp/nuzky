@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertCircle, AlertTriangle, ArrowUpRight, Check, Laptop, Loader2, Mail, QrCode, RefreshCw, Scissors, Smartphone, UserRound } from "lucide-react";
+import { AlertCircle, AlertTriangle, ArrowUpRight, Check, Laptop, Loader2, Mail, Plus, QrCode, RefreshCw, Scissors, Smartphone, UserRound, Users } from "lucide-react";
 import { cancelSignIn, check, loadOptions, manage, signIn, signOut, syncNow, useAccount } from "../../lib/account";
 import { openHistory } from "../../lib/history";
 import { syncedLabel } from "../../lib/revisions";
@@ -8,11 +8,16 @@ import { useNearby } from "../../lib/nearby";
 import { openPhone } from "../../lib/remote";
 import { THIS_COMPUTER } from "../../lib/system";
 import { when } from "../../lib/time";
+import { plural } from "../../lib/beatText";
+import { closeSettings } from "../../lib/settings";
+import { openNewTeam, teamSize } from "../../lib/teamHome";
+import { openTeamHome, teamsOffered, useTeams } from "../../lib/teams";
 import { AppleLogo } from "../AppleLogo";
 import { GoogleLogo } from "../GoogleLogo";
 import { Avatar } from "../Avatar";
 import { Button } from "../ui";
-import { Group, Item } from "./parts";
+import { TeamMark } from "../team/TeamMark";
+import { Group, Item, ROW } from "./parts";
 
 const CARD = "rounded-[10px] border border-white/[.05] bg-white/[.024]";
 
@@ -192,6 +197,54 @@ function Devices() {
   );
 }
 
+/** The teams one is in, each leading to its Team home, and New team. */
+function Teams() {
+  const view = useTeams((s) => s.view);
+  const offered = useTeams(teamsOffered);
+  if (!view || !offered) return null;
+  const add = (
+    <Button pill onClick={openNewTeam}>
+      New team…
+    </Button>
+  );
+  if (view.teams.length === 0)
+    return (
+      <Group title="Teams" id="teams">
+        <Item icon={<Users size={15} />} title="Share with the people you work with" detail="One place for your logos, music, templates and style. 1 GB free.">
+          {add}
+        </Item>
+      </Group>
+    );
+  return (
+    <Group title="Teams" id="teams">
+      {view.teams.map(({ team, sync }) => (
+        <div key={team.id} data-team={team.name} className={ROW}>
+          <TeamMark name={team.name} className="size-7 rounded-[7px] text-[14px]" />
+          <div className="flex min-w-0 flex-1 flex-col gap-[3px]">
+            <span className="truncate text-[13px] font-semibold text-fg">{team.name}</span>
+            <span className="tabular text-[12px] text-muted">
+              {sync.state === "blocked" ? "It can't be used now" : `You're ${team.role === "admin" ? "an admin" : "a member"}, ${plural(team.members, "person", "people")}, ${teamSize(team.usedBytes)} of ${teamSize(team.limitBytes)}`}
+            </span>
+          </div>
+          <Button
+            pill
+            aria-label={`Manage ${team.name}`}
+            onClick={() => {
+              closeSettings();
+              openTeamHome(team.id, "people");
+            }}
+          >
+            Manage…
+          </Button>
+        </div>
+      ))}
+      <Item icon={<Plus size={15} />} title="Another team" detail={`One account can make ${view.maxTeams}`}>
+        {add}
+      </Item>
+    </Group>
+  );
+}
+
 function SignedIn({ status }: { status: Extract<AccountStatus, { state: "signedIn" }> }) {
   const action = useAccount((s) => s.action);
   return (
@@ -218,6 +271,7 @@ function SignedIn({ status }: { status: Extract<AccountStatus, { state: "signedI
           {action === "signingOut" ? "Signing out…" : "Sign out"}
         </Button>
       </div>
+      <Teams />
       <Devices />
       <Group title="Synced to your account">
         <SyncRow />

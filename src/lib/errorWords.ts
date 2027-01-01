@@ -13,6 +13,13 @@ export const SHARED_WORDS: ErrorWords = {
     "ELEVENLABS_KEY", "ELEVENLABS_NOT_CONNECTED", "ELEVENLABS_REFUSED", "KEY_NOT_ALLOWED", "OUT_OF_CREDITS", "PLAN_NEEDED",
     "NOTHING_TO_DUB", "SAME_LANGUAGE", "DUB_FAILED", "DUB_GONE", "DUB_OUTDATED",
   ),
+  ...asItIs(
+    "ACCOUNT_CHANGED", "ADMIN_ONLY", "ALREADY_MEMBER", "FILES_UNAVAILABLE", "FILE_CHANGED", "FILE_GONE", "FILE_NOT_SENT", "INVALID_EMAIL", "ITEM_GONE", "LAST_ADMIN", "MAIL_FAILED",
+    "NOT_IN_TEAM", "RIGHTS_UNCONFIRMED", "SONG_ON_COMPUTER", "STORAGE_FULL", "TEAM_BLOCKED", "UNKNOWN_TEMPLATE", "TEAM_BUSY", "TEAM_CHANGE_WAITING", "TEAM_FILE_DAMAGED", "TEAM_FILE_MISSING", "TEAM_FILE_REFUSED",
+    "TEAM_GONE", "TEAM_INVALID", "TEAM_ITEM_EXISTS", "TEAM_REFUSED", "TEAM_TOO_LARGE", "TEAM_UNWRITABLE", "TOO_MANY_INVITES", "TOO_MANY_ITEMS", "TOO_MANY_TEAMS",
+    "SONG_DOES_NOT_FIT", "SONG_NOT_MISSING", "SOUND_ORIGIN", "TEMPLATE_HAS_VIDEO",
+  ),
+  TEAM_OFFLINE: "Nuzky can't reach your account. Check your internet connection.",
   RECOVERY_PENDING: "Choose what happens to the unfinished AI edit first.",
   RUN_ACTIVE: "AI is editing. Stop it to edit yourself.",
   EDITED_ELSEWHERE: (detail) => `${detail.replace(/ edits this project now$/, "")} edits this project now. Choose Edit here to go on with it on this device.`,

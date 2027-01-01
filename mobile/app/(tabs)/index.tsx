@@ -1,6 +1,6 @@
 import { Redirect, useFocusEffect, useRouter } from 'expo-router';
 import { Check, ChevronRight, Ellipsis, FileX, FolderInput, GalleryVerticalEnd, Play, Plus, Trash2, X, type LucideIcon } from 'lucide-react-native';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Animated, Image, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -28,6 +28,9 @@ import {
 import { useNearby } from '../../src/nearby';
 import { setSettings, useSettings } from '../../src/settings';
 import { startIntro } from '../../src/intro';
+import { listedIn, useHasTeams, useShownTeam } from '../../src/teams';
+import { HomeSwitcher, useTeamItems } from '../../src/team/parts';
+import { TemplateRow } from '../../src/team/TemplateCard';
 import type { Collection, HomeProject } from '../../src/types';
 import { FIXED_TEXT, LARGE_TEXT, choice, color, font, time, timecode } from '../../src/theme';
 import { WholeRow } from '../../src/WholeRow';
@@ -76,10 +79,21 @@ export default function Home() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const window = useWindowDimensions();
-  const projects = useEngine((s) => s.projects);
-  const collections = useEngine((s) => s.collections);
+  const all = useEngine((s) => s.projects);
+  const everyCollection = useEngine((s) => s.collections);
+  const hasTeams = useHasTeams();
+  const team = useShownTeam();
+  const hasTemplates = useTeamItems(team?.team.id)?.some(({ item }) => item.kind === 'template');
+  const teamId = team?.team.id ?? null;
+  const projects = useMemo(() => all?.filter((p) => listedIn(p, teamId)) ?? null, [all, teamId]);
+  /** Without those that hold only projects shown elsewhere. */
+  const collections = useMemo(
+    () => everyCollection.filter((c) => projects?.some((p) => p.collection === c.id) || (!teamId && !all?.some((p) => p.collection === c.id))),
+    [everyCollection, projects, all, teamId],
+  );
   const listError = useEngine((s) => s.listError);
-  const { collection, selection } = useLibrary();
+  const { collection: chosenCollection, selection } = useLibrary();
+  const collection = collections.some((c) => c.id === chosenCollection) ? chosenCollection : null;
   const welcome = useWelcome((s) => s.due);
   const nearby = useNearby((s) => s.status);
   const changedOn = (p: HomeProject) => Object.entries(nearby?.changedOn ?? {}).find(([path]) => sameProject(path, p.path))?.[1];
@@ -89,7 +103,8 @@ export default function Home() {
   const working = useWorking();
   const there = whole ? (nearby?.there ?? []) : [];
   const openPath = useEngine((s) => s.snapshot?.path);
-  const last = (working && projects?.find((p) => sameProject(p.path, openPath))) || projects?.find((p) => !unreadable(p));
+  // Work on the open project shows here whoever the project is for, as Stop is here.
+  const last = (working && all?.find((p) => sameProject(p.path, openPath))) || projects?.find((p) => !unreadable(p));
   const led = whole && (projects === null ? !listError : !!last);
   const tallest = useTallest();
   const [scrollY] = useState(() => new Animated.Value(0));
@@ -114,6 +129,7 @@ export default function Home() {
     }, []),
   );
   useGreeting();
+  useEffect(() => useLibrary.setState({ collection: null, selection: null }), [teamId]);
   useBack(() => {
     if (!selecting) return false;
     useLibrary.setState({ selection: null });
@@ -157,6 +173,7 @@ export default function Home() {
             working={working}
             scrollY={scrollY}
             onNameTop={setNameTop}
+            switcher={hasTeams && <HomeSwitcher />}
             onOpen={() => press(last)}
             onMore={more}
           />
@@ -164,7 +181,7 @@ export default function Home() {
         {led && !last && <View style={[styles.waiting, { height: tallest }]} />}
         {!led && (
           <View style={styles.titleRow}>
-            <ScreenTitle>{selection ? `${selection.length} selected` : 'Projects'}</ScreenTitle>
+            {selection || !hasTeams ? <ScreenTitle>{selection ? `${selection.length} selected` : 'Projects'}</ScreenTitle> : <HomeSwitcher />}
             {selecting ? (
               <GlassButton Icon={X} label="Stop selecting" onPress={() => useLibrary.setState({ selection: null })} />
             ) : (
@@ -175,13 +192,22 @@ export default function Home() {
         {whole && <ComputerRow />}
         {collections.length > 0 && <Collections collections={collections} current={collection} />}
         {projects === null && (listError ? <ListError why={listError} /> : <Loading tile={tile} />)}
-        {projects?.length === 0 && (
+        {whole && team && projects !== null && <TemplateRow team={team} />}
+        {projects?.length === 0 && team && (
+          <View style={styles.empty}>
+            <Text style={styles.recent}>Start your first {team.team.name} video</Text>
+            <Text style={styles.emptyText}>
+              {hasTemplates ? 'Pick a template and put your videos in, or start an empty project. Only you see them.' : 'New projects you start here follow the style of the team. Only you see them.'}
+            </Text>
+          </View>
+        )}
+        {projects?.length === 0 && !team && (
           <View style={styles.empty}>
             <Text style={styles.recent}>Start your first video</Text>
             <Button kind="raised" Icon={Play} label="Play the intro" onPress={() => startIntro(router)} />
           </View>
         )}
-        {whole && projects !== null && (
+        {whole && !team && projects !== null && (
           <Pressable accessibilityRole="button" onPress={() => router.push('/reels-from-video')} style={styles.reels}>
             <View style={styles.reelsIcon}>
               <GalleryVerticalEnd size={18} color={color.fg} />
@@ -392,8 +418,9 @@ function Card({
         <Text numberOfLines={1} maxFontSizeMultiplier={LARGE_TEXT} style={styles.name}>
           {project.name}
         </Text>
-        <Text numberOfLines={1} maxFontSizeMultiplier={LARGE_TEXT} style={styles.date}>
+        <Text numberOfLines={project.teamLeft ? 2 : 1} maxFontSizeMultiplier={LARGE_TEXT} style={styles.date}>
           {when(project.modifiedMs)}
+          {project.teamLeft && project.team && ` · Was for ${project.team.name}`}
         </Text>
       </View>
     </Pressable>

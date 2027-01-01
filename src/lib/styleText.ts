@@ -43,6 +43,19 @@ export function ruleParts(rule: string): { about: string | null; text: string } 
   return about && text ? { about, text } : { about: null, text: rule };
 }
 
+/**
+ * A team's rule in two parts: what it is about, which its text may say itself ("**Covers:** …", its heading again, or
+ * "Ending: …" where it has none), and what it says.
+ */
+export function ruleWords(heading: string, text: string): { about: string; text: string } {
+  const parts = ruleParts(text);
+  if (parts.about) return { about: parts.about, text: parts.text };
+  const bare = heading === "General";
+  const [, about, rest] = /^([^:.,]{1,40}):\s+(\S[\s\S]*)$/.exec(text) ?? [];
+  if (about && (bare ? about.split(/\s+/).length <= 4 : about.toLowerCase() === heading.toLowerCase())) return { about: bare ? about : heading, text: rest };
+  return { about: bare ? "" : heading, text };
+}
+
 /** What Your style says once Nuzky rewrote it by itself after an update. */
 export const REWRITTEN = {
   title: "Nuzky rewrote your style so it reads better",

@@ -28,6 +28,8 @@ export interface Toast {
   /** Errors and warnings stay until dismissed; info and success close by themselves unless `sticky`. */
   kind: "info" | "success" | "warning" | "error";
   text: string;
+  /** A second, quieter line: what stays as it is, or what comes next. */
+  detail?: string;
   sticky?: boolean;
   /** `valid`: the action is offered only while it holds, e.g. Undo while its step is still the newest. */
   action?: { label: string; run: () => void; valid?: () => boolean };
@@ -92,6 +94,8 @@ interface EditorState {
   zoom: number;
   jobs: Record<string, JobEvent>;
   toasts: Toast[];
+  /** Fonts of the video this computer has in another version than the video's team. */
+  otherFonts: string[];
   /** Extra space under the toasts, e.g. for the transcript's Delete bar while it shows. */
   toastLift: number;
   /** Label of the AI run editing the project right now, or null. */
@@ -595,6 +599,7 @@ export const useEditor = create<EditorState>((set, get) => ({
   zoom: 60,
   jobs: {},
   toasts: [],
+  otherFonts: [],
   toastLift: 0,
   aiRun: null,
   comparing: null,

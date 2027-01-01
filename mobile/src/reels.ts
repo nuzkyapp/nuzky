@@ -40,6 +40,7 @@ import { keep } from './importMedia';
 import { say } from './Messages';
 import { onScreen } from './phone';
 import { useSettings } from './settings';
+import { inShownTeam } from './teams';
 import { askModel, speechArgs, speechMessage } from './speech';
 import { gallery } from './theme';
 import type { Project, Snapshot } from './types';
@@ -161,7 +162,7 @@ export function chooseOpen() {
 /** Makes the long video a project of its own, as the desktop opens a long video before finding reels in it. */
 export async function chooseSource(file: string, name: string) {
   await leaveWork();
-  await createProject([await keep(new File(file), name)], 'original');
+  await createProject([await keep(new File(file), name)], 'original', inShownTeam());
   chooseOpen();
 }
 

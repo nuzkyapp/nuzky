@@ -34,10 +34,9 @@ pub async fn list_templates() -> CmdResult<Vec<TemplateInfo>> {
     blocking(|| Ok(templates::list())).await
 }
 
-/// The picture of a template's card as a data URL; `None` when it cannot be drawn.
 #[tauri::command]
-pub async fn template_poster(app: AppHandle, id: String) -> CmdResult<Option<String>> {
-    blocking(move || core::poster(&app.state::<AppState>().library, &id).map_err(err)).await
+pub async fn template_pictures(app: AppHandle, id: String) -> CmdResult<core::TemplatePictures> {
+    blocking(move || core::pictures(&app.state::<AppState>().library, &id).map_err(err)).await
 }
 
 /// What saving the project at `path` as a template would keep and leave out.
@@ -66,9 +65,21 @@ pub async fn save_template(
 
 /// A new project of the template, opened at once with its shots empty.
 #[tauri::command]
-pub async fn new_project_from_template(app: AppHandle, id: String) -> CmdResult<Snapshot> {
+pub async fn new_project_from_template(
+    app: AppHandle,
+    id: String,
+    team: Option<String>,
+    account: Option<String>,
+) -> CmdResult<Snapshot> {
     log::info!(target: "action", "new project from a template");
-    let project = blocking(move || templates::timeline(&id).and_then(templates::project).map_err(err)).await?;
+    let (cache, work) = (app.state::<AppState>().cache_dir.clone(), nuzky_core::teams::Work::start());
+    let mut project = blocking(move || {
+        let timeline = templates::timeline_with_songs(&id, &cache, || work.stopped());
+        timeline.and_then(templates::project).map_err(err)
+    })
+    .await?;
+    let team = nuzky_core::teams::mark(account.as_deref(), team.as_deref()).map_err(err)?;
+    nuzky_core::teams::made_for(&mut project, team);
     crate::open_created(&app, store::new_project_path(), &project)
 }
 

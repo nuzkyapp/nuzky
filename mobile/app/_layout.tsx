@@ -17,6 +17,7 @@ import { call, message, startEngine, useEngine } from '../src/engine';
 import { ModelQuestionHost } from '../src/editor/ai/Questions';
 import { greet } from '../src/greet';
 import { useIntro } from '../src/intro';
+import { loadTeams, useShownTeam } from '../src/teams';
 import { MessageHost, screensOpen } from '../src/Messages';
 import { useWelcome } from '../src/welcome/steps';
 import { noteError, watchErrors } from '../src/telemetry';
@@ -57,11 +58,15 @@ export default function Root() {
   const ready = useEngine((s) => s.ready);
   const error = useEngine((s) => s.error);
   const decided = useWelcome((s) => s.due !== null);
+  const teamShown = !!useShownTeam();
 
   useEffect(() => {
     watchErrors();
     startEngine()
-      .then(greet)
+      .then(() => {
+        void loadTeams();
+        return greet();
+      })
       .catch((e) => useEngine.setState({ error: message(e) }));
     const sub = AppState.addEventListener('change', (state) => {
       if (state === 'background' && useEngine.getState().ready) call('flush').catch(() => {});
@@ -115,11 +120,16 @@ export default function Root() {
         <Stack.Screen name="read-aloud" options={sheet(0.92)} />
         <Stack.Screen name="ai-consent" options={fitted} />
         <Stack.Screen name="style-rule" options={fitted} />
+        <Stack.Screen name="team-switch" options={fitted} />
+        <Stack.Screen name="team-item" options={fitted} />
+        <Stack.Screen name="team-new" options={{ presentation: 'fullScreenModal' }} />
+        <Stack.Screen name="team-add" options={{ presentation: 'fullScreenModal' }} />
+        <Stack.Screen name="fill-shots" options={{ presentation: 'fullScreenModal' }} />
       </Stack>
       <ActionSheetHost />
       <ColorPickerHost />
       <ModelQuestionHost />
-      <MessageHost />
+      <MessageHost teamShown={teamShown} />
     </ThemeProvider>
   );
 }

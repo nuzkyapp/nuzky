@@ -1,11 +1,12 @@
 import { Tabs, type BottomTabBarProps } from 'expo-router/js-tabs';
-import { GalleryVerticalEnd, LayoutGrid, Search, Settings, SwatchBook } from 'lucide-react-native';
+import { GalleryVerticalEnd, House, LayoutGrid, Search, Settings, SwatchBook } from 'lucide-react-native';
 import { useEffect, useState } from 'react';
 import { Keyboard, Platform, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Glass } from '../../src/Glass';
 import { FIXED_TEXT, color, font } from '../../src/theme';
+import { useShownTeam } from '../../src/teams';
 import { GlassButton } from '../../src/ui';
 
 const TABS = [
@@ -14,6 +15,8 @@ const TABS = [
   { name: 'style', label: 'Style', Icon: SwatchBook },
   { name: 'settings', label: 'Settings', Icon: Settings },
 ] as const;
+/** Stands in the place of Style while Home shows a team. */
+const TEAM = { name: 'style', label: 'Team', Icon: House } as const;
 
 export default function TabsLayout() {
   return (
@@ -29,6 +32,8 @@ export default function TabsLayout() {
 function TabBar({ state, emitter, navigateToTab }: BottomTabBarProps) {
   const insets = useSafeAreaInsets();
   const typing = useKeyboardShown();
+  const team = useShownTeam();
+  const tabs = TABS.map((tab) => (team && tab.name === TEAM.name ? TEAM : tab));
   const window = useWindowDimensions();
   const tabWidth = (window.width - 2 * EDGE - SEARCH - GAP - 2 * INSET - (TABS.length - 1) * 2) / TABS.length;
   const current = state.routes[state.index]?.name;
@@ -45,7 +50,7 @@ function TabBar({ state, emitter, navigateToTab }: BottomTabBarProps) {
     <View pointerEvents="box-none" style={[styles.bar, { bottom: Math.max(insets.bottom, 16) }]}>
       <Glass radius={31} fill style={styles.capsule}>
         <View accessibilityRole="tablist" style={styles.tabs}>
-          {TABS.map(({ name, label, Icon }) => {
+          {tabs.map(({ name, label, Icon }) => {
             const on = current === name;
             return (
               <Pressable

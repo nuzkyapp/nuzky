@@ -13,7 +13,7 @@ import {
   WifiOff,
   ZoomIn,
 } from 'lucide-react-native';
-import { useCallback, useEffect, useRef, useState, type ComponentRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import { ActivityIndicator, Alert, Image, Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -28,6 +28,7 @@ import { say } from './Messages';
 import { cancelFinding, chooseOpen, chooseSource, findMoments, moments, transcribe, useReels } from './reels';
 import { useKeyboardHeight } from './phone';
 import { setSettings, useOnline, useSettings } from './settings';
+import { listedIn, useShownTeam } from './teams';
 import { color, field, font, time } from './theme';
 import type { HomeProject } from './types';
 import { Button, GlassButton, Group, NavBar, Progress, Row, ScreenTitle, Segmented, megabytes } from './ui';
@@ -364,7 +365,9 @@ function Projects({
   disabled: boolean;
   onChoose: (project: HomeProject, held?: Held) => void;
 }) {
-  const projects = useEngine((s) => s.projects);
+  const every = useEngine((s) => s.projects);
+  const shownTeam = useShownTeam()?.team.id ?? null;
+  const projects = useMemo(() => every?.filter((p) => listedIn(p, shownTeam) || sameProject(p.path, last)), [every, shownTeam, last]);
   const [held, setHeld] = useState<Held[]>([]);
   const [all, setAll] = useState(false);
   const focused = useIsFocused();

@@ -1,7 +1,7 @@
 use std::sync::LazyLock;
 
+use crate::team_style::InForce;
 use anyhow::{Result, bail};
-use nuzky_analysis::style::doc::ForAgent;
 
 const GUIDE: &str = include_str!("../../../skills/nuzky-edit/SKILL.md");
 
@@ -136,7 +136,7 @@ pub(crate) const TOPICS: &[Topic] = &[
         "brand",
         "A brand's logo and its colours",
         "a brand's logo, captions in its colours",
-        &["import_web_image", "inspect_image", "apply_edits"],
+        &["list_team_images", "import_web_image", "inspect_image", "apply_edits"],
     ),
     topic(
         "music",
@@ -323,42 +323,85 @@ fn section(topic: &Topic) -> Option<&'static str> {
     Some(rest[3..].find("\n## ").map_or(rest, |end| &rest[..end + 3]).trim_end())
 }
 
-/// The creator's own rules come first: a client may cut instructions short, as Claude Code does after 4,096 characters.
-pub(crate) fn instructions(style: Option<&ForAgent>) -> String {
+/// The rules that win come first, the team's in a project of one: a client may cut instructions short, as Claude Code does
+/// after 4,096 characters.
+pub(crate) fn instructions(style: &InForce) -> String {
     let guide = format!(
         "{}\n\nThe rest of this guide is in topics, which get_guide lists. Before you first work on one, read it with get_guide(topics), several in one call.",
         opening()
     );
-    let Some(style) = style else { return guide };
-    let mut out = String::from(
-        "This creator has their own editing style, and it wins over the guide's defaults: what to cut, pause length, captions, framing and zoom, including zoom the user did not ask for. If this text ends before \"End of the creator's style\", call get_style before you cut, caption or zoom.\n\n",
-    );
-    if !style.own.is_empty() {
-        out.push_str(&format!(
-            "# The creator's own rules\n\nThey win over everything else. Check your work against each one that fits this video before you end the run. A rule that starts with what it is only for holds only there.\n\n{}\n\n",
-            style.own
-        ));
-    }
-    if !style.covers.is_empty() {
-        out.push_str("The creator also has rules for covers and thumbnails: get_guide(topics: [\"cover\"]) gives them, so read it before you make or change one.\n\n");
+    let team = style.team.as_ref();
+    let mut out = match (team, &style.own) {
+        (None, None) => return guide,
+        (None, Some(_)) => String::from(
+            "This creator has their own editing style, and it wins over the guide's defaults: what to cut, pause length, captions, framing and zoom, including zoom the user did not ask for. If this text ends before \"End of the creator's style\", call get_style before you cut, caption or zoom.\n\n",
+        ),
+        (Some(team), _) => format!(
+            "{} If this text ends before \"End of the style\", call get_style before you cut, caption or zoom.\n\n{}",
+            for_the_team(&team.team),
+            team_rules(team.text.as_deref(), &team.team)
+        ),
+    };
+    let own = style.own.as_ref();
+    if let Some(style) = own.filter(|_| team.is_none()) {
+        if !style.own.is_empty() {
+            out.push_str(&format!(
+                "# The creator's own rules\n\nThey win over everything else. Check your work against each one that fits this video before you end the run. A rule that starts with what it is only for holds only there.\n\n{}\n\n",
+                style.own
+            ));
+        }
+        if !style.covers.is_empty() {
+            out.push_str("The creator also has rules for covers and thumbnails: get_guide(topics: [\"cover\"]) gives them, so read it before you make or change one.\n\n");
+        }
     }
     out.push_str(&format!("# The guide\n\n{guide}\n\n"));
-    if !style.learned.is_empty() {
-        out.push_str(&format!("# What Nuzky learned of the creator's style\n\n{}\n\n", style.learned));
+    if let Some(style) = own {
+        if team.is_some() {
+            out.push_str(&format!("{OWN_AFTER_TEAM}{}\n\n", whole_own(style)));
+        } else if !style.learned.is_empty() {
+            out.push_str(&format!("# What Nuzky learned of the creator's style\n\n{}\n\n", style.learned));
+        }
     }
-    out.push_str("End of the creator's style.");
+    out.push_str(if team.is_some() { "End of the style." } else { "End of the creator's style." });
     out
 }
 
-/// The creator's own rules for covers after the topic about them, where an agent about to make one reads them.
-pub(crate) fn with_covers(topics: &[String], text: String, style: Option<&ForAgent>) -> String {
-    match style.filter(|style| !style.covers.is_empty() && topics.iter().any(|topic| topic == "cover")) {
-        Some(style) => format!(
-            "{text}\n\n## The creator's own rules for covers and thumbnails\n\nThey win over the guide. A rule that starts with what it is only for holds only there, and there it wins over one that always holds.\n\n{}",
-            style.covers
+/// What wins in a video of the team named `team`.
+pub(crate) fn for_the_team(team: &str) -> String {
+    format!(
+        "This video is made for the team {team}, which has its own editing style. What the user asks for in this video wins; then the team's rules and settings; then a template in get_state; then the creator's own style, only where neither says anything; then the guide's defaults. Nuzky's tools fill in the settings in that order. A value a tool says it took from_style is the creator's own: when a rule of the team covers the same thing, do it again as the rule says."
+    )
+}
+
+pub(crate) const OWN_AFTER_TEAM: &str =
+    "# The creator's own style, only where the team and the template say nothing\n\n";
+
+pub(crate) fn team_rules(text: Option<&str>, team: &str) -> String {
+    match text {
+        Some(text) => format!(
+            "# The style of the team {team}\n\nCheck your work against each rule that fits this video before you end the run. A rule that starts with what it is only for holds only there.\n\n{text}\n\n"
         ),
-        None => text,
+        None => format!("The team {team} has no rules yet.\n\n"),
     }
+}
+
+/// The creator's own style in one piece.
+pub(crate) fn whole_own(style: &nuzky_analysis::style::doc::ForAgent) -> String {
+    let parts = [&style.own, &style.covers, &style.learned].into_iter().filter(|part| !part.is_empty());
+    parts.map(String::as_str).collect::<Vec<_>>().join("\n\n")
+}
+
+/// The creator's own rules for covers after the topic about them, where an agent about to make one reads them.
+pub(crate) fn with_covers(topics: &[String], text: String, style: &InForce) -> String {
+    let covers = style.own.as_ref().map(|own| &own.covers).filter(|covers| !covers.is_empty());
+    let Some(covers) = covers.filter(|_| topics.iter().any(|topic| topic == "cover")) else { return text };
+    let wins = match &style.team {
+        Some(_) => "They win over the guide, and the team's rules win over them.",
+        None => "They win over the guide.",
+    };
+    format!(
+        "{text}\n\n## The creator's own rules for covers and thumbnails\n\n{wins} A rule that starts with what it is only for holds only there, and there it wins over one that always holds.\n\n{covers}"
+    )
 }
 
 pub(crate) fn read(topics: &[String]) -> Result<String> {

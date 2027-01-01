@@ -244,13 +244,13 @@ pub struct MeasureTemplate {
 pub enum TemplateTarget {
     /// Only this project, as one edit of your run.
     Project,
-    /// The creator's style, for every video, once they agreed.
+    /// The creator's style, for every video, once they agreed; in a project of a team a proposal for its style.
     Style,
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UseTemplate {
-    /// A saved template's name or id.
+    /// The name or id of a saved template or of one of team_templates.
     pub template: Option<String>,
     /// Footage for the empty shots.
     pub shots: Option<Vec<ShotFill>>,
@@ -280,6 +280,9 @@ pub struct ShotFill {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListTemplates {}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListTeamImages {}
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SaveTemplate {
@@ -358,6 +361,7 @@ pub struct UndoTo {
 #[serde(deny_unknown_fields)]
 pub struct Import {
     pub run_id: String,
+    /// Files, or ids of list_team_images.
     pub paths: Vec<String>,
     /// Reuse this id with the same paths to retry a failed save without importing twice.
     pub request_id: Option<String>,

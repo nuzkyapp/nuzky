@@ -170,29 +170,39 @@ export function onSpeechHeard({ sessionEpoch, timelineId, words }: HeardWords) {
 let moves = 0;
 let saving = 0;
 
-/** Reads the slider's step: the creator's choice, else the one their style is closest to, else the middle. */
+/** Reads the slider's step in the open project: the creator's choice, else the one the style is closest to, else the middle. */
 export async function loadCutLevel() {
   const at = moves;
+  const epoch = currentEpoch();
   const level = await api.cutLevel().catch(() => null);
-  if (at !== moves || saving > 0) return;
+  if (at !== moves || saving > 0 || epoch !== currentEpoch()) return;
   if (level) useSpeech.setState({ cutLevel: level.level, cutLevelSource: level.source });
   else if (useSpeech.getState().cutLevel === null) useSpeech.setState({ cutLevel: DEFAULT_CUT_LEVEL, cutLevelSource: "default" });
 }
 
-/** Moves the slider and keeps the step for every project. */
+// A project of a team has a step of its own.
+useEditor.subscribe((s, before) => {
+  const of = (snap: typeof s.snap) => `${snap?.sessionEpoch} ${snap?.project.team?.id ?? ""}`;
+  if (s.snap !== before.snap && of(s.snap) !== of(before.snap)) void loadCutLevel();
+});
+
+/** Moves the slider and keeps the step for every personal project, or in one of a team for it alone. */
 export async function setCutLevel(level: number) {
   const { cutLevel, cutLevelSource } = useSpeech.getState();
   if (level === cutLevel && cutLevelSource === "chosen") return;
   useSpeech.setState({ cutLevel: level, cutLevelSource: "chosen" });
+  const epoch = currentEpoch();
   moves++;
   saving++;
   try {
-    await api.setCutLevel(level);
+    await api.setCutLevel(level, epoch);
   } catch (e) {
+    if (epoch !== currentEpoch()) return;
     useSpeech.setState({ cutLevelSource });
     useEditor.getState().toast({ kind: "error", text: `Couldn't keep how tight cuts are for next time: ${plainError(errorText(e))}` });
   } finally {
     saving--;
+    if (epoch !== currentEpoch()) void loadCutLevel();
   }
 }
 

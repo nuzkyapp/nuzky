@@ -14,7 +14,7 @@ use base64::Engine as _;
 use nuzky_engine::Project;
 use nuzky_engine::edit::{EditCmd, new_id};
 use nuzky_engine::media::VideoDecoder;
-use nuzky_engine::model::{Asset, Thumbnail, ThumbnailFormat};
+use nuzky_engine::model::{Asset, ProjectTeam, Thumbnail, ThumbnailFormat};
 use nuzky_engine::render::{Renderer, Wait};
 use nuzky_engine::thumbnail::ImageKind;
 use nuzky_session::Expect;
@@ -93,6 +93,11 @@ pub struct Entry {
     pub draft_modified_ms: Option<i64>,
     /// How many timelines it has; the length and size are those of the open one.
     pub timelines: usize,
+    /// The team the video is made for; none for a personal one.
+    pub team: Option<ProjectTeam>,
+    /// The account signed in is not in that team, or nobody is: the project lists among the personal ones, with a note
+    /// of the team it was for.
+    pub team_left: bool,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -159,6 +164,8 @@ enum Draw {
     Card(Option<ThumbnailFormat>),
     /// This cover alone, so many pixels wide.
     Cover(ThumbnailFormat, u32),
+    /// The frame at this moment.
+    At(i64),
 }
 
 struct PosterRequest {
@@ -393,6 +400,7 @@ impl Library {
         let (index, notice) = self.shown_index();
         let projects_dir = key(&store::projects_dir());
         let mut projects = Vec::new();
+        let teams = nuzky_mcp::team_library::teams().unwrap_or_default();
         for path in self.paths(&index) {
             let path_key = key(&path);
             let Ok(meta) = std::fs::metadata(&path) else { continue };
@@ -457,6 +465,8 @@ impl Library {
                 error: None,
                 draft_modified_ms: project.imported.as_ref().map(|i| i.modified_ms),
                 imported_from: project.imported.map(|i| i.path),
+                team_left: project.team.as_ref().is_some_and(|named| !teams.iter().any(|team| team.id == named.id)),
+                team: project.team,
             });
         }
         projects.sort_by_key(|p| std::cmp::Reverse(p.modified_ms));
@@ -510,6 +520,13 @@ impl Library {
         ensure!(!name.trim().is_empty(), "A project needs a name.");
         let session = store::open(path, None)?;
         session.edit(vec![EditCmd::RenameProject { name: name.into() }], None, Expect::default())?;
+        session.disconnect()
+    }
+
+    /// Takes the team off a project of a team one left; nothing in the video changes.
+    pub fn make_personal(&self, path: &Path) -> Result<()> {
+        let session = store::open(path, None)?;
+        session.set_team(None, Expect::default())?;
         session.disconnect()
     }
 
@@ -953,6 +970,16 @@ impl Library {
         self.render_poster(project, Draw::Card(None)).map(|poster| poster.png)
     }
 
+    /// `picture_of` at the moment `at_us` instead of the one a poster shows.
+    pub(crate) fn picture_at(&self, project: Project, at_us: i64) -> Option<Vec<u8>> {
+        network::check(&project).ok()?;
+        self.render_poster(project, Draw::At(at_us)).map(|poster| poster.png)
+    }
+
+    pub(crate) fn cache(&self) -> &Path {
+        &self.shell.cache
+    }
+
     /// `picture_of` as a data URL.
     pub fn picture_url(&self, project: Project) -> Option<String> {
         self.picture_of(project).map(|png| png_url(&png))
@@ -1012,6 +1039,7 @@ fn spawn_poster_worker(cache: PathBuf, forget_names: fn(&Project)) -> Sender<Pos
             let (format, width) = match request.draw {
                 Draw::Card(format) => (format, None),
                 Draw::Cover(format, width) => (Some(format), Some(width)),
+                Draw::At(_) => (None, None),
             };
             let drawn = format.and_then(|format| project.thumbnail(format)).and_then(|cover| {
                 let (full, high) = cover.format.size();
@@ -1021,10 +1049,12 @@ fn spawn_poster_worker(cache: PathBuf, forget_names: fn(&Project)) -> Sender<Pos
                     .ok()
             });
             let poster = drawn.or_else(|| {
-                if matches!(request.draw, Draw::Cover(..)) {
-                    return None;
-                }
-                guarded(&mut renderer, &cache, |r| draw_frame(r, project))
+                let at_us = match request.draw {
+                    Draw::Cover(..) => return None,
+                    Draw::At(at_us) => Some(at_us),
+                    Draw::Card(_) => None,
+                };
+                guarded(&mut renderer, &cache, |r| draw_frame(r, project, at_us))
                     .map(|png| Poster { png, waits_for: None })
                     .inspect_err(|error| log::warn!("No poster for “{}”: {error:#}", project.name))
                     .ok()
@@ -1113,9 +1143,10 @@ pub fn poster_time(project: &Project) -> i64 {
     (project.duration_us() / 10).min(1_500_000)
 }
 
-fn draw_frame(renderer: &mut Renderer, project: &Project) -> Result<Vec<u8>> {
+fn draw_frame(renderer: &mut Renderer, project: &Project, at_us: Option<i64>) -> Result<Vec<u8>> {
     let (width, height) = poster_size(project.canvas.width, project.canvas.height);
-    let rgba = renderer.render(project, poster_time(project), width, height, Wait::Exact, false)?;
+    let at = at_us.unwrap_or_else(|| poster_time(project));
+    let rgba = renderer.render(project, at, width, height, Wait::Exact, false)?;
     nuzky_engine::enhance::png(&rgba, width, height)
 }
 

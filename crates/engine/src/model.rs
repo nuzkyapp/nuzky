@@ -10,7 +10,7 @@ use crate::timelines::Timeline;
 
 /// The newest project format this Nuzky reads and writes. A project's file says the oldest format that holds it
 /// (`Project::format`), so Nuzky 0.1.15, which reads format 1 only, still opens every project that needs nothing newer.
-pub const PROJECT_VERSION: u32 = 18;
+pub const PROJECT_VERSION: u32 = 19;
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 
@@ -67,6 +67,21 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts", ts(skip))]
     pub timelines: Vec<Timeline>,
+    /// The team the video is made for, whose library and style apply to it; none for a personal one. The person says so
+    /// beside the history: no undo, version or agent changes it (`Editor::set_team`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub team: Option<ProjectTeam>,
+}
+
+/// A team as a project names it: by its id, and by the name to show once the account is no longer in it.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectTeam {
+    pub id: String,
+    pub name: String,
 }
 
 /// The look, place and length of captions, without their words.
@@ -2718,10 +2733,12 @@ impl Project {
             template: None,
             caption_look: None,
             timelines: Vec::new(),
+            team: None,
         }
     }
 
-    /// The oldest format that holds the project: 17 while a track is locked or a clip's picture is flipped on any
+    /// The oldest format that holds the project: 19 while it belongs to a team, else 18 while a clip uses what only that
+    /// keeps (`Clip::needs_format_18`), else 17 while a track is locked or a clip's picture is flipped on any
     /// timeline, else 16 while it keeps a list of timelines, else 15 while a clip has masks older Nuzky cannot draw, else
     /// 14 while an object is cut out of a clip, else 13 while a clip has a voice effect, an equalizer or a room, else 12
     /// while a keyframe has a curve of its own, else 11 while a file or a caption of it was read aloud from text, else 10
@@ -2743,7 +2760,9 @@ impl Project {
         let closed = || self.closed().map(|(_, content)| content);
         let mut looks = self.caption_look.iter().chain(closed().filter_map(|c| c.caption_look.as_ref()));
         let everything = || clips().chain(closed().flat_map(|c| c.clips()));
-        if everything().any(Clip::needs_format_18) || looks.any(|look| look.style.needs_format_18()) {
+        if self.team.is_some() {
+            19
+        } else if everything().any(Clip::needs_format_18) || looks.any(|look| look.style.needs_format_18()) {
             18
         } else if self.all_tracks().any(|t| t.locked) || clips().chain(closed().flat_map(|c| c.clips())).any(flipped) {
             17

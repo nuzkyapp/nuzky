@@ -1,6 +1,6 @@
 # Nuzky account server
 
-The optional Nuzky account at `https://account.nuzky.app`: sign in with Apple, with Google or with a code sent by email, in the system browser, for one public native client, the Nuzky app on the computer and on the phone. A computer that is signed in can also sign a phone in with a code it shows. Nothing in Nuzky needs it. Signed in, the app keeps the creator's style and caption styles in it, the same on every computer and phone, and knows the account's devices so they find each other on the same network.
+The optional Nuzky account at `https://account.nuzky.app`: sign in with Apple, with Google or with a code sent by email, in the system browser, for one public native client, the Nuzky app on the computer and on the phone. A computer that is signed in can also sign a phone in with a code it shows. Nothing in Nuzky needs it. Signed in, the app keeps the creator's style and caption styles in it, the same on every computer and phone, and knows the account's devices so they find each other on the same network. People can also share a library in a team.
 
 Next.js 16 (App Router, standalone output) with better-auth 1.7 and its OAuth 2.1 provider, SQLite through `node:sqlite`, Node 26. Deployment is in [`deploy/`](deploy/README.md).
 
@@ -94,6 +94,64 @@ The devices signed in to an account, so a phone finds the computer on the same n
 
 The list answers `{"account": {"createdAt": "<ISO 8601>"}, "devices": [{"id", "name", "kind", "key", "addresses", "port", "seenAt"}]}`, newest seen first. An account keeps 20 devices, and the one seen longest ago goes; an hourly sweep forgets those not refreshed for 60 days. Deleting the account deletes its devices and codes.
 
+## Teams
+
+A team shares a library: rules and settings of its style, caption styles, logos, sounds, songs as links, templates, fonts and LUTs. Videos and projects are never in it. All paths take the app's token, like sync, and are under `/api/auth`. Someone who is not in the team, or no longer is, gets `404 {"code": "NOT_FOUND"}` for everything of it, the same as for a team that does not exist. Membership is checked on every request, again once its body has come, and before an upload becomes a file of the team. A blocked account or team gets `403 {"code": "BLOCKED"}`, and a member asking for what only an admin may do `403 {"code": "FORBIDDEN"}`.
+
+| | Path |
+|---|---|
+| Teams of the account | `GET /teams` |
+| Found one | `POST /teams` with `{"name"}` |
+| One with its people, for admins also its invitations | `GET /teams/<id>` |
+| Rename, delete with its files (admin) | `PUT /teams/<id>` with `{"name"}`, `DELETE /teams/<id>` |
+| Change a role (admin) | `PUT /teams/<id>/members/<user>` with `{"role": "admin" \| "member"}` |
+| Remove somebody (admin), or oneself to leave | `DELETE /teams/<id>/members/<user>` |
+| Invite, or renew the invitation of the same address (admin) | `POST /teams/<id>/invites` with `{"email"}` |
+| Withdraw an invitation (admin) | `DELETE /teams/<id>/invites/<invite>` |
+| What changed | `GET /teams/<id>/items?since=<seq>` |
+| Create or change an item | `PUT /teams/<id>/items/<item>` with `{"id", "revision", "changedAt", "kind", "name", "meta", "sha256"}` |
+| To the trash, back, and for good (admin) | `DELETE /teams/<id>/items/<item>?id=…&revision=…&changedAt=…`, `POST …/restore` with `{"id", "revision", "changedAt"}`, `DELETE …?forever=1` |
+| History of an item, return to a revision | `GET /teams/<id>/items/<item>/history`, `POST …/revert` with `{"revision"}` |
+| Empty the trash (admin) | `DELETE /teams/<id>/trash` |
+| Upload, download a file | `PUT` and `GET /teams/<id>/files/<sha256>` |
+| Report the team or an item of it | `POST /teams/<id>/reports` with `{"itemId"?, "reason"}` |
+
+A team is `{"id", "name", "role", "members", "usedBytes", "limitBytes", "seq"}`, with `"blocked": true` while the maintainer blocks it. `GET /teams` answers `{"teams": […], "maxTeams": 3}`, and founding a fourth `409 TOO_MANY_TEAMS`; an account can be in any number. `GET /teams/<id>` answers `{"team", "members": [{"id", "name", "email", "role", "me", "joinedAt"}], "invites": [{"id", "email", "expiresAt"}]}`. An account made by email has no name, so the team sees what stands before the `@`. The last admin can't leave or stop being one: `409 LAST_ADMIN`. Requests that have nothing else to say answer `{}`; moving to the trash and restoring answer `{"item", "made"}` and reverting `{"item"}`.
+
+### Items
+
+An item is `{"id", "kind", "name", "meta", "sha256", "size", "revision", "seq", "author", "updatedAt", "deletedAt"}`. The app chooses its id, a UUID v4. `rule`, `setting`, `caption-style` and `youtube-song` never have a file, `image`, `sound`, `template`, `font` and `lut` always do, and it has to be uploaded first (`409 NO_FILE`). A name has at most 120 characters, `meta` is an object of at most 64 KB for `rule` and `caption-style` and 16 KB for the others (`413`), and a team has at most 5000 items with 16 MB of `meta` together (`409 TOO_MANY_ITEMS`), the trash included.
+
+Every change raises the team's `seq`. The list answers `{"seq", "reset", "items", "gone"}`: what changed after `since`, the trash included, and the ids deleted for good. `reset` true means that this is the whole list and the app forgets what it had: without `since`, or when the server can no longer tell what changed.
+
+A write names the revision the app has, 0 for a new item, and answers `{"item", "made"}`: the item as it is now and the revision the write made. When somebody changed the item meanwhile, the later `changedAt` wins, where a time ahead of the server's counts as now. The history keeps both and marks the beaten one `"won": false`; it answers `"made": null`. `id` is a UUID of the change itself: sent again within 90 days it changes nothing and answers the `made` it got then, with `"item": null` when the item was deleted for good since. Moving to the trash and back is a change too, so an edit made offline before that does not undo it, and a later one takes the item out of the trash; nor does a move made offline undo what somebody did with the item later. Only what is in the trash can be deleted for good (`409 NOT_IN_TRASH`). An item deleted for good answers `410 GONE`.
+
+History answers `{"revisions": [{"revision", "name", "meta", "sha256", "author", "at", "won", "fileGone"}]}`, newest first. It keeps 90 days, 500 revisions an item and 64 MB of `meta` a team, and always what an item is now. Reverting to a revision whose file is gone answers `409 FILE_GONE`.
+
+### Files
+
+A file goes to the bucket as it comes and is never held in memory. `PUT` needs a `Content-Length` (`411`). The bytes go under a temporary key, `team/<team>/upload-<id>`, and become `team/<team>/<sha256>` only once their hash matches (`422 HASH_MISMATCH`) and the person is still in the team. A file that is there already answers `200` at once; `HEAD` tells that without sending it. `GET` takes a `Range` of one part, so a download can go on where it stopped.
+
+An account can have 6 files under way and the server 32; more answer `429 TOO_MANY_STREAMS`. A transfer that is silent for a minute ends. Without a bucket, and while it does not answer, files answer `503 {"code": "FILES_UNAVAILABLE"}` and everything else goes on.
+
+A team has 1 GiB. Every hash counts once, whether items, the trash or uploads under way name it, and an upload takes its room before it starts, so two at once can't go over: `409 {"code": "STORAGE_FULL", "usedBytes", "limitBytes"}`. A failed upload gives its room back. An item given another file leaves the old one in the trash. Trash is emptied after 30 days, and an uploaded file no item names after a day. An object is removed from the bucket only when no item, trash or upload names its hash. A server that ends in the middle of an upload cleans up after it when it starts again. The limit of one team is `limit_bytes` in the table `team`.
+
+These requests bypass Next: it reads bodies into memory as fast as they come and leaves out the length of its answers. `lib/team-file-server.ts` takes them from Node's own server before Next sees them, on the same port.
+
+### Invitations
+
+An invitation is an email with a link to `/invite/open?token=…`. It works once and for 7 days, and the server keeps only the SHA-256 of its token, for a day after it was used so that the same person gets the same answer again. The link puts the token in an `HttpOnly` cookie for a day and leads to `/invite`, where a button accepts it. Opening the link accepts nothing, since mail scanners open links. `/sign-in?invite=1` and the pages after it lead back to `/invite` whichever way the person signs in. Whoever is signed in with another address than the invited one, such as Apple's hidden one, gets a code sent to the invited address first. It works for 10 minutes and three tries. `/invite/joined` then says how to sign in to Nuzky, and opens or gets it.
+
+An account and a team can each send 40 invitations a day and an address gets at most 5, whoever sends them: `429 TOO_MANY_INVITES`. Codes for another address: 10 an hour for an account and 5 for an address. A wrong address answers `400 INVALID_EMAIL`, one of a member `409 ALREADY_MEMBER`, and an email that could not be sent `502 MAIL_FAILED`. Removing somebody withdraws the invitation of their address too.
+
+### Limits, accounts and blocking
+
+These endpoints have limits of their own, counted in memory: 1200 requests a minute per client address and 600 per account, and 20 reports a day. `429` comes with `Retry-After`.
+
+`/account` lists the teams, lets a person leave, make somebody else an admin and delete a team they alone run. An account that is the only admin of a team with other people can't be deleted: `/delete-user` answers `409 LAST_ADMIN`. A team with nobody else in it is deleted with the account. What a deleted account added stays with the team under its name.
+
+`/admin/teams`, for the addresses in `ADMIN_EMAILS`, shows the reports and blocks teams and accounts. Nobody gets to a blocked team. A blocked account gets to no team and can't found or join one, but still signs in and syncs. It is blocked by its address, so making the account again does not help.
+
 ## Behaviour
 
 - Signing in by email needs no password: the page sends a 6-digit code and the code signs in, making the account when there is none. A code works once and for 10 minutes, three wrong guesses end it, only its hash is stored, and a new one replaces it. The page and the answers are the same whether or not the address has an account.
@@ -106,7 +164,7 @@ The list answers `{"account": {"createdAt": "<ISO 8601>"}, "devices": [{"id", "n
 - Apple answers with a form its page posts to `/api/auth/callback/apple`, since it gives the name and email no other way. The post comes from Apple's site and so without our cookies. That path takes only such a form, and only passes it on as a `GET` of the same address, where the state cookie must be the one of the browser that asked. Each request for Apple's tokens gets a client secret of its own that lives 5 minutes.
 - Passwords are hashed with argon2id (19 MiB, 2 passes, 1 lane), need at least 10 characters and are checked against Have I Been Pwned (only the first 5 characters of the SHA-1 leave the server).
 - Rate limits are stored in SQLite and keyed by the client address that Caddy puts in `X-Forwarded-For`: 5 password sign-ins, 5 sign-in codes sent and 10 checked per minute, 3 per minute for the other codes, and better-auth's defaults elsewhere. The limits of sync, devices, codes from a computer and codes per email address are counted in memory, so a sync check that finds nothing new writes nothing to the database.
-- Every browser POST must carry this server's `Origin`; only `/oauth2/token`, `/oauth2/revoke`, `/link`, `/link/peek`, `/link/redeem` and Apple's callback accept requests without one. Every other better-auth endpoint answers 404, including dynamic client registration.
+- Every browser POST must carry this server's `Origin`; only `/oauth2/token`, `/oauth2/revoke`, `/link`, `/link/peek`, `/link/redeem`, Apple's callback and the app's `/teams` accept requests without one. Every other better-auth endpoint answers 404, including dynamic client registration.
 - Telemetry is kept in its own `telemetry.db` beside `account.db` and is not backed up. A row holds the SHA-256 of the install id, never the id, with the kind, the time, the version, the system and the event's data, and nothing ties it to an account. No address, header or cookie is stored, the per-address limit is counted in memory only, and Caddy does not log `/api/telemetry*`. Rows are deleted 90 days after they arrived.
 - `/admin` shows the telemetry of the last 7 or 30 days to a browser signed in with an address in `ADMIN_EMAILS`. Everyone else gets a 404.
 - `/account` shows who is signed in, changes the password (or sets the first one), signs this browser out and deletes the account. Deleting and setting a password need a sign-in from the last 10 minutes. Deleting removes the sessions, linked accounts and OAuth tokens, so the app's next refresh gets `invalid_grant`.
@@ -127,7 +185,7 @@ npm test
 ## The end-to-end server
 
 ```sh
-node account/scripts/e2e-server.mjs --data <dir> [--port <port>] [--access-token-seconds <s>] [--telemetry-retention-seconds <s>] [--admin-emails <a,b>] [--no-apple]
+node account/scripts/e2e-server.mjs --data <dir> [--port <port>] [--access-token-seconds <s>] [--telemetry-retention-seconds <s>] [--admin-emails <a,b>] [--team-limit-bytes <bytes>] [--no-apple] [--no-files]
 ```
 
 It starts the built server (`npm ci && npm run build` in `account/` first) on a free port of 127.0.0.1 with a fresh database in `<dir>`, a mock Google and a mock Apple (`oauth2-mock-server`) and the file mail transport, and prints one line on stdout once the server answers:
@@ -136,7 +194,7 @@ It starts the built server (`npm ci && npm run build` in `account/` first) on a 
 {"url":"http://127.0.0.1:65047","google":"http://127.0.0.1:65046","apple":"http://127.0.0.1:65048","mail":"/abs/dir/mail"}
 ```
 
-Everything else goes to stderr. SIGTERM or SIGINT stops the server and the mocks. `--no-apple` starts it without Sign in with Apple, and `apple` is then `null`. Each mail is one file in `mail`, `{"to","subject","text","code"}`, where `code` is the 6-digit code or `null`.
+Everything else goes to stderr. SIGTERM or SIGINT stops the server and the mocks. `--no-apple` starts it without Sign in with Apple, and `apple` is then `null`. The files of teams go to `<dir>/bucket` instead of a bucket, and `--no-files` starts it without any. Each mail is one file in `mail`, `{"to","subject","text","code"}`, where `code` is the 6-digit code or `null`.
 
 The mock Google signs in as the address in `login_hint` on its authorize URL, `google-user@example.com` without one, with `email_verified: true` and the name before the `@`. It also answers the Have I Been Pwned range API, where only `password1234` is leaked.
 
@@ -184,6 +242,7 @@ As with Google, with `provider=apple`, `/sign-in/apple` and the mock Apple. Step
 | `SMTP_URL` | For example `smtps://user:password@smtp.example.com:465`. |
 | `MAIL_FROM` | `Nuzky <account@nuzky.app>` by default. |
 | `MAIL_DIR` | For the file transport. |
+| `R2_ACCOUNT_ID`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | The Cloudflare R2 bucket for the files of teams, in the EU jurisdiction. All four, or none to leave files out; the server refuses to start with some of them. |
 | `ACCOUNT_MODE` | `production` unless it is `test`. |
 
-Unless `ACCOUNT_MODE=test`, the server refuses to start with an `http` base URL, a secret shorter than 32 characters, another Google or Apple discovery URL, the file mail transport, or any of the test-only variables `PWNED_PASSWORDS_URL`, `ACCESS_TOKEN_SECONDS`, `SESSION_SECONDS`, `REFRESH_REUSE_SECONDS`, `UNVERIFIED_TTL_SECONDS` and `TELEMETRY_RETENTION_SECONDS`.
+Unless `ACCOUNT_MODE=test`, the server refuses to start with an `http` base URL, a secret shorter than 32 characters, another Google or Apple discovery URL, the file mail transport, or any of the test-only variables `PWNED_PASSWORDS_URL`, `ACCESS_TOKEN_SECONDS`, `SESSION_SECONDS`, `REFRESH_REUSE_SECONDS`, `UNVERIFIED_TTL_SECONDS`, `TELEMETRY_RETENTION_SECONDS`, `TEAM_LIMIT_BYTES`, `TEAM_FILES_DIR` (a directory instead of the bucket) and `R2_ENDPOINT`.

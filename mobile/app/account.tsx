@@ -1,17 +1,19 @@
 import { useFocusEffect, useRouter } from 'expo-router';
-import { ChevronLeft, Download, History, KeyRound, Laptop, LogOut, QrCode, RefreshCw, TriangleAlert } from 'lucide-react-native';
+import { ChevronLeft, Download, History, KeyRound, Laptop, LogOut, Plus, QrCode, RefreshCw, TriangleAlert, Users } from 'lucide-react-native';
 import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { syncedLabel } from '../../src/lib/revisions';
-import type { AccountStatus } from '../../src/lib/types';
+import type { AccountStatus, TeamView } from '../../src/lib/types';
 import { showActionSheet } from '../src/ActionSheet';
 import { checkAccount, openAccountPage, signOut, syncNow, useAccount } from '../src/account';
 import { SignInButtons } from '../src/components/SignIn';
 import { message, useEngine } from '../src/engine';
 import { computers, setLimit, useNearbyStatus } from '../src/nearby';
 import { useOnline } from '../src/settings';
+import { teams, useTeams, useTeamsOffered } from '../src/teams';
+import { counted } from '../src/team/words';
 import { color, font } from '../src/theme';
 import { Button, GlassButton, Group, NavBar, Row } from '../src/ui';
 
@@ -78,6 +80,7 @@ function useSynced(ms: number | null) {
 
 function SignedInAccount({ status }: { status: SignedIn }) {
   const router = useRouter();
+  const teamsIn = useTeams((s) => s.view?.teams ?? NO_TEAMS);
   const { online } = useOnline();
   const sync = useAccount((s) => s.sync);
   const action = useAccount((s) => s.action);
@@ -86,15 +89,34 @@ function SignedInAccount({ status }: { status: SignedIn }) {
   const offline = online ? undefined : 'Offline';
   const busy = action !== null;
 
-  const askDelete = () =>
+  const [asking, setAsking] = useState(false);
+  /** The account's page refuses while the person is the only admin of a team others are in, so it is said here first. */
+  const askDelete = async () => {
+    const mine = teamsIn.filter(({ team }) => team.role === 'admin' && team.members > 1);
+    setAsking(true);
+    const people = await Promise.all(mine.map(({ team }) => teams.people(team.id).catch(() => null)));
+    setAsking(false);
+    const alone = mine.find((_, i) => people[i] && people[i].members.filter((m) => m.role === 'admin').length === 1)?.team;
+    if (alone)
+      return Alert.alert(
+        `You're the only admin of ${alone.name}`,
+        'Make somebody else an admin first, or close the team. Then you can delete your account.',
+        [
+          { text: 'Not now', style: 'cancel' },
+          { text: 'People of the team', isPreferred: true, onPress: () => router.push({ pathname: '/team-people', params: { team: alone.id } }) },
+        ],
+      );
+    const closing = teamsIn.filter(({ team }) => team.members === 1).map(({ team }) => team.name);
     Alert.alert(
       'Delete your Nuzky account?',
-      "You confirm it on the page that opens. Your email, devices and synced styles go for good; everything on this phone stays.",
+      "You confirm it on the page that opens. Your email, devices and synced styles go for good; everything on this phone stays."
+        + (closing.length > 0 ? ` Nobody else is in ${closing.join(' and ')}, so ${closing.length === 1 ? 'it goes' : 'they go'} too.` : teamsIn.length > 0 ? ' What you added to teams stays with them.' : ''),
       [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Continue', style: 'destructive', onPress: () => openAccountPage('#delete') },
       ],
     );
+  };
 
   const askSignOut = () =>
     Alert.alert('Sign out on this phone?', 'Your projects stay here. They stop copying with your computer.', [
@@ -119,6 +141,7 @@ function SignedInAccount({ status }: { status: SignedIn }) {
           )}
         </View>
       </View>
+      <Teams />
       <Devices />
       <Group title="Your style and caption styles">
         <Row
@@ -148,10 +171,38 @@ function SignedInAccount({ status }: { status: SignedIn }) {
         danger
         label="Delete account"
         reason={online ? null : 'Connect to the internet to delete your account.'}
-        disabled={busy}
-        onPress={askDelete}
+        disabled={busy || asking}
+        onPress={() => void askDelete()}
       />
     </>
+  );
+}
+
+const NO_TEAMS: TeamView[] = [];
+
+/** The teams the person is in, and New team, the only thing somebody without a team sees of them. */
+function Teams() {
+  const router = useRouter();
+  const all = useTeams((s) => s.view?.teams ?? NO_TEAMS);
+  if (!useTeamsOffered()) return null;
+  return (
+    <Group title="Teams">
+      {all.map(({ team }) => (
+        <Row
+          key={team.id}
+          Icon={Users}
+          label={team.name}
+          detail={`${team.role === 'admin' ? "You're an admin" : "You're a member"}, ${counted(team.members, 'person', 'people')}`}
+          onPress={() => router.push({ pathname: '/team-people', params: { team: team.id } })}
+        />
+      ))}
+      <Row
+        Icon={Plus}
+        label="New team"
+        detail={all.length === 0 ? 'Share logos, music, templates and a style with the people you work with' : undefined}
+        onPress={() => router.push('/team-new')}
+      />
+    </Group>
   );
 }
 

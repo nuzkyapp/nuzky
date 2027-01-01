@@ -24,6 +24,9 @@ import type { Asset, HeardWords, JobEvent, ProjectSummary, Snapshot, ModelQuesti
 import { AGENT_VISION_MODELS } from "./components/ModelQuestionDialog";
 import { showsVisionDownload } from "./components/setup/steps/VisionStep";
 import { useYoutube } from "./lib/youtube";
+import { useTeams } from "./lib/teams";
+import { watchTeams } from "./lib/teamWatch";
+import { addToTeam } from "./lib/teamShare";
 import { importLutPaths, useLuts } from "./lib/color";
 import { MEDIA_EXTENSIONS, importPaths, mediaKind, refreshMissing, resolveDrop } from "./components/panel/assets";
 import { Toasts } from "./components/Toasts";
@@ -54,6 +57,7 @@ import { exportVideo } from "./components/ExportDialog";
 import { addProjects, findDrafts, listenStyle, loadStyle, useStyle } from "./lib/style";
 import { listenTemplate, measure, useTemplate } from "./lib/template";
 import { TEMPLATE_EXTENSION, importTemplate } from "./lib/templates";
+import { dropOnTeam, forTeams } from "./lib/teamHome";
 import { closeCover, closeExport, deleteOverlay, deleteText, loadModels as loadVisionModels, onCoverJob, selectedOverlay, useCover } from "./lib/cover";
 import { answerNextFolder, answerNextSave, foldersAsked, savesAsked } from "./lib/exportFolder";
 import { candidateOf, closeReels, onFindHereJob, onReelsJob, openReelsToFind, playEnding, toggleReelPlay, useReels } from "./lib/reels";
@@ -409,6 +413,7 @@ function useBackendEvents() {
     void loadVisionModels();
     const offStyle = listenStyle();
     const offTemplate = listenTemplate();
+    const offTeams = watchTeams();
     void loadStyle();
     offs.push(listen("transcripts-changed", () => useSpeech.setState((s) => ({ stored: s.stored + 1 }))));
     offs.push(listen("cut-level-changed", () => void loadCutLevel()));
@@ -504,7 +509,7 @@ function useBackendEvents() {
         // While media files are dragged over the window, the timeline shows where they would land.
         if (p.type === "enter") {
           const media = p.paths.filter(isMedia);
-          hasMedia = media.length > 0;
+          hasMedia = media.length > 0 || (useEditor.getState().view === "home" && useLibrary.getState().page === "team" && p.paths.some(forTeams));
           // Several files of one kind, such as songs, are offered only the places that kind can go.
           single = new Set(media.map(mediaKind)).size === 1 ? mediaKind(media[0]) : null;
           several = media.length > 1;
@@ -530,6 +535,8 @@ function useBackendEvents() {
           const project = p.paths.find((path) => path.toLowerCase().endsWith(".nuzky"));
           const media = p.paths.filter(isMedia);
           if (project) return openProject({ path: project, name: project.split(/[\\/]/).pop()?.replace(/\.nuzky$/i, "") ?? "project" });
+          const team = useLibrary.getState().page === "team" ? useTeams.getState().shown : null;
+          if (team) return void dropOnTeam(team, p.paths);
           if (media.length > 0) return newProjectFromMedia(media);
         }
         const paths = p.paths.filter(isMedia);
@@ -547,6 +554,7 @@ function useBackendEvents() {
       unwatch();
       offStyle();
       offTemplate();
+      offTeams();
       offs.forEach((p) => p.then((off) => off()));
     };
   }, []);
@@ -637,7 +645,7 @@ window.addEventListener("focus", () => {
 // Test hook for WebDriver runs; native file dialogs cannot be automated.
 if (import.meta.env.DEV)
   Object.assign(window, {
-    __nuzky: { importPaths, importLutPaths, luts: useLuts, exportVideo, plugins: usePlugins, runPlugin, gallery: useGallery, store: useEditor, cover: useCover, reels: useReels, looks: useLooks, chapters: useChapters, openReelsToFind, speech: useSpeech, names: useNames, api, agent: useAgent, agentCursor: useAgentCursor, dock: useDock, setup: useSetup, library: useLibrary, style: useStyle, template: useTemplate, measureTemplate: measure, addProjects, findDrafts, newProjectFromMedia, capcut: useCapCut, openDraft, openDraftFolder, openProject, refreshLibrary, trashProjects, updates: useUpdates, checkForUpdates, sounds: useSounds, importOwn, stickers: useStickers, youtube: useYoutube, previewWindow: appWindow, separateWindow: usePreviewWindow, remote: useRemote, nearby: useNearby, source: useSource, keys: useKeys, keysQuestion: useKeysQuestion, welcome: useWelcome, telemetry: useTelemetry, settings: useSettings, openSettings, voiceover: useVoiceover, micLevel: useMicLevel, answerNextSave, savesAsked, account: useAccount, answerNextFolder, foldersAsked, intro: useIntro, startIntro, openIntroVideos: openVideos, nextMove: useNextMove },
+    __nuzky: { importPaths, importLutPaths, luts: useLuts, exportVideo, plugins: usePlugins, runPlugin, gallery: useGallery, store: useEditor, cover: useCover, reels: useReels, looks: useLooks, chapters: useChapters, openReelsToFind, speech: useSpeech, names: useNames, api, agent: useAgent, agentCursor: useAgentCursor, dock: useDock, setup: useSetup, library: useLibrary, style: useStyle, template: useTemplate, measureTemplate: measure, addProjects, findDrafts, newProjectFromMedia, capcut: useCapCut, openDraft, openDraftFolder, openProject, refreshLibrary, trashProjects, updates: useUpdates, checkForUpdates, sounds: useSounds, importOwn, stickers: useStickers, youtube: useYoutube, previewWindow: appWindow, separateWindow: usePreviewWindow, remote: useRemote, nearby: useNearby, source: useSource, keys: useKeys, keysQuestion: useKeysQuestion, welcome: useWelcome, telemetry: useTelemetry, settings: useSettings, openSettings, voiceover: useVoiceover, micLevel: useMicLevel, answerNextSave, savesAsked, account: useAccount, answerNextFolder, foldersAsked, intro: useIntro, startIntro, openIntroVideos: openVideos, nextMove: useNextMove, teams: useTeams, addToTeam },
   });
 
 async function startEditor() {

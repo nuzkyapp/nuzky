@@ -42,6 +42,7 @@ MaskMode:
 Mono:
 Part: endUs startUs
 Project: assets canvas name tracks version
+ProjectTeam: id name
 ProjectTemplate: name text
 ReelCandidate: durationUs endUs from hook id score startUs status title to why
 ReelStatus:

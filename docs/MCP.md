@@ -3,7 +3,7 @@
 
 # MCP tools
 
-Every tool of Nuzky's MCP server, `nuzky mcp` or `nuzky-app mcp`: 73 tools.
+Every tool of Nuzky's MCP server, `nuzky mcp` or `nuzky-app mcp`: 74 tools.
 New to this? Start with [Automate Nuzky](AUTOMATION.md), which connects an agent and goes through three whole edits.
 
 The inputs, the access and the full descriptions come from the running program, so they are what an agent gets. Every example was run against the real server. Ids and keys in them are replaced by names in capitals such as `CLIP_ID`, long numbers are rounded and `"…"` stands for what was left out. A tool that starts a job answers with its `job_id` at once; its example shows the job once [`job`](#job) says it is done. `timeline`, the id and name of the timeline an answer is about, which every answer has in a project with several, is not shown.
@@ -12,7 +12,7 @@ The inputs, the access and the full descriptions come from the running program, 
 
 | Access | Tools |
 | --- | --- |
-| Only reads | [`get_guide`](#get_guide), [`get_state`](#get_state), [`clip_metadata`](#clip_metadata), [`frame_sheet`](#frame_sheet), [`inspect_image`](#inspect_image), [`describe_clip`](#describe_clip), [`track_object`](#track_object), [`list_history`](#list_history), [`find_broll`](#find_broll), [`list_speech_models`](#list_speech_models), [`get_transcript`](#get_transcript), [`text_styles`](#text_styles), [`get_waveform`](#get_waveform), [`quiet_point`](#quiet_point), [`search_sounds`](#search_sounds), [`inspect_frames`](#inspect_frames), [`activity`](#activity), [`segment_subject`](#segment_subject), [`inspect_thumbnail`](#inspect_thumbnail), [`get_chapters`](#get_chapters), [`get_style`](#get_style), [`list_templates`](#list_templates), [`list_plugins`](#list_plugins), [`suggest_options`](#suggest_options) |
+| Only reads | [`get_guide`](#get_guide), [`get_state`](#get_state), [`clip_metadata`](#clip_metadata), [`frame_sheet`](#frame_sheet), [`inspect_image`](#inspect_image), [`describe_clip`](#describe_clip), [`track_object`](#track_object), [`list_history`](#list_history), [`find_broll`](#find_broll), [`list_speech_models`](#list_speech_models), [`get_transcript`](#get_transcript), [`text_styles`](#text_styles), [`get_waveform`](#get_waveform), [`quiet_point`](#quiet_point), [`search_sounds`](#search_sounds), [`inspect_frames`](#inspect_frames), [`activity`](#activity), [`segment_subject`](#segment_subject), [`inspect_thumbnail`](#inspect_thumbnail), [`get_chapters`](#get_chapters), [`get_style`](#get_style), [`list_team_images`](#list_team_images), [`list_templates`](#list_templates), [`list_plugins`](#list_plugins), [`suggest_options`](#suggest_options) |
 | Only reads with some arguments, named at the tool | [`job`](#job), [`analyze`](#analyze), [`edit_transcript`](#edit_transcript), [`get_cuts`](#get_cuts), [`translate_captions`](#translate_captions), [`zoom_on_clicks`](#zoom_on_clicks), [`mark_object`](#mark_object), [`enhance_clip`](#enhance_clip), [`mix_sound`](#mix_sound), [`cut_to_beats`](#cut_to_beats), [`measure_template`](#measure_template), [`plugin_gallery`](#plugin_gallery), [`run_plugin`](#run_plugin) |
 | Changes the project | [`begin_run`](#begin_run), [`apply_edits`](#apply_edits), [`end_run`](#end_run), [`undo_run`](#undo_run), [`undo_to`](#undo_to), [`resolve_recovery`](#resolve_recovery), [`import_media`](#import_media), [`relink_media`](#relink_media), [`import_web_image`](#import_web_image), [`add_youtube_video`](#add_youtube_video), [`add_sticker`](#add_sticker), [`edit_transcript`](#edit_transcript), [`choose_take`](#choose_take), [`correct_words`](#correct_words), [`rough_cut`](#rough_cut), [`build_captions`](#build_captions), [`translate_captions`](#translate_captions), [`reframe`](#reframe), [`follow_object`](#follow_object), [`apply_zooms`](#apply_zooms), [`apply_motion`](#apply_motion), [`zoom_on_clicks`](#zoom_on_clicks), [`mark_object`](#mark_object), [`enhance_clip`](#enhance_clip), [`mix_sound`](#mix_sound), [`add_sound`](#add_sound), [`cut_to_beats`](#cut_to_beats), [`split_voice`](#split_voice), [`dub_video`](#dub_video), [`add_speech`](#add_speech), [`propose_chapters`](#propose_chapters), [`propose_reels`](#propose_reels), [`make_reels`](#make_reels), [`use_template`](#use_template), [`run_plugin`](#run_plugin) |
 | Writes new files | [`get_cuts`](#get_cuts), [`rough_cut`](#rough_cut), [`export_thumbnail`](#export_thumbnail), [`make_reels`](#make_reels), [`export_video`](#export_video), [`export_timeline`](#export_timeline) |
@@ -34,7 +34,7 @@ Everything but reading needs a server started with `--allow-write`; without it t
 - **Covers:** [`segment_subject`](#segment_subject), [`inspect_thumbnail`](#inspect_thumbnail), [`export_thumbnail`](#export_thumbnail)
 - **Chapters and reels:** [`get_chapters`](#get_chapters), [`propose_chapters`](#propose_chapters), [`propose_reels`](#propose_reels), [`make_reels`](#make_reels)
 - **Export:** [`export_video`](#export_video), [`export_timeline`](#export_timeline)
-- **Style and templates:** [`get_style`](#get_style), [`change_style`](#change_style), [`measure_template`](#measure_template), [`list_templates`](#list_templates), [`save_template`](#save_template), [`use_template`](#use_template)
+- **Style and templates:** [`get_style`](#get_style), [`change_style`](#change_style), [`measure_template`](#measure_template), [`list_team_images`](#list_team_images), [`list_templates`](#list_templates), [`save_template`](#save_template), [`use_template`](#use_template)
 - **Plugins:** [`list_plugins`](#list_plugins), [`plugin_gallery`](#plugin_gallery), [`save_plugin`](#save_plugin), [`run_plugin`](#run_plugin)
 - **Only in Nuzky's AI panel:** [`suggest_options`](#suggest_options)
 - [Errors](#errors)
@@ -156,7 +156,7 @@ The project as it is now: its media, tracks and clips, canvas, open run and revi
 
 - `timeline` (string; optional): Another timeline than the open one, by id or name.
 
-**Output:** `assets`, `tracks` with their `clips`, `canvas`, `duration_us`, `revision`, `open_run`, `selection` and more. A clip is a row of its `id`, `startUs`, `durationUs`, its `text` or `sourceInUs`, and its other settings where they are not the usual ones or the track's `shared_` ones. Long projects leave out the clips of a track; ask for those with `range`, and for whole clips with `clip_ids`. `untranscribed` lists the heard files whose speech is not transcribed yet. A project with several timelines also lists `timelines`, with which one is `open`.
+**Output:** `assets`, `tracks` with their `clips`, `canvas`, `duration_us`, `revision`, `open_run`, `selection` and more. A clip is a row of its `id`, `startUs`, `durationUs`, its `text` or `sourceInUs`, and its other settings where they are not the usual ones or the track's `shared_` ones. Long projects leave out the clips of a track; ask for those with `range`, and for whole clips with `clip_ids`. `untranscribed` lists the heard files whose speech is not transcribed yet. A project with several timelines also lists `timelines`, with which one is `open`. `style` is the fingerprint of the style in force: another one than you read means `get_style` again. A video made for a team also says its `team`.
 
 **Errors:** `UNKNOWN_TIMELINE`
 
@@ -196,6 +196,7 @@ The project as it is now: its media, tracks and clips, canvas, open run and revi
   "revision": 0,
   "selection": [],
   "speech_layout_key": "aae14f84a12e4981",
+  "style": "cbf29ce484222325",
   "thumbnails": [],
   "tracks": [
     {
@@ -214,7 +215,7 @@ The project as it is now: its media, tracks and clips, canvas, open run and revi
 <details>
 <summary>Full description, as agents read it</summary>
 
-Read compact project assets (soundOnlyIn: "left" or "right" on a file whose prepared sound is on that side only; play it in both ears with updateClip mono), tracks and clips, thumbnails, reel_candidates (see propose_reels), imported (the CapCut draft it was opened from and what did not come over; topic capcut), timelines (only when the project has several: id, name, canvas, duration_us, clips and which is open; everything else here is of the open one, or of timeline; topic timelines), unlinked (true when the user unlinked the tracks: trimClip, deleteClips, addClip, duplicateClip, freezeFrame and speed of main-track clips then change the main track alone; topic edits), untranscribed (heard files to transcribe first; empty when all speech is ready to read), selection and playhead (empty and 0 headless), timeline-layout speech_layout_key (for apply_edits), revision, open_run and recovery_checkpoint. Times are integer microseconds; ranges are [start,end). A clip is a row [id, startUs, durationUs, text (text tracks) or sourceInUs, other settings by updateClip's names]. locked: the user locked the track, so no edit may change its clips (topic edits). A track's shared_ fields hold for its clips unless their row says otherwise. Left out: what is null, empty or as it starts (volume and speed 1, adjust and fades 0, transform centred, scale 1; not hidden, muted, locked or keepInPlace) and, with words_omitted, captions' timed words. A file without path is assets_folder/name. Past 8000 characters the tracks with the longest clips, text tracks first, give clips_omitted and clips_between_us: read a part with range (the same rows, only their files). clip_ids gives clips whole, with style, words and scene, as pasteClips takes them; read all at once. Otherwise a 3D scene is the #ids and [places] of its objects for updateGraphic.set. duration_us, caption_stats (count, max_chars, max_words) and missing_fonts (font families of text clips and covers that this computer does not have, so that text is drawn in Inter) always describe the full timeline. Use caption_stats after manual text corrections. Media source out = sourceInUs + durationUs \* speed; speed 0 is a freeze frame, the frame at sourceInUs held without sound. reverse plays that part of the file from its end, sound included; ramp [{at, speed}] makes the speed move evenly between points along the clip (at 0 its start, 1 its end), and speed is then the ramp's average. The main track is magnetic: edits pack clips back-to-back from zero. Read the guide's topic with get_guide before editing.
+Read compact project assets (soundOnlyIn: "left" or "right" on a file whose prepared sound is on that side only; play it in both ears with updateClip mono), tracks and clips, thumbnails, reel_candidates (see propose_reels), imported (the CapCut draft it was opened from and what did not come over; topic capcut), timelines (only when the project has several: id, name, canvas, duration_us, clips and which is open; everything else here is of the open one, or of timeline; topic timelines), unlinked (true when the user unlinked the tracks: trimClip, deleteClips, addClip, duplicateClip, freezeFrame and speed of main-track clips then change the main track alone; topic edits), untranscribed (heard files to transcribe first; empty when all speech is ready to read), selection and playhead (empty and 0 headless), timeline-layout speech_layout_key (for apply_edits), team (the video is made for it, and its style and things hold), style (another one than get_style's last: read it again), revision, open_run and recovery_checkpoint. Times are integer microseconds; ranges are [start,end). A clip is a row [id, startUs, durationUs, text (text tracks) or sourceInUs, other settings by updateClip's names]. locked: the user locked the track, so no edit may change its clips (topic edits). A track's shared_ fields hold for its clips unless their row says otherwise. Left out: what is null, empty or as it starts (volume and speed 1, adjust and fades 0, transform centred, scale 1; not hidden, muted, locked or keepInPlace) and, with words_omitted, captions' timed words. A file without path is assets_folder/name. Past 8000 characters the tracks with the longest clips, text tracks first, give clips_omitted and clips_between_us: read a part with range (the same rows, only their files). clip_ids gives clips whole, with style, words and scene, as pasteClips takes them; read all at once. Otherwise a 3D scene is the #ids and [places] of its objects for updateGraphic.set. duration_us, caption_stats (count, max_chars, max_words) and missing_fonts (font families of text clips and covers that this computer does not have, so that text is drawn in Inter) always describe the full timeline. Use caption_stats after manual text corrections. Media source out = sourceInUs + durationUs \* speed; speed 0 is a freeze frame, the frame at sourceInUs held without sound. reverse plays that part of the file from its end, sound included; ramp [{at, speed}] makes the speed move evenly between points along the clip (at 0 its start, 1 its end), and speed is then the ramp's average. The main track is magnetic: edits pack clips back-to-back from zero. Read the guide's topic with get_guide before editing.
 
 </details>
 
@@ -475,7 +476,7 @@ Open a run. Its `run_id` goes with every call that changes the project.
 
 - `label` (string; required)
 
-**Output:** `run_id` and the `revision` the run starts from. In a project with several timelines, also the open `timeline`. Claude Code is told to leave `run_id` out of a tool such as `apply_edits` or `build_captions` when that one change is all you asked for: Nuzky then opens and keeps a run for that call and answers its `run_id`.
+**Output:** `run_id` and the `revision` the run starts from. In a project with several timelines, also the open `timeline`. Claude Code is told to leave `run_id` out of a tool such as `apply_edits` or `build_captions` when that one change is all you asked for: Nuzky then opens and keeps a run for that call and answers its `run_id`. `style_changed` says that the style is another one than you read: call `get_style` again.
 
 **Errors:** `READ_ONLY`, `RECOVERY_PENDING`, `RUN_BUSY`
 
@@ -492,7 +493,7 @@ Open a run. Its `run_id` goes with every call that changes the project.
 <details>
 <summary>Full description, as agents read it</summary>
 
-Begin one reversible editing run and persist its checkpoint. Requires --allow-write. Only this run may mutate the project. End with keep or discard. Five minutes without tool calls from this client auto-keeps the run; plan or transcribe before opening a run. Every response includes revision and, in a project with several timelines, timeline: the one it worked on. Revision changes only when the project changes; beginning a run leaves it unchanged.
+Begin one reversible editing run and persist its checkpoint. Requires --allow-write. Only this run may mutate the project. End with keep or discard. Five minutes without tool calls from this client auto-keeps the run; plan or transcribe before opening a run. Every response includes revision and, in a project with several timelines, timeline: the one it worked on. Revision changes only when the project changes; beginning a run leaves it unchanged. style_changed: call get_style before you cut, caption or zoom.
 
 </details>
 
@@ -902,13 +903,13 @@ Files are used where they are and never changed. Pictures and sounds from the in
 
 ### import_media
 
-Add local files to the project's media. It does not put them on the timeline; `apply_edits` with `addClip` does. The files stay where they are, but a picture made by Codex is copied into Nuzky's own folder.
+Add local files, or pictures of `list_team_images` by their `id`, to the project's media. It does not put them on the timeline; `apply_edits` with `addClip` does. The files stay where they are, but a picture made by Codex is copied into Nuzky's own folder.
 
 **Access:** Changes the project and changes Nuzky's own data on this computer.
 
 **Input**
 
-- `paths` (array of strings; required)
+- `paths` (array of strings; required): Files, or ids of list_team_images.
 - `run_id` (string; required)
 - `request_id` (string; optional): Reuse this id with the same paths to retry a failed save without importing twice.
 
@@ -933,7 +934,7 @@ Add local files to the project's media. It does not put them on the timeline; `a
 <details>
 <summary>Full description, as agents read it</summary>
 
-Probe existing local file paths and add assets through the owning run. Relative paths resolve beside the project. Optional request_id: reuse it with the same paths after a save failure to finish the original import without adding the assets twice. Returns asset_ids, and without_sound [{asset_id, reason}] for videos added without sound because Nuzky cannot play theirs; tell the user the reason. Follow with addClip edits to place them in the video, or put an image such as a logo on a cover with setThumbnail overlays, which leaves the video as it is. No uploads, downloads or automatic insertion. For a picture on the web, use import_web_image.
+Probe existing local file paths, or ids of list_team_images, and add assets through the owning run. Relative paths resolve beside the project. Optional request_id: reuse it with the same paths after a save failure to finish the original import without adding the assets twice. Returns asset_ids, and without_sound [{asset_id, reason}] for videos added without sound because Nuzky cannot play theirs; tell the user the reason. Follow with addClip edits to place them in the video, or put an image such as a logo on a cover with setThumbnail overlays, which leaves the video as it is. No uploads, downloads or automatic insertion. For a picture on the web, use import_web_image.
 
 </details>
 
@@ -1465,7 +1466,7 @@ Cut the video by words. Say what to delete or what to keep, or neither to only s
 <details>
 <summary>Full description, as agents read it</summary>
 
-Cut by INCLUSIVE zero-based word ranges [[from,to],...]. Requires the current get_transcript transcript_key (includes recognition contents) and run_id unless dry_run. Supply delete OR keep; omit both to shorten pauses only. pace is how the user wants it; shorten_pauses_us, a length they name, wins over it. Without both, the step the user chose in the Transcript panel, else the creator's style's (EDIT.md Settings, edit_transcript shorten_pauses_us), else the kind of video's, and each pause keeps what its place in the sentence asks for around that length. Removed passages take surrounding silence, kept passages retain 80 ms before and 120 ms after a boundary word, up to 250 ms more until the sound is quiet, and, unless shorten_pauses_us is given, up to 1 s after the last word (override with keep_before_word_us / keep_after_word_us or their EDIT.md Settings rows, 0-1000000 us); a pause inside one clip that would lose less than 250 ms stays whole. No boundary lands inside a word. One ripple edit respects tracks kept in place. dry_run=true changes nothing and needs no open run, so plan before begin_run. Returns duration_us {before,after}, removed_us, ranges (engine startUs/endUs), preview_text (first 400 characters), cuts {count, problems: only the cuts that will sound or look wrong, each with its fix, hide_jumps: zooms for apply_zooms that hide the speaker's jumps, as rough_cut does}, predicted/new transcript_key, revision, dry_run, from_style names shorten_pauses_us, keep_before_word_us and keep_after_word_us when the style gave them and style_warnings when EDIT.md could not be read or a Settings row could not be used, which then keeps the default. Apply using the ORIGINAL transcript_key after checking the dry run. SPEECH_CHANGED rejects stale speech; overlapping speech may be rejected. Every cut is kept with its kind (retake or filler as analyze retakes reads its words, hesitation or pause where it holds no words, else manual), so the user sees its words struck through and it can come back (get_transcript cuts).
+Cut by INCLUSIVE zero-based word ranges [[from,to],...]. Requires the current get_transcript transcript_key (includes recognition contents) and run_id unless dry_run. Supply delete OR keep; omit both to shorten pauses only. pace is how the user wants it; shorten_pauses_us, a length they name, wins over it. Without both, the step the user chose in the Transcript panel, else the style's (Settings, edit_transcript shorten_pauses_us), else the kind of video's, and each pause keeps what its place in the sentence asks for around that length. Removed passages take surrounding silence, kept passages retain 80 ms before and 120 ms after a boundary word, up to 250 ms more until the sound is quiet, and, unless shorten_pauses_us is given, up to 1 s after the last word (override with keep_before_word_us / keep_after_word_us or their EDIT.md Settings rows, 0-1000000 us); a pause inside one clip that would lose less than 250 ms stays whole. No boundary lands inside a word. One ripple edit respects tracks kept in place. dry_run=true changes nothing and needs no open run, so plan before begin_run. Returns duration_us {before,after}, removed_us, ranges (engine startUs/endUs), preview_text (first 400 characters), cuts {count, problems: only the cuts that will sound or look wrong, each with its fix, hide_jumps: zooms for apply_zooms that hide the speaker's jumps, as rough_cut does}, predicted/new transcript_key, revision, dry_run, from_team, from_template and from_style name shorten_pauses_us, keep_before_word_us and keep_after_word_us when these gave them and style_warnings when EDIT.md could not be read or a Settings row could not be used, which then keeps the default. Apply using the ORIGINAL transcript_key after checking the dry run. SPEECH_CHANGED rejects stale speech; overlapping speech may be rejected. Every cut is kept with its kind (retake or filler as analyze retakes reads its words, hesitation or pause where it holds no words, else manual), so the user sees its words struck through and it can come back (get_transcript cuts).
 
 </details>
 
@@ -1616,7 +1617,7 @@ List the cuts for answering about many of them at once: every clip of the main t
 
 ### set_cut_level
 
-How tight Nuzky cuts pauses, from 1 (natural) to 5 (aggressive), in every project on this computer.
+How tight Nuzky cuts pauses, from 1 (natural) to 5 (aggressive), in every personal project on this computer, or in a project of a team in that one alone.
 
 **Access:** Changes Nuzky's own data on this computer.
 
@@ -1648,7 +1649,7 @@ How tight Nuzky cuts pauses, from 1 (natural) to 5 (aggressive), in every projec
 <details>
 <summary>Full description, as agents read it</summary>
 
-Move the Transcript panel's slider from Natural to Aggressive, when the user asks for cuts that feel more natural or tighter. It sets how its Remove pauses and Remove retakes and pauses cut, and what Delete keeps around the words, in every project on this computer: level 1 (Natural) shortens pauses over 800 ms, keeps up to 1.2 s after a sentence and 150 ms before and 250 ms after a word next to a cut; 2: 600 ms, 900 ms, 110 and 180 ms; 3, Nuzky's default: 500 ms everywhere, 80 and 120 ms; 4: 300 ms, 60 and 90 ms; 5 (Aggressive): 200 ms, 40 and 60 ms. get_transcript's cut_level says the level in use, what it cuts (tightness) and its source: chosen by the user, style when it is the level closest to the pauses and margins in EDIT.md Settings, or default. It changes nothing in the project now, but the step then also paces edit_transcript and rough_cut in every project when they get no pace or shorten_pauses_us, before the creator's style. The slider moves at once in the open app. Needs --allow-write; no run. Returns cut_level as get_transcript does.
+Move the Transcript panel's slider from Natural to Aggressive, when the user asks for cuts that feel more natural or tighter. It sets how its Remove pauses and Remove retakes and pauses cut, and what Delete keeps around the words, in every project on this computer, or in a team's project in it alone: level 1 (Natural) shortens pauses over 800 ms, keeps up to 1.2 s after a sentence and 150 ms before and 250 ms after a word next to a cut; 2: 600 ms, 900 ms, 110 and 180 ms; 3, Nuzky's default: 500 ms everywhere, 80 and 120 ms; 4: 300 ms, 60 and 90 ms; 5 (Aggressive): 200 ms, 40 and 60 ms. get_transcript's cut_level says the level in use, what it cuts (tightness) and its source: chosen by the user, team or style when it is the level closest to the pauses and margins of that style, or default. It changes nothing in the project now, but the step then also paces edit_transcript and rough_cut there when they get no pace or shorten_pauses_us, before the style. The slider moves at once in the open app. Needs --allow-write; no run. Returns cut_level as get_transcript does.
 
 </details>
 
@@ -1794,7 +1795,7 @@ Finished captions of the speech, placed clear of faces and in the look you choos
 <details>
 <summary>Full description, as agents read it</summary>
 
-Finished captions of the speech in one call: phrases that keep together what belongs together, key words coloured, clear of faces, text in the picture and titles, laid out for the video's shape (reel, wide or feed); a sentence whose start was cut opens with a capital. Every choice is its own argument and they combine freely; what is left out is as the captions being replaced have it, else the creator's style's (EDIT.md Settings; from_style names it, style_warnings a row that could not be used), else Nuzky's. style_preset is a built-in look or one from My styles by name, and style changes any part of it: {"maxLines": 1} keeps every caption on one line, split by sense rather than shrunk. max_words and max_chars are hard limits; one longer word stays whole. transform is their place, only the fields given; one outside the safe area is moved in (moved_into_safe_area). Makes ONE Captions track from the stored words of every heard clip, or replaces the one there with its hand edits; other text and translate_captions tracks stay. clip_ids captions only over those clips. To change captions that exist without making them again, use apply_edits restyleTrack. project_name: a short title of the video in its language, used only while the project is called "Untitled project" (then project_named). warnings names a font this computer does not have, drawn in Inter. Returns captions, their texts. Several Captions tracks of the speech need replaceCaptions.
+Finished captions of the speech in one call: phrases that keep together what belongs together, key words coloured, clear of faces, text in the picture and titles, laid out for the video's shape (reel, wide or feed); a sentence whose start was cut opens with a capital. Every choice is its own argument and they combine freely; what is left out is as the captions being replaced have it, else the style's (Settings; from_team, from_template or from_style names it, style_warnings a row that could not be used), else Nuzky's. style_preset is a built-in look, one from My styles or the team's by name, and style changes any part of it: {"maxLines": 1} keeps every caption on one line, split by sense rather than shrunk. max_words and max_chars are hard limits; one longer word stays whole. transform is their place, only the fields given; one outside the safe area is moved in (moved_into_safe_area). Makes ONE Captions track from the stored words of every heard clip, or replaces the one there with its hand edits; other text and translate_captions tracks stay. clip_ids captions only over those clips. To change captions that exist without making them again, use apply_edits restyleTrack. project_name: a short title of the video in its language, used only while the project is called "Untitled project" (then project_named). warnings names a font this computer does not have, drawn in Inter. Returns captions, their texts. Several Captions tracks of the speech need replaceCaptions.
 
 </details>
 
@@ -1877,7 +1878,7 @@ The looks for titles and captions that the app offers, by name and in a few word
 - `kind` (one of `"titles"`, `"captions"`; optional): What they are for; both when left out.
 - `names` (array of strings; optional): Give these whole, field by field, instead of the list.
 
-**Output:** `titles` in the Text tab's groups, `captions`, or both without `kind`, and the person's own `my_styles` when they have any. A name goes into `stylePreset` of an addText or into `style_preset` of build_captions. With `names`, `styles` holds those styles whole instead.
+**Output:** `titles` in the Text tab's groups, `captions`, or both without `kind`, and the person's own `my_styles` when they have any. In a project of a team also its `team_styles`; one of the person's own with the same name is then `my:<name>`. A name goes into `stylePreset` of an addText or into `style_preset` of build_captions. With `names`, `styles` holds those styles whole instead.
 
 **Example**
 
@@ -1910,7 +1911,7 @@ The looks for titles and captions that the app offers, by name and in a few word
 <details>
 <summary>Full description, as agents read it</summary>
 
-The looks of the app's Text and Captions tabs by name, each in a few words with its size on this canvas. kind titles: for a title, hook or label, in the Text tab's groups; captions: for build_captions style_preset; my_styles, the user's own, come with both (my_styles_error says why they could not be read). Name one: apply_edits {"type":"addText","stylePreset":"Poster",…} brings its font, sizes and animations. names gives those styles field by field instead, for an edit that takes a whole style, such as a text of setThumbnail.
+The looks of the app's Text and Captions tabs by name, each in a few words with its size on this canvas. kind titles: for a title, hook or label, in the Text tab's groups; captions: for build_captions style_preset; my_styles, the user's own, come with both (my_styles_error says why they could not be read). team_styles, in a project of a team, win over the user's own of the same name, "my:&lt;name&gt;". Name one: apply_edits {"type":"addText","stylePreset":"Poster",…} brings its font, sizes and animations. names gives those styles field by field instead, for an edit that takes a whole style, such as a text of setThumbnail.
 
 </details>
 
@@ -2393,7 +2394,7 @@ Find free music and sound effects. The ones built into Nuzky work offline.
 - `license` (one of `"cc0"`, `"by"`; optional): Only this licence: "cc0" (no credit needed) or "by" (credit needed). Both by default, with those without a licence too.
 - `page` (integer; optional): 1 to 12; online results only.
 
-**Output:** `sounds` with their `id`, licence and author.
+**Output:** `sounds` with their `id`, licence and author. In a project of a team also `team_sounds`, whose `id` goes to the same tools.
 
 **Errors:** `INVALID_LINK`, `OFFLINE`, `PLAYLIST`, `RATE_LIMITED`, `SOURCE_FAILED`, `YTDLP_MISSING`, `YTDLP_OUTDATED`
 
@@ -2443,7 +2444,7 @@ Find free music and sound effects. The ones built into Nuzky work offline.
 <details>
 <summary>Full description, as agents read it</summary>
 
-Find music (kind music) or sound effects (kind effect) that a monetized video may use, by short English words ("whoosh", "cinematic"). First the sounds built into Nuzky, which work offline, the user's own files ("Your file") and ones from YouTube links or made by AI before; then, with a query, CC0 (no credit needed) and CC BY (must be credited) sounds from Openverse, or from Freesound with the user's key. Only the query leaves the computer. Each sound has id, title, author, durationUs, license (null for one AI made and the user's own, both fine to use, and for a YouTube song: its rights are the user's to check, so use one only when they ask for it) and provider; more is true while page 2-12 has results. Offline, online_error says so beside the built-in ones; with nothing to show it fails with OFFLINE, RATE_LIMITED or SOURCE_FAILED. The query may be a link to one YouTube video the user gave (INVALID_LINK or PLAYLIST otherwise): it returns that song through yt-dlp, with rights_confirmed; YTDLP_MISSING, YTDLP_OUTDATED: topic music. settings_error says why the user's Freesound key could not be read.
+Find music (kind music) or sound effects (kind effect) that a monetized video may use, by short English words ("whoosh", "cinematic"). team_sounds are the team's, when the project is of one. Then the sounds built into Nuzky, which work offline, the user's own files ("Your file") and ones from YouTube links or made by AI before; then, with a query, CC0 (no credit needed) and CC BY (must be credited) sounds from Openverse, or from Freesound with the user's key. Only the query leaves the computer. Each sound has id, title, author, durationUs, license (null for one AI made and the user's own, both fine to use, and for a YouTube song: its rights are the user's to check, so use one only when they ask for it) and provider; more is true while page 2-12 has results. Offline, online_error says so beside the built-in ones; with nothing to show it fails with OFFLINE, RATE_LIMITED or SOURCE_FAILED. The query may be a link to one YouTube video the user gave (INVALID_LINK or PLAYLIST otherwise): it returns that song through yt-dlp, with rights_confirmed; YTDLP_MISSING, YTDLP_OUTDATED: topic music. settings_error says why the user's Freesound key could not be read.
 
 </details>
 
@@ -3167,7 +3168,7 @@ Suggest parts of a long video that work as reels of their own.
 <details>
 <summary>Full description, as agents read it</summary>
 
-Reels from a long video: propose moments of the transcript that each work as a reel on their own, as one edit of your run. Read the video first with get_transcript(detail: "sentences") page by page. candidates [{from, to, title, why, score}] are INCLUSIVE word ranges of the current transcript_key (SPEECH_CHANGED when stale): from starts a sentence and to ends one (REEL_BOUNDARY; a comma ends no sentence), inside the transcript (REEL_OUTSIDE_TRANSCRIPT), sharing no words with each other (REEL_OVERLAP; reels already made do not count, since cuts may have moved their words), and at most max_duration_us long once made (default 60000000; REEL_TOO_LONG), measured as make_reels cuts: the words with at most 80 ms before and 120 ms after, longer pauses shortened to shorten_pauses_us where that takes out at least 250 ms or meets a cut already there. When the video itself cuts to another shot within 0.6 s of a candidate's first word while words are already said, the candidate starts at the first word said after that cut instead, so the reel does not open on a flash of the shot before; its from, startUs and hook show the moved start. Leave shorten_pauses_us out unless the user or the creator's rules ask for another pause length in reels: it is then the creator's style's (EDIT.md Settings, edit_transcript shorten_pauses_us), else 300000, and from_style names it when the style gave it. Each candidate keeps its pause length as shortenPausesUs, so trimming and making it later cut the same way whatever the style says by then. title up to 100 characters in the video's language; why up to 300: what makes it work alone, such as a strong opening line, a payoff, one clear idea; score 0-1. Replaces the reels proposed before; made ones stay. Returns candidates with id, from, to, startUs, endUs, hook (the sentence the reel opens with), durationUs, shortenPausesUs and status proposed; get_state lists them as reel_candidates and the user picks them in the app. Requires run_id. Optional request_id: reuse it with identical arguments after a save failure.
+Reels from a long video: propose moments of the transcript that each work as a reel on their own, as one edit of your run. Read the video first with get_transcript(detail: "sentences") page by page. candidates [{from, to, title, why, score}] are INCLUSIVE word ranges of the current transcript_key (SPEECH_CHANGED when stale): from starts a sentence and to ends one (REEL_BOUNDARY; a comma ends no sentence), inside the transcript (REEL_OUTSIDE_TRANSCRIPT), sharing no words with each other (REEL_OVERLAP; reels already made do not count, since cuts may have moved their words), and at most max_duration_us long once made (default 60000000; REEL_TOO_LONG), measured as make_reels cuts: the words with at most 80 ms before and 120 ms after, longer pauses shortened to shorten_pauses_us where that takes out at least 250 ms or meets a cut already there. When the video itself cuts to another shot within 0.6 s of a candidate's first word while words are already said, the candidate starts at the first word said after that cut instead, so the reel does not open on a flash of the shot before; its from, startUs and hook show the moved start. Leave shorten_pauses_us out unless the user or the creator's rules ask for another pause length in reels: it is then the style's (Settings, edit_transcript shorten_pauses_us), else 300000, and from_team, from_template or from_style names it when the style gave it. Each candidate keeps its pause length as shortenPausesUs, so trimming and making it later cut the same way whatever the style says by then. title up to 100 characters in the video's language; why up to 300: what makes it work alone, such as a strong opening line, a payoff, one clear idea; score 0-1. Replaces the reels proposed before; made ones stay. Returns candidates with id, from, to, startUs, endUs, hook (the sentence the reel opens with), durationUs, shortenPausesUs and status proposed; get_state lists them as reel_candidates and the user picks them in the app. Requires run_id. Optional request_id: reuse it with identical arguments after a save failure.
 
 </details>
 
@@ -3335,7 +3336,7 @@ The style is one file, `EDIT.md`, that every agent follows in every project of t
 
 ### get_style
 
-How this person edits: their own rules and what Nuzky learned from their videos.
+How this person edits: their own rules and what Nuzky learned from their videos. In a project of a team, how the team edits first.
 
 **Access:** Only reads.
 
@@ -3343,7 +3344,7 @@ How this person edits: their own rules and what Nuzky learned from their videos.
 
 - `whole` (boolean; optional): Also what only changing the style needs.
 
-**Output:** `own` rules, `learned` text and `suggestions`, which do not count until accepted.
+**Output:** `own` rules, `learned` text and `suggestions`, which do not count until accepted. In a project of a team, `team` with its `rules`, `settings` and the changes `waiting_for_the_user`, and all of the person's own under `personal`, which holds only where the team says nothing. `fingerprint` is the `style` of `get_state`.
 
 **Example**
 
@@ -3353,6 +3354,7 @@ How this person edits: their own rules and what Nuzky learned from their videos.
 
 ```json
 {
+  "fingerprint": "54c76a777395ff54",
   "learned": "",
   "notLearned": [],
   "own": ["**Captions:** Captions stay on one line."],
@@ -3366,13 +3368,13 @@ How this person edits: their own rules and what Nuzky learned from their videos.
 <details>
 <summary>Full description, as agents read it</summary>
 
-Read the creator's editing style: own the creator's own rules, whose place counted from 0 is change_style's index, each starting with what it is about and only for; own_text, when there is more to them than that list, all of it; learned what Nuzky learned from their videos as instructions, with the Settings its tools apply; suggestions what learning found that is not in it yet, which never count as the style; notLearned what learning leaves alone and why; and version. whole: true adds what only changing the style needs: text, EDIT.md itself, for setText; rules, the learned rules in a line each (state: backed, changeSuggested, kept or notSeen; byYou when changed by hand); the text and first moments of each suggestion; sources; and the newest versions. It is about all of their videos, not the open project. Read-only.
+Read the creator's editing style: own the creator's own rules, whose place counted from 0 is change_style's index, each starting with what it is about and only for; own_text, when there is more to them than that list, all of it; learned what Nuzky learned from their videos as instructions, with the Settings its tools apply; suggestions what learning found that is not in it yet, which never count as the style; notLearned what learning leaves alone and why; and version. whole: true adds what only changing the style needs: text, EDIT.md itself, for setText; rules, the learned rules in a line each (state: backed, changeSuggested, kept or notSeen; byYou when changed by hand); the text and first moments of each suggestion; sources; and the newest versions. It is about all of their videos, not the open project. In a project of a team: order (what wins), team (rules, settings, waiting_for_the_user) and personal, all of the above. fingerprint is get_state's style. Read-only.
 
 </details>
 
 ### change_style
 
-Change that style. It holds for every later video, so the person has to agree to the exact change.
+Change that style. It holds for every later video, so the person has to agree to the exact change. In a project of a team it only proposes the change: it holds for the whole team once a person confirms it in Nuzky.
 
 **Access:** Changes Nuzky's own data on this computer.
 
@@ -3384,9 +3386,9 @@ Change that style. It holds for every later video, so the person has to agree to
   {type: "accept", seen?: string[], titles: string[]} | {type: "reject", title: string} | {type: "remove", title: string} | {type: "revert", title: string} | {type: "learnAgain", title: string} | {type: "setOwn", beside?: boolean, index?: integer, onlyFor?: string, text: string, topic?: "captions" | "export" | "general" | "cuts" | "picture" | "sound" | "covers", was?: string} | {type: "setValue", name: string, value: string} | {type: "setText", baseVersion: integer, text: string} | {type: "restore", index: integer} | {type: "reset"}
   ```
 
-**Output:** The style after the change, as `get_style` gives it.
+**Output:** The style after the change, as `get_style` gives it. In a project of a team, what was `proposed`, its `proposal_id` and `team_id`, and a `note`; nothing has changed yet.
 
-**Errors:** `NOT_SUGGESTED`, `SIMILAR_RULE`, `STYLE_CHANGED`, `TOO_LONG`, `UNKNOWN_RULE`
+**Errors:** `NOT_SUGGESTED`, `SIMILAR_RULE`, `STYLE_CHANGED`, `TEAM_STYLE`, `TOO_LONG`, `UNKNOWN_RULE`
 
 **Example**
 
@@ -3396,6 +3398,7 @@ Change that style. It holds for every later video, so the person has to agree to
 
 ```json
 {
+  "fingerprint": "54c76a777395ff54",
   "learned": "",
   "notLearned": [],
   "own": ["**Captions:** Captions stay on one line."],
@@ -3409,7 +3412,7 @@ Change that style. It holds for every later video, so the person has to agree to
 <details>
 <summary>Full description, as agents read it</summary>
 
-Change the creator's editing style, which every agent follows in all their videos, once the creator agreed to that exact change. Read the guide's topic style and get_style first. action.type: setValue {name, value} for a wish a value of Settings covers, since Nuzky's tools then keep it every time; setOwn {text, topic?, onlyFor?} for any other, in the creator's words, and with index and was it changes a rule they have, the way when one is about the same thing (SIMILAR_RULE names it); empty text removes it. accept {titles} or reject {title} a suggestion; remove, revert or learnAgain {title} a learned rule; setText {text, baseVersion} replaces the whole EDIT.md from get_style whole: true, so keep everything you do not mean to change (STYLE_CHANGED when it changed since); restore {index} brings back a version. The app shows each change at once and the creator can undo it there; going back to the default style is theirs to do. Needs --allow-write; no run, and no project changes. Returns the style as get_style does.
+Change the creator's editing style, which every agent follows in all their videos, once the creator agreed to that exact change. In a project of a team it only proposes a setOwn or setValue for the team's style: nothing holds until a person confirms it in the app. Read the guide's topic style and get_style first. action.type: setValue {name, value} for a wish a value of Settings covers, since Nuzky's tools then keep it every time; setOwn {text, topic?, onlyFor?} for any other, in the creator's words, and with index and was it changes a rule they have, the way when one is about the same thing (SIMILAR_RULE names it); empty text removes it. accept {titles} or reject {title} a suggestion; remove, revert or learnAgain {title} a learned rule; setText {text, baseVersion} replaces the whole EDIT.md from get_style whole: true, so keep everything you do not mean to change (STYLE_CHANGED when it changed since); restore {index} brings back a version. The app shows each change at once and the creator can undo it there; going back to the default style is theirs to do. Needs --allow-write; no run, and no project changes. Returns the style as get_style does.
 
 </details>
 
@@ -3519,6 +3522,49 @@ Measure how a finished video is edited, when the user wants their video cut like
 
 </details>
 
+### list_team_images
+
+The logos and other pictures the team shares, in a project of a team.
+
+**Access:** Only reads.
+
+**Not settled yet:** Added after Nuzky 0.1.23.
+
+**Input:** none.
+
+**Output:** `images` with the `id` that `import_media` takes in `paths`. `not_here` marks one that is not downloaded yet.
+
+**Errors:** `NOT_IN_TEAM`
+
+**Example**
+
+```json
+{"name": "list_team_images", "arguments": {}}
+```
+
+```json
+{
+  "images": [
+    {
+      "file_name": "logo.png",
+      "height": 200,
+      "id": "team:00000007-0000-4000-8000-000000000000",
+      "name": "Alpine logo",
+      "width": 400
+    }
+  ],
+  "revision": 0,
+  "team": "Alpine Co."
+}
+```
+
+<details>
+<summary>Full description, as agents read it</summary>
+
+The logos and other pictures the project's team shares (get_state's team). import_media takes their ids in paths. not_here: still on its way to this device.
+
+</details>
+
 ### list_templates
 
 The saved templates and what footage each needs.
@@ -3529,7 +3575,7 @@ The saved templates and what footage each needs.
 
 **Input:** none.
 
-**Output:** `templates` with their `shots`.
+**Output:** `templates` with their `shots`. In a project of a team also `team_templates`, whose names go before the others'.
 
 **Example**
 
@@ -3579,7 +3625,7 @@ The saved templates and what footage each needs.
 <details>
 <summary>Full description, as agents read it</summary>
 
-The saved templates, the user's own and those made by Nuzky: name, duration_us, canvas, music, shots (its empty shots in the order they play, what belongs in each and its duration_us) and missing, what this computer lacks. Use one with use_template.
+The saved templates, the user's own and those made by Nuzky, and team_templates in a project of a team: name, duration_us, canvas, music, shots (its empty shots in the order they play, what belongs in each and its duration_us) and missing, what this computer lacks. Use one with use_template.
 
 </details>
 
@@ -3662,7 +3708,7 @@ Make the project from a template and put footage into its shots, or apply what `
   ```
 
 - `target` (one of `"project"`, `"style"`; optional): Needed with job_id.
-- `template` (string; optional): A saved template's name or id.
+- `template` (string; optional): The name or id of a saved template or of one of team_templates.
 
 **Output:** Every shot with what fills it, and how many are still empty. A video with empty shots does not export.
 
@@ -3713,7 +3759,7 @@ Make the project from a template and put footage into its shots, or apply what `
 <details>
 <summary>Full description, as agents read it</summary>
 
-Use a template; read the guide's template topic first. SAVED: template, its name in list_templates, and shots, the user's footage for its empty shots in order, as one edit of run_id. Its timeline replaces this one, its cuts go to the beat of its song and each shot is filled: longer video trimmed from source_in_us, shorter played slower down to half speed or refused. Without template, shots fill the empty shots here now. Returns every shot, how many are still empty, music and missing. MEASURED: job_id of measure_template with target. project: this project only (run_id); edit_transcript, build_captions and analyze(kind: "emphasis") take its Settings before the creator's style (from_template), and you follow its other rules, never taking anything of that video; {"type":"setTemplate","template":null} removes it. style: into the creator's style for every video, once they agreed to exactly that.
+Use a template; read the guide's template topic first. SAVED: template, its name in list_templates, and shots, the user's footage for its empty shots in order, as one edit of run_id. Its timeline replaces this one, its cuts go to the beat of its song and each shot is filled: longer video trimmed from source_in_us, shorter played slower down to half speed or refused. Without template, shots fill the empty shots here now. Returns every shot, how many are still empty, music and missing. MEASURED: job_id of measure_template with target. project: this project only (run_id); edit_transcript, build_captions and analyze(kind: "emphasis") take its Settings before the creator's style and after a team's (from_template), and you follow its other rules in the same order, never taking anything of that video; {"type":"setTemplate","template":null} removes it. style: into the creator's style for every video, once they agreed to exactly that; in a project of a team only a proposal.
 
 </details>
 
@@ -4096,6 +4142,7 @@ A call that fails answers with `isError: true` and one line, `CODE: what happene
 | `NOT_A_PICTURE` | Nuzky cannot read the file as a picture. Find a PNG. |
 | `NOT_FOUND` | There is nothing at the address. |
 | `NOT_FRAMED` | The picture is turned or smaller than the frame, so it cannot zoom on clicks. |
+| `NOT_IN_TEAM` | The video is a personal one, or the account is not in its team, so nothing of a team is there. |
 | `NOT_SUGGESTED` | This suggestion is gone. |
 | `NOT_WRITABLE` | Nuzky cannot write into this folder. |
 | `NO_CAPTIONS` | The chosen clips have no speech. |
@@ -4166,6 +4213,8 @@ A call that fails answers with `isError: true` and one line, `CODE: what happene
 | `STORE_WRITE_FAILED` | The files could not be saved. |
 | `STYLE_CHANGED` | The style changed since you read it. Read it again. |
 | `TAKE_KEPT` | This take is the one that already stays. |
+| `TEAM_FILE_MISSING` | The team's file is not on this computer yet. It comes once Nuzky is online. |
+| `TEAM_STYLE` | The style of a team takes only `setOwn` and `setValue`, one rule or value at a time. |
 | `TEMPLATE_EXISTS` | There is a template of this name. Ask before you replace it. |
 | `TEMPLATE_NOT_READY` | The measuring still runs or failed. Wait for its job. |
 | `TEXT_TOO_LONG` | A voice reads at most 60,000 characters at once. |

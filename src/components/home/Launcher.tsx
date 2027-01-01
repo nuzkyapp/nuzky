@@ -21,6 +21,7 @@ import { loadPlugins, openPlugin, plainDetail, usePlugins } from "../../lib/plug
 import { FORMATS, formatLabel } from "../../lib/presets";
 import { findClip, useEditor } from "../../lib/store";
 import { formatLength, whenLabel } from "../../lib/time";
+import { listedIn, teamsOffered, useTeams } from "../../lib/teams";
 import type { LibraryProject, Project, SaidHit } from "../../lib/types";
 import { PluginMark } from "../panel/PluginsTab";
 import { Button, trapTab } from "../ui";
@@ -98,7 +99,7 @@ function detail(p: LibraryProject, collection: string | undefined): ReactNode {
         <TriangleAlert size={12} className="shrink-0 text-warn" /> {p.missing} {p.missing === 1 ? "file" : "files"} missing
       </>
     );
-  const parts = [collection, formatLabel(p.width, p.height), p.state === "empty" ? "Empty" : formatLength(p.durationUs), p.timelines > 1 && `${p.timelines} timelines`].filter(Boolean);
+  const parts = [p.team && !p.teamLeft && p.team.name, collection, formatLabel(p.width, p.height), p.state === "empty" ? "Empty" : formatLength(p.durationUs), p.timelines > 1 && `${p.timelines} timelines`].filter(Boolean);
   return <span className="tabular">{parts.join(" · ")}</span>;
 }
 
@@ -173,6 +174,7 @@ export function Launcher() {
     const timer = window.setTimeout(() => setNudged(null), 700);
     return () => window.clearTimeout(timer);
   }, [nudged]);
+  const shownTeam = useTeams((s) => s.shown);
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
 
@@ -249,7 +251,7 @@ export function Launcher() {
       useLibrary.setState({ page: "projects", filter: "all", selection: [], handoffQuery: "" });
       showHome();
     },
-    projects?.length,
+    projects?.filter((p) => listedIn(p, shownTeam)).length,
   );
 
   const allFound = foundAll.length;
@@ -349,7 +351,8 @@ export function Launcher() {
     };
   };
   const keysAsked = /\b(keys?|shortcuts?|hotkeys?|zkratk|klaves)/.test(fold(query));
-  const settings = searching ? findSettings(query).filter((r) => keysAsked || !r.target.startsWith("key:")).slice(0, SETTINGS_SHOWN) : [];
+  const teams = useTeams(teamsOffered);
+  const settings = searching ? findSettings(query).filter((r) => (keysAsked || !r.target.startsWith("key:")) && (teams || r.target !== "teams")).slice(0, SETTINGS_SHOWN) : [];
 
   const named = anyAgent();
   const name = named ? agentName(agent).replace(/ Code$/, "") : "AI";

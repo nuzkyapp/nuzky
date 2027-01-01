@@ -716,6 +716,7 @@ pub enum WebPage {
     OpenCodeSetup,
     AntigravitySetup,
     SupertonicTerms,
+    TeamTerms,
 }
 
 fn web_page_url(page: WebPage) -> &'static str {
@@ -728,6 +729,7 @@ fn web_page_url(page: WebPage) -> &'static str {
         WebPage::OpenCodeSetup => "https://opencode.ai/docs",
         WebPage::AntigravitySetup => "https://antigravity.google/docs/getting-started",
         WebPage::SupertonicTerms => nuzky_vision::speak::SUPERTONIC_TERMS.url,
+        WebPage::TeamTerms => "https://nuzky.app/terms",
     }
 }
 

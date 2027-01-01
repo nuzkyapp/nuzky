@@ -41,8 +41,8 @@ pub const MIGRATIONS: &[Migration] = &[];
 /// shapes, and masks that take away (`Transform::masks`), 16 more than one timeline
 /// (`Project::timelines`), 17 locked tracks (`Track::locked`) and flipped pictures (`Clip::flips`), 18 a dimmed room
 /// (`Background::Blur::dim`), key words on a line of their own (`Keywords::line`) and letters that sharpen out of a colour
-/// (`TextStyle::arrive_from`).
-const ADDS_ONLY: &[u32] = &[2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18];
+/// (`TextStyle::arrive_from`), 19 the team a video is made for (`Project::team`).
+const ADDS_ONLY: &[u32] = &[2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19];
 
 /// The formats from `version` on that a step brings a file up from.
 fn steps(version: u32) -> impl Iterator<Item = u32> {

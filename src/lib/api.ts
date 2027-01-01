@@ -6,7 +6,7 @@ import type { DubPlan, DubRequest, ElevenLabsAccount, SoundMaker, StorageUsage, 
 import type { EffectIssue, ListedPlugin, PluginRow, PluginValues } from "./plugins";
 import type { ColorLook, LutInfo } from "./color";
 import { spoken } from "./languages";
-import type { LinkState, NearbyStatus, PhoneCode, SignInOptions, OwnVoiceSetup, OwnVoiceText, CutoutMark, Following, ObjectLook, AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentConnection, AgentKind, AgentSetup, AgentStatus, Animation, BeatCutDone, BeatPlans, Boot, BrollChoice, BrollSuggestions, CapCutDraft, CaptionGhost, CaptionPreset, ChapterList, ChatGptStatus, Collection, CoverView, CutLevel, DeletedCollection, SpeechModel, SpeechSetup, EditCmd, EmptyClip, EnhanceLook, Enhancing, ExportModels, ExportFile, ExportRequest, FormatOffer, Filmstrip, FontFamilies, HistoryPeek, LayerBounds, Library, Mono, Part, PausesView, PreviewStarted, PreviewWindowBoot, Project, ProjectPoster, ProjectSummary, ProjectTemplate, ProjectVersion, RecapInfo, ReelCandidate, RecordedClicks, ReelFinish, ReelFraming, Rhythm, Said, ScreenRecording, ScreenWindow, Snapshot, Stem, Sound, SoundImport, SoundKind, SoundPage, SoundSettings, Stabilizing, StickerCatalog, StyleAction, StyleFormEnd, StylePair, StyleView, SyncRevision, SyncStatus, RevisionView, TemplateInfo, TemplatePlan, TemplatePreview, TemplateView, TerminalCommand, TakeChosen, TextStyle, Thumbnail, ThumbnailFormat, TileFrame, TileLook, TileRequest, TimelineExport, TimelineFormat, TimelinePlan, TranscriptCut, TranscriptView, VideoPreview, VisionModels, WordsCorrected, YoutubeVideo, ZoomedOnClicks, ZoomsApplied, NoVoice, VoiceInfo, VoiceoverState } from "./types";
+import type { LinkState, NearbyStatus, PhoneCode, SignInOptions, OwnVoiceSetup, OwnVoiceText, CutoutMark, Following, ObjectLook, AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentConnection, AgentKind, AgentSetup, AgentStatus, Animation, BeatCutDone, BeatPlans, Boot, BrollChoice, BrollSuggestions, CapCutDraft, CaptionGhost, CaptionPreset, ChapterList, ChatGptStatus, Collection, CoverView, CutLevel, DeletedCollection, SpeechModel, SpeechSetup, EditCmd, EmptyClip, EnhanceLook, Enhancing, ExportModels, ExportFile, ExportRequest, FormatOffer, Filmstrip, FontFamilies, HistoryPeek, LayerBounds, Library, Mono, Part, PausesView, PreviewStarted, PreviewWindowBoot, Project, ProjectPoster, ProjectSummary, ProjectTemplate, ProjectVersion, RecapInfo, ReelCandidate, RecordedClicks, ReelFinish, ReelFraming, Rhythm, Said, ScreenRecording, ScreenWindow, Snapshot, Stem, Sound, SoundImport, SoundKind, SoundPage, SoundSettings, Stabilizing, StickerCatalog, StyleAction, StyleFormEnd, StylePair, StyleView, SyncRevision, SyncStatus, Team, TeamAdded, TeamEntry, TeamFontChoice, TeamItemKind, TeamPeople, TeamReady, TeamRevision, TeamRole, TeamStorage, TeamStyle, TeamStyleAction, OwnStyle, MissingSong, ShareChoices, SharePlan, SongSetup, TeamSuggestion, TeamsView, RevisionView, TemplateInfo, TemplatePictures, TemplatePlan, TemplatePreview, TemplateView, TerminalCommand, TakeChosen, TextStyle, Thumbnail, ThumbnailFormat, TileFrame, TileLook, TileRequest, TimelineExport, TimelineFormat, TimelinePlan, TranscriptCut, TranscriptView, VideoPreview, VisionModels, WordsCorrected, YoutubeVideo, ZoomedOnClicks, ZoomsApplied, NoVoice, VoiceInfo, VoiceoverState } from "./types";
 import { KEYCHAIN_HELP, WINDOWS } from "./system";
 
 /**
@@ -15,10 +15,13 @@ import { KEYCHAIN_HELP, WINDOWS } from "./system";
  */
 type Epoch = string | undefined;
 
+/** The team a new project is made for, with the account that is in it; null for a personal one. */
+export type InTeam = { account: string; team: string } | null;
+
 export type ExportDestination = { bytes: number; modifiedMs: number | null };
 
 export type FeedbackKind = "idea" | "message";
-export type WebPage = "chatGptUsage" | "elevenLabsKeys" | "elevenLabsCredits" | "claudeCodeSetup" | "codexSetup" | "openCodeSetup" | "antigravitySetup" | "supertonicTerms";
+export type WebPage = "chatGptUsage" | "elevenLabsKeys" | "elevenLabsCredits" | "claudeCodeSetup" | "codexSetup" | "openCodeSetup" | "antigravitySetup" | "supertonicTerms" | "teamTerms";
 
 export const api = {
   setUiContext: (selection: string[], playheadUs: number) => invoke<void>("set_ui_context", { selection, playheadUs: Math.round(playheadUs) }),
@@ -82,6 +85,8 @@ export const api = {
   /** The asset's thumbnail picture in each look, as PNG data URLs; `null` for a look whose LUT is not in the library. */
   colorPreviews: (assetId: string, looks: ColorLook[]) => invoke<(string | null)[] | null>("color_previews", { assetId, looks }),
   listLuts: () => invoke<LutInfo[]>("list_luts"),
+  /** The ids of every LUT clips can play with here, those of teams included. */
+  keptLuts: () => invoke<string[]>("kept_luts"),
   /** Copies a .cube file into Nuzky's LUT library; a file Nuzky can't read is refused with why. */
   importLut: (path: string) => invoke<LutInfo>("import_lut", { path }),
   removeLut: (id: string) => invoke<void>("remove_lut", { id }),
@@ -161,7 +166,100 @@ export const api = {
   syncRestore: (kind: "style" | "caption-styles", revision: number, seen: string) => invoke<number>("sync_restore", { kind, revision, seen }),
   /** Puts back what restore `number` replaced on this computer, while it is the last restore. */
   syncUndoRestore: (number: number) => invoke<void>("sync_undo_restore", { number }),
-  newProject: (width: number, height: number) => invoke<Snapshot>("new_project", { width, height }),
+
+  /**
+   * The teams of the account signed in and how syncing each goes, without the network; `teams-changed` tells each
+   * change, `teams-left` the teams the account is no longer in. `account` below is `TeamsView.account`: a command for
+   * another account than the one signed in is refused with ACCOUNT_CHANGED.
+   */
+  teamsView: () => invoke<TeamsView>("teams_view"),
+  teamsSyncNow: () => invoke<void>("teams_sync_now"),
+  teamCreate: (account: string, name: string) => invoke<Team>("team_create", { account, name }),
+  teamRename: (account: string, team: string, name: string) => invoke<TeamsView>("team_rename", { account, team, name }),
+  /** Deletes the team with everything it shares, for everyone. Admins only. */
+  teamDelete: (account: string, team: string) => invoke<TeamsView>("team_delete", { account, team }),
+  /** LAST_ADMIN when nobody else is an admin. */
+  teamLeave: (account: string, team: string) => invoke<TeamsView>("team_leave", { account, team }),
+  /** The members and, for admins, the invitations that wait. Needs the internet, as all of the people does. */
+  teamPeople: (account: string, team: string) => invoke<TeamPeople>("team_people", { account, team }),
+  teamSetRole: (account: string, team: string, member: string, role: TeamRole) => invoke<TeamPeople>("team_set_role", { account, team, member, role }),
+  teamRemoveMember: (account: string, team: string, member: string) => invoke<TeamPeople>("team_remove_member", { account, team, member }),
+  /** Emails an invitation; the same address again gets a new one. */
+  teamInvite: (account: string, team: string, email: string) => invoke<TeamPeople>("team_invite", { account, team, email }),
+  teamWithdrawInvite: (account: string, team: string, invite: string) => invoke<TeamPeople>("team_withdraw_invite", { account, team, invite }),
+  teamReport: (account: string, team: string, item: string | null, reason: string) => invoke<void>("team_report", { account, team, item, reason }),
+  /** What the team shares, of one kind or all, or with `trashed` what is in its trash, the last changed first. */
+  teamItems: (account: string, team: string, kind: TeamItemKind | null, trashed: boolean) => invoke<TeamEntry[]>("team_items", { account, team, kind, trashed }),
+  /** What takes up the team's storage, by kind. */
+  teamStorage: (account: string, team: string) => invoke<TeamStorage>("team_storage", { account, team }),
+  /** The small pictures `TeamEntry.thumbnail` and `TeamSuggestion.thumbnail` name, as data URLs in their order. */
+  teamThumbnails: (paths: string[]) => invoke<(string | null)[]>("team_thumbnails", { paths }),
+  /** Gives an image, a sound, a font or a filter another file; videos that use the old one keep it. */
+  teamReplaceFile: (account: string, team: string, item: string, path: string, rights: boolean) => invoke<void>("team_replace_file", { account, team, item, path, rights }),
+  /** The names of the person's videos that use an image, a sound or a song of the team, the last changed first. */
+  teamItemVideos: (account: string, team: string, item: string) => invoke<string[]>("team_item_videos", { account, team, item }),
+  /** The picture of an image, a template or a filter as a data URL; null for other kinds and while the file is not here. */
+  teamPicture: (account: string, team: string, item: string) => invoke<string | null>("team_picture", { account, team, item }),
+  /** Plays a sound of the team; `sound-preview-ended` names it `team:<item>` and `soundStop` stops it. */
+  teamSoundPreview: (account: string, team: string, item: string) => invoke<PreviewStarted>("team_sound_preview", { account, team, item }),
+  /** Shares files; `rights` confirms that the person may share sounds and fonts. `teamCancel` stops it. */
+  teamAddFiles: (account: string, team: string, kind: TeamItemKind, paths: string[], rights: boolean, role: SoundKind | null = null) => invoke<TeamAdded>("team_add_files", { account, team, kind, paths, rights, role }),
+  /** Shares a song by its YouTube link, never its sound. Resolves with the item's id. */
+  teamAddSong: (account: string, team: string, link: string, rights: boolean) => invoke<string>("team_add_song", { account, team, link, rights }),
+  /** What the person already has that the team may want, without what it has; with null for a team they are about to make. */
+  teamSuggestions: (account: string, team: string | null) => invoke<TeamSuggestion[]>("team_suggestions", { account, team }),
+  /** Shares things the person has: `image:<path>`, `sound:<Sound.id>`, `font:<family>`, `lut:<id>`, `caption-style:<name>`, `template:<id>`. */
+  teamAddOwn: (account: string, team: string, ids: string[], rights: boolean, replace = false) => invoke<TeamAdded>("team_add_own", { account, team, ids, rights, replace }),
+  /** The fonts the person installed themselves; those of the system are not shared. */
+  teamFontChoices: () => invoke<TeamFontChoice[]>("team_font_choices"),
+  /** Stops what is being added to a team or brought into the project from one. */
+  teamCancel: () => invoke<void>("team_cancel"),
+  teamRenameItem: (account: string, team: string, item: string, name: string) => invoke<void>("team_rename_item", { account, team, item, name }),
+  /** Puts items into the team's trash, or with `away` false back from it within 30 days. */
+  teamTrashItems: (account: string, team: string, items: string[], away: boolean) => invoke<void>("team_trash_items", { account, team, items, away }),
+  /** Deletes an item for good. Admins only, and only online. */
+  teamPurgeItem: (account: string, team: string, item: string) => invoke<void>("team_purge_item", { account, team, item }),
+  teamEmptyTrash: (account: string, team: string) => invoke<void>("team_empty_trash", { account, team }),
+  /** The earlier versions of an item, newest first. Needs the internet. */
+  teamItemHistory: (account: string, team: string, item: string) => invoke<TeamRevision[]>("team_item_history", { account, team, item }),
+  teamRevertItem: (account: string, team: string, item: string, revision: number) => invoke<void>("team_revert_item", { account, team, item, revision }),
+  /** Tries the changes the account refused once more. */
+  teamRetry: (account: string, team: string) => invoke<void>("team_retry", { account, team }),
+  /** Drops the person's own change of an item that the account does not have. */
+  teamDiscardChange: (account: string, team: string, item: string) => invoke<void>("team_discard_change", { account, team, item }),
+  /** Puts an image, a sound or a song in the open project as one undo step, at `startUs` or in place of what the clip plays. */
+  teamUseItem: (account: string, team: string, item: string, startUs: number, epoch: string, clipId?: string) =>
+    invoke<Snapshot>("team_use_item", { account, team, item, startUs: Math.round(startUs), clipId, expectedEpoch: epoch }),
+  /** The rules and values of the team's style with who changed them, and what agents propose; `team-style-changed` tells each change. */
+  teamStyle: (account: string, team: string) => invoke<TeamStyle>("team_style", { account, team }),
+  /** One change by the person; resolves with the style as it is then. STYLE_CHANGED when it says something else than they saw. */
+  teamStyleAct: (account: string, team: string, action: TeamStyleAction) => invoke<TeamStyle>("team_style_act", { account, team, action }),
+  /** What of the person's own style can go to a team, exactly as it would. */
+  teamOwnStyle: () => invoke<OwnStyle>("team_own_style"),
+  /** Makes a LUT or a caption style ready for an edit that names it. */
+  teamReadyItem: (account: string, team: string, item: string) => invoke<TeamReady>("team_ready_item", { account, team, item }),
+  /** The team's templates as the templates page lists them, with ids `team:<item>`; `templatePictures` draws their cards. */
+  teamTemplates: (account: string, team: string) => invoke<TemplateInfo[]>("team_templates", { account, team }),
+  /** What sharing the person's own template takes: videos to make empty shots, sounds to say the origin of, what goes along and what stays. */
+  teamSharePlan: (account: string, team: string, id: string, choices: ShareChoices) => invoke<SharePlan>("team_share_plan", { account, team, id, choices }),
+  /** Resolves with the item's id. TEMPLATE_HAS_VIDEO and SOUND_ORIGIN while the plan still asks, TEMPLATE_EXISTS while the name is taken. */
+  teamShareTemplate: (account: string, team: string, id: string, choices: ShareChoices, rights: boolean, replace = false) =>
+    invoke<string>("team_share_template", { account, team, id, choices, rights, replace }),
+  /** Whether the person agreed to check the rights to songs from YouTube, and what downloads them here. */
+  songSetup: () => invoke<SongSetup>("song_setup"),
+  /** The songs of the open project with silence in their place. */
+  missingSongs: (epoch: string) => invoke<MissingSong[]>("missing_songs", { expectedEpoch: epoch }),
+  /** Puts the song in place of its silence as one undo step, downloading it first, with `sound-progress` under `assetId`; `teamCancel` stops it. */
+  bringBackSong: (assetId: string, epoch: string) => invoke<Snapshot>("bring_back_song", { assetId, expectedEpoch: epoch }),
+  /** The fonts of the open project of which this computer keeps another version than its team's. */
+  otherFontVersions: (epoch: string) => invoke<string[]>("other_font_versions", { expectedEpoch: epoch }),
+  /** The bytes of a font the team shares, to show it in its own face. */
+  teamFont: (account: string, team: string, item: string) => invoke<ArrayBuffer>("team_font", { account, team, item }),
+  /** A new project of the team from one of its templates, opened at once; songs that did not come are silence (`missingSongs`). */
+  teamNewProject: (account: string, team: string, item: string) => invoke<Snapshot>("team_new_project", { account, team, item }),
+  /** Makes the open video one of a team, or with null a personal one: no undo step, and refused with RUN_ACTIVE while AI edits. */
+  setProjectTeam: (inTeam: InTeam, epoch: string) => invoke<Snapshot>("set_project_team", { ...inTeam, expectedEpoch: epoch }),
+  newProject: (width: number, height: number, inTeam: InTeam = null) => invoke<Snapshot>("new_project", { width, height, ...inTeam }),
   maximizeWindow: () => invoke<void>("maximize_window"),
   /** While the editor is shown, closing the window goes back to the projects (`close-to-home`). */
   setEditorShown: (shown: boolean) => invoke<void>("set_editor_shown", { shown }),
@@ -172,22 +270,22 @@ export const api = {
   /** The servers its media is on that the user has not allowed yet, which opening it refuses with NETWORK_MEDIA. */
   projectServers: (path: string) => invoke<string[]>("project_servers", { path }),
   /** A new project with the media on its timeline, in the format of the first picture. */
-  newProjectFromMedia: (paths: string[]) =>
-    invoke<{ snapshot: Snapshot; added: string[]; failed: { path: string; error: string }[]; silent: { path: string; error: string }[] }>("new_project_from_media", { paths }),
+  newProjectFromMedia: (paths: string[], inTeam: InTeam = null) =>
+    invoke<{ snapshot: Snapshot; added: string[]; failed: { path: string; error: string }[]; silent: { path: string; error: string }[] }>("new_project_from_media", { paths, ...inTeam }),
   /** The CapCut draft in that folder as a new project, opened at once; the draft stays as it was. */
   listTemplates: () => invoke<TemplateInfo[]>("list_templates"),
   /** The picture of a template's card as a data URL; null when it cannot be drawn. */
-  templatePoster: (id: string) => invoke<string | null>("template_poster", { id }),
+  templatePictures: (id: string) => invoke<TemplatePictures>("template_pictures", { id }),
   /** What saving the project at `path` as a template would keep and leave out. */
   templatePlan: (path: string) => invoke<TemplatePlan>("template_plan", { path }),
   /** `empty`: the clips that become empty shots, with what belongs there. */
   saveTemplate: (path: string, name: string, empty: EmptyClip[], replace: boolean) => invoke<TemplateInfo>("save_template", { path, name, empty, replace }),
-  newProjectFromTemplate: (id: string) => invoke<Snapshot>("new_project_from_template", { id }),
+  newProjectFromTemplate: (id: string, inTeam: InTeam = null) => invoke<Snapshot>("new_project_from_template", { id, ...inTeam }),
   importTemplate: (path: string) => invoke<TemplateInfo>("import_template", { path }),
   exportTemplate: (id: string, path: string) => invoke<void>("export_template", { id, path }),
   renameTemplate: (id: string, name: string) => invoke<TemplateInfo>("rename_template", { id, name }),
   trashTemplate: (id: string) => invoke<void>("trash_template", { id }),
-  openCapCutDraft: (path: string) => invoke<Snapshot>("open_capcut_draft", { path }),
+  openCapCutDraft: (path: string, inTeam: InTeam = null) => invoke<Snapshot>("open_capcut_draft", { path, ...inTeam }),
   /** A PNG data URL of the picture CapCut keeps of a draft, or null. */
   capCutDraftCover: (path: string) => invoke<string | null>("capcut_draft_cover", { path }),
   library: () => invoke<Library>("library"),
@@ -199,6 +297,8 @@ export const api = {
   /** For a project that is not open; the open one is renamed with an edit. */
   renameProject: (path: string, name: string) => invoke<void>("rename_project", { path, name }),
   /** Returns the copy's path. */
+  /** Takes the team off a closed project of a team one left. */
+  makeProjectPersonal: (path: string) => invoke<void>("make_project_personal", { path }),
   duplicateProject: (path: string) => invoke<string>("duplicate_project", { path }),
   trashProjects: (paths: string[]) => invoke<void>("trash_projects", { paths }),
   restoreProjects: (paths: string[]) => invoke<void>("restore_projects", { paths }),
@@ -245,7 +345,7 @@ export const api = {
   soundCancel: (id: string) => invoke<void>("sound_cancel", { id }),
   /** Adds the sound at `startUs` on an audio track, as one undo step. */
   /** `underSpeech`: it gets quieter whenever someone speaks, in the same undo step. */
-  soundAdd: (id: string, startUs: number, underSpeech: boolean, epoch: Epoch) => invoke<Snapshot>("sound_add", { id, startUs: Math.round(startUs), underSpeech, expectedEpoch: epoch }),
+  soundAdd: (id: string, startUs: number, underSpeech: boolean, epoch: Epoch, clipId?: string) => invoke<Snapshot>("sound_add", { id, startUs: Math.round(startUs), underSpeech, clipId, expectedEpoch: epoch }),
   /** Nuzky's own stickers and the emoji, in the order the Text tab shows them. */
   stickerCatalog: () => invoke<StickerCatalog>("sticker_catalog"),
   /** Keys of the emoji and stickers that match, best first. */
@@ -438,8 +538,8 @@ export const api = {
   transcriptView: (level: number, speed: number | null = null) => invoke<TranscriptView>("transcript_view", { level, speed }),
   /** The slider's step from Natural (1) to Aggressive (5) and where it comes from. */
   cutLevel: () => invoke<CutLevel>("cut_level"),
-  /** Keeps the slider's step for every project. */
-  setCutLevel: (level: number) => invoke<CutLevel>("set_cut_level", { level }),
+  /** Keeps the slider's step for every personal project, or in one of a team for it alone. */
+  setCutLevel: (level: number, epoch: Epoch) => invoke<CutLevel>("set_cut_level", { level, expectedEpoch: epoch }),
   /** The transcript as the panel shows it, in paragraphs, each led by the time of its first word with `timed`. */
   transcriptText: (timed: boolean, epoch: Epoch) => invoke<string>("transcript_text", { timed, expectedEpoch: epoch }),
   /** Saves `transcriptText` at `path`; without `replaceExisting` an existing file fails with OUTPUT_EXISTS. */
@@ -722,6 +822,17 @@ const PLAIN: ErrorWords = {
   KEYCHAIN_UNAVAILABLE:
     `Nuzky couldn't use the system keychain for your ChatGPT sign-in. ${KEYCHAIN_HELP}`,
 };
+
+/** Of teams, whose own words say what to do next. */
+for (const code of `ACCOUNT_CHANGED NOT_IN_TEAM TEAM_BUSY TEAM_REFUSED TEAM_INVALID
+  TEAM_GONE TEAM_BLOCKED TEAM_TOO_LARGE TEAM_FILE_DAMAGED TEAM_FILE_MISSING TEAM_FILE_REFUSED
+  TEAM_ITEM_EXISTS TEAM_CHANGE_WAITING TEAM_UNWRITABLE STORAGE_FULL LAST_ADMIN TOO_MANY_TEAMS
+  TOO_MANY_INVITES TOO_MANY_ITEMS ALREADY_MEMBER INVALID_EMAIL MAIL_FAILED FILE_GONE
+  FILE_CHANGED FILE_NOT_SENT ADMIN_ONLY FILES_UNAVAILABLE ITEM_GONE RIGHTS_UNCONFIRMED
+  UNKNOWN_PROPOSAL TEMPLATE_HAS_VIDEO SOUND_ORIGIN SONG_DOES_NOT_FIT SONG_ON_COMPUTER
+  TEAM_UNREADABLE UNKNOWN_RULE`.split(/\s+/))
+  PLAIN[code] = (detail) => sentence(detail).replace(/[.]?$/, ".");
+PLAIN.TEAM_OFFLINE = "Nuzky can't reach your account. Check your internet connection.";
 
 /**
  * Text for people: a known "CODE: detail" becomes plain words with a next step, wherever it sits in

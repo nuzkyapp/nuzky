@@ -1,20 +1,13 @@
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import {
-  Check,
   ChevronRight,
   CircleAlert,
   Copy,
-  Ellipsis,
-  ExternalLink,
-  FileX,
   Folder,
   FolderPlus,
   Globe,
   Languages,
   Mic,
-  Pause,
-  Play,
-  Plus,
   Replace,
   Search,
   SlidersHorizontal,
@@ -26,54 +19,53 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Keyboard,
-  Linking,
   Pressable,
   SectionList,
   StyleSheet,
   Text,
   TextInput,
   View,
-  type TextInputInstance,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { heardUs, soundStart } from '../../src/lib/soundPlace';
-import { formatDuration } from '../../src/lib/time';
 import type { Sound, SoundImport, SoundKind, SoundPage, SoundSettings } from '../../src/lib/types';
 import { creditsNeeded, librarySounds } from '../../src/lib/usage';
 import { showActionSheet } from '../src/ActionSheet';
 import { Elapsed } from '../src/components/Elapsed';
 import { useReported } from '../src/components/ReportAnswer';
+import { SoundRow, type SoundItem } from '../src/components/SoundRow';
 import { copyCredits } from '../src/credits';
 import { acceptLate, result, call, edit, fail, message, startJob, useEngine, waitJob } from '../src/engine';
 import { Import, Stopped, type Progress } from '../src/importMedia';
 import { say, sayWhy } from '../src/Messages';
 import { findLost, useFinding } from '../src/editor/missing';
 import { stopSound } from '../src/editor/panels/Sound';
-import { importAssets, pickFiles, removeAssets, removeLabel, selections, type Asset } from '../src/editor/panels/Media';
-import { loadPeaks, usePeaks } from '../src/editor/panels/Waveform';
+import { importAssets, pickFiles, removeAssets, removeLabel, selections } from '../src/editor/panels/Media';
 import { select, selected, useEditor, useLock } from '../src/editor/state';
 import { describe, stopMaking, useMaking } from '../src/makeSound';
 import { useOnline } from '../src/settings';
-import { choice, color, field, font, liquidGlass, time } from '../src/theme';
+import { projectTeam, putInVideo, teams, useTeams } from '../src/teams';
+import { addOwnThing } from '../src/team/items';
+import { TeamMark, useTeamItems } from '../src/team/parts';
+import { isShared, sharedId, sharedSounds } from '../src/team/sounds';
+import { choice, color, field, font, liquidGlass } from '../src/theme';
 import { WholeRow } from '../src/WholeRow';
 import type { Project, Snapshot } from '../src/types';
 import { Button, Segmented, SheetHeader } from '../src/ui';
 
-/** A row of the list: a sound of the library, or one the project has, played from its file. */
-type Row = Pick<Sound, 'id' | 'title' | 'author' | 'durationUs' | 'license'> & {
-  category?: string | null;
-  /** What a built-in song feels like. */
-  mood?: string | null;
-  provider?: string;
-  /** Its page at its source, where its licence can be checked. */
-  url?: string;
-  online?: boolean;
-  asset?: Asset;
-  missing?: boolean;
+type Section = {
+  title: string;
+  data: SoundItem[];
+  /** The team whose sounds they are. */
+  team?: string;
+  /** How many there are, when not all of them show. */
+  count?: number;
+  /** Before it stand the ways to new sounds. */
+  ways?: boolean;
+  /** What shows the rest of them or hides them again. */
+  more?: { label: string; run: () => void };
 };
-
-type Section = { title: string; data: Row[] };
 
 type Tab = 'project' | 'music' | 'effect';
 const TABS: { value: Tab; label: string }[] = [
@@ -98,17 +90,15 @@ const MOODS = ['Upbeat', 'Cinematic', 'Lofi'];
 const SHORT = 'Under 1 min';
 /** Each search counts against the service's limit, so typing waits for a pause. */
 const PAUSE_MS = 600;
+/** How many sounds of the team show before Show all. */
+const TEAM_SHOWN = 5;
 
-/** Sounds under this length show it in tenths of a second, as most effects would all say 0:01. */
-const SHORT_US = 10e6;
-const lengthOf = (us: number) => (us < SHORT_US ? formatDuration(us) : time(Math.ceil(us / 1e6) * 1e6));
-
-const isOwn = (row: Row) => row.id.startsWith('own:');
-const madeByAi = (row: Row) => /^(openrouter|elevenlabs):/.test(row.id);
+const isOwn = (row: SoundItem) => row.id.startsWith('own:');
+const madeByAi = (row: SoundItem) => /^(openrouter|elevenlabs):/.test(row.id);
 
 const isMood = (word: string) => MOODS.some((m) => m.toLowerCase() === word);
 
-function projectSounds(project: Project, missing: string[]): Row[] {
+function projectSounds(project: Project, missing: string[]): SoundItem[] {
   return project.assets
     .filter((a) => a.kind === 'audio')
     .map((a) => ({
@@ -147,6 +137,8 @@ export default function Sounds() {
   const [importing, setImporting] = useState(false);
   const [getting, setGetting] = useState<Getting | null>(null);
   const bringing = useRef<Import | null>(null);
+  const [allShared, setAllShared] = useState(false);
+  const [ownShown, setOwnShown] = useState(false);
   const [adding, setAdding] = useState<{ id: string; job: string | null } | null>(null);
   const progress = useEngine((s) => (playing ? s.jobs[playing.job] : undefined));
   const addJob = useEngine((s) => (adding?.job ? s.jobs[adding.job] : undefined));
@@ -155,6 +147,8 @@ export default function Sounds() {
   const asked = useRef('');
   const typing = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const freesound = useRef<boolean | null>(null);
+  const team = useTeams((s) => projectTeam(s.view, project))?.team ?? null;
+  const shared = useTeamItems(team?.id);
   // What is imported and added in one visit is one undo step.
   const [step] = useState(() => `sounds:${++visits}`);
 
@@ -235,24 +229,40 @@ export default function Sounds() {
   const typed = query.trim().toLowerCase();
   const words = typed.split(/\s+/).filter(Boolean);
   const mood = MOODS.find((m) => words.includes(m.toLowerCase())) ?? null;
-  const matches = (s: Row) => !typed || [s.title, s.author, s.category ?? '', s.mood ?? ''].some((t) => t.toLowerCase().includes(typed));
-  const fits = (s: Row) => !short || tab !== 'music' || (s.durationUs > 0 && s.durationUs < 60e6);
+  const matches = (s: SoundItem) => !typed || [s.title, s.author, s.category ?? '', s.mood ?? ''].some((t) => t.toLowerCase().includes(typed));
+  const fits = (s: SoundItem) => !short || tab !== 'music' || (s.durationUs > 0 && s.durationUs < 60e6);
   const results = found?.kind === tab ? found : null;
-  const justMade: Row | null = made?.kind === tab ? made : null;
+  const justMade: SoundItem | null = made?.kind === tab ? made : null;
   const inTab = library.filter((s) => s.kind === tab && (!category || tab !== 'effect' || s.category === category) && matches(s));
   const own = inTab.filter(isOwn);
-  const named = own.length > 0;
+  const named = own.length > 0 || !!team;
+  const theirs = team && tab !== 'project' ? sharedSounds(shared ?? [], tab).filter(matches) : [];
+  const theirsShown = allShared || typed ? theirs : theirs.slice(0, TEAM_SHOWN);
+  const ownHidden = !!team && !typed && !ownShown && !own.some((s) => s.id === chosen);
   const lists: Section[] =
     tab === 'project'
       ? [{ title: '', data: projectSounds(project, missing ?? []).filter(matches) }]
       : [
-          { title: tab === 'music' ? 'Your music' : 'Your sounds', data: own },
+          {
+            title: team?.name ?? '',
+            team: team?.name,
+            count: theirs.length,
+            more: theirsShown.length < theirs.length ? { label: 'Show all', run: () => setAllShared(true) } : undefined,
+            data: theirsShown,
+          },
+          { title: '', ways: !!team, data: [] },
+          {
+            title: tab === 'music' ? 'Your music' : 'Your sounds',
+            count: own.length,
+            more: team && !typed && own.length > 0 ? { label: ownHidden ? 'Show' : 'Hide', run: () => setOwnShown(ownHidden) } : undefined,
+            data: ownHidden ? [] : own,
+          },
           { title: named ? 'Made with AI' : '', data: inTab.filter(madeByAi) },
           { title: named ? 'Built in' : '', data: inTab.filter((s) => !isOwn(s) && !madeByAi(s)) },
           { title: named ? 'Online' : '', data: results?.sounds.map((s) => ({ ...s, online: true })) ?? [] },
         ];
-  const listed = lists.map(({ title, data }) => ({ title, data: data.filter((s) => fits(s) && s.id !== justMade?.id) }));
-  const sections = [...(justMade ? [{ title: '', data: [justMade] }] : []), ...listed].filter((s) => s.data.length > 0);
+  const listed = lists.map((list) => ({ ...list, data: list.data.filter((s) => fits(s) && s.id !== justMade?.id) }));
+  const sections: Section[] = [...(justMade ? [{ title: '', data: [justMade] }] : []), ...listed].filter((s) => s.data.length > 0 || s.more || s.ways);
   const inProject = librarySounds(project.assets);
   const credits = creditsNeeded(project);
 
@@ -278,7 +288,7 @@ export default function Sounds() {
     search(text);
   };
 
-  const play = async (row: Row) => {
+  const play = async (row: SoundItem) => {
     Keyboard.dismiss();
     if (playing?.id === row.id) {
       setPlaying(null);
@@ -287,7 +297,8 @@ export default function Sounds() {
     setChosen(row.id);
     if (row.missing) return;
     try {
-      const job = await startJob('playSound', row.asset ? { path: row.asset.path } : { id: row.id });
+      const path = isShared(row) && team ? await teams.soundFile(team.id, sharedId(row)) : row.asset?.path;
+      const job = await startJob('playSound', path ? { path } : { id: row.id });
       if (shown.current) setPlaying({ id: row.id, job });
       else stopSound();
     } catch (e) {
@@ -337,14 +348,17 @@ export default function Sounds() {
     }
   };
 
-  const removeOwn = (row: Row) => {
+  const removeOwn = (row: SoundItem) => {
     const list = async (listed: boolean) => {
       await call('listOwnSound', { id: row.id, listed });
       await readLibrary();
     };
-    const options = ['Remove from your sounds', 'Cancel'];
-    showActionSheet({ title: row.title, message: 'Videos that use it keep it.', options, cancelButtonIndex: 1, destructiveButtonIndex: 0 }, (i) => {
-      if (i !== 0) return;
+    const share = team ? [`Add to ${team.name}`] : [];
+    const options = [...share, 'Remove from your sounds', 'Cancel'];
+    const last = share.length;
+    showActionSheet({ title: row.title, message: 'Videos that use it keep it.', options, cancelButtonIndex: last + 1, destructiveButtonIndex: last }, (i) => {
+      if (team && i < last) return void addOwnThing(team, `sound:${row.id}`, row.title, !row.license);
+      if (i !== last) return;
       if (playing?.id === row.id) stopSound();
       list(false)
         .then(() => say(`Removed ${row.title}`, { label: 'Undo', run: () => void list(true).catch(fail) }))
@@ -352,7 +366,7 @@ export default function Sounds() {
     });
   };
 
-  const add = async (row: Row) => {
+  const add = async (row: SoundItem) => {
     if (lock) return sayWhy(lock);
     if (adding) return sayWhy('Another sound is being added. Stop it first.');
     const neededUs = target?.content.type === 'media' ? heardUs(project, target) * target.content.speed : 0;
@@ -371,6 +385,10 @@ export default function Sounds() {
           [target ? { type: 'replaceClip', assetId, ...place } : { type: 'addClip', assetId, trackId: null, ...place }],
           step,
         );
+      } else if (isShared(row) && team) {
+        const put = await putInVideo(team.id, sharedId(row), place);
+        if (!put) return;
+        after = put;
       } else {
         const job = await startJob('addSound', { id: row.id, epoch: snapshot?.sessionEpoch, ...place });
         setAdding({ id: row.id, job });
@@ -390,7 +408,7 @@ export default function Sounds() {
     }
   };
 
-  const report = (row: Row) => {
+  const report = (row: SoundItem) => {
     showActionSheet({ title: row.title, options: ['Report this sound', 'Cancel'], cancelButtonIndex: 1 }, (i) => {
       if (i !== 0) return;
       useReported.setState({ text: `AI made this sound from: ${row.title}`, model: row.provider ?? null, what: 'sound' });
@@ -398,7 +416,7 @@ export default function Sounds() {
     });
   };
 
-  const more = ({ asset }: Row) => {
+  const more = ({ asset }: SoundItem) => {
     if (!asset) return;
     if (lock) return sayWhy(lock);
     const options = [removeLabel(project, [asset]), 'Cancel'];
@@ -419,6 +437,13 @@ export default function Sounds() {
         ? categories.map((c) => ({ label: c, on: c === category, onPress: () => setCategory(c === category ? null : c) }))
         : [];
 
+  const ways = tab === 'project' ? undefined : (
+    <>
+      <AddOwn kind={tab} getting={getting?.kind === tab ? getting : null} onAdd={() => addOwn(tab)} onStop={() => bringing.current?.stop()} />
+      <MakeRow kind={tab} typed={query.trim()} />
+      {!query.trim() && !target && <MoreWays />}
+    </>
+  );
   const empty =
     tab === 'project'
       ? 'No sounds in this project yet.'
@@ -508,19 +533,30 @@ export default function Sounds() {
               </View>
               <Text style={styles.rowTitle}>Import from Files</Text>
             </Pressable>
-          ) : (
-            <>
-              <AddOwn kind={tab} getting={getting?.kind === tab ? getting : null} onAdd={() => addOwn(tab)} onStop={() => bringing.current?.stop()} />
-              <MakeRow kind={tab} typed={query.trim()} />
-              {!query.trim() && !target && <MoreWays />}
-            </>
+          ) : team ? undefined : (
+            ways
           )
         }
         renderSectionHeader={({ section }) =>
-          section.title ? (
-            <View accessible accessibilityRole="header" accessibilityLabel={section.title} style={styles.section}>
-              <Text style={styles.sectionTitle}>{section.title}</Text>
-              <Text style={styles.sectionCount}>{section.title === 'Online' ? '' : section.data.length}</Text>
+          section.ways ? (
+            <View style={styles.ways}>{ways}</View>
+          ) : section.title ? (
+            <View style={styles.section}>
+              {section.team && <TeamMark name={section.team} size={18} />}
+              <Text accessibilityRole="header" numberOfLines={1} style={styles.sectionTitle}>
+                {section.title}
+              </Text>
+              <Text style={styles.sectionCount}>{section.title === 'Online' ? '' : (section.count ?? section.data.length)}</Text>
+              {section.more && (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`${section.more.label}, ${section.title}`}
+                  hitSlop={12}
+                  onPress={section.more.run}
+                  style={styles.sectionMore}>
+                  <Text style={styles.sectionMoreLabel}>{section.more.label}</Text>
+                </Pressable>
+              )}
             </View>
           ) : null
         }
@@ -570,7 +606,12 @@ export default function Sounds() {
               onPlay={() => play(item)}
               onAdd={() => (mine ? adding.job && call('cancel', { id: adding.job }) : add(item))}
               onFind={() => item.asset && findLost(item.asset)}
-              onMore={item.asset ? () => more(item) : isOwn(item) ? () => removeOwn(item) : madeByAi(item) ? () => report(item) : undefined}
+              onMore={
+                item.asset
+                  ? () => more(item)
+                  : isShared(item) && team
+                    ? () => router.push({ pathname: '/team-item', params: { team: team.id, item: sharedId(item) } })
+                    : isOwn(item) ? () => removeOwn(item) : madeByAi(item) ? () => report(item) : undefined}
             />
           );
         }}
@@ -652,7 +693,7 @@ function MoreWays() {
     router.push(sheet);
   };
   return (
-    <View style={styles.ways}>
+    <View style={styles.others}>
       <Button Icon={Mic} kind="raised" height={44} label="Read aloud" onPress={() => open('/read-aloud')} style={styles.way} />
       <Button Icon={Languages} kind="raised" height={44} label="Dub" onPress={() => open('/dub')} style={styles.way} />
     </View>
@@ -708,200 +749,9 @@ function MakeRow({ kind, typed }: { kind: SoundKind; typed: string }) {
   );
 }
 
-function SoundRow({
-  row,
-  action,
-  playing,
-  chosen,
-  inProject,
-  loading,
-  progress,
-  offline,
-  lock,
-  finding,
-  adding,
-  onPlay,
-  onAdd,
-  onFind,
-  onMore,
-}: {
-  row: Row;
-  action: 'Add' | 'Replace';
-  playing: boolean;
-  chosen: boolean;
-  /** A sound of the library the project has already. */
-  inProject: boolean;
-  loading: boolean;
-  progress: number;
-  offline: boolean;
-  lock: string | null;
-  finding: boolean;
-  /** How far its download is, -1 before it says, null while it is not being added. */
-  adding: number | null;
-  onPlay: () => void;
-  onAdd: () => void;
-  onFind: () => void;
-  onMore?: () => void;
-}) {
-  const licence = row.license === 'by' ? 'CC BY' : row.license === 'cc0' ? 'CC0' : '';
-  const mood = row.mood ? row.mood[0].toUpperCase() + row.mood.slice(1) : '';
-  const byline = row.missing ? 'Missing' : [mood, licence, row.author].filter(Boolean).join(' · ');
-  const length = row.durationUs > 0 ? lengthOf(row.durationUs) : '';
-  const Icon = action === 'Add' ? Plus : Replace;
-  const { url } = row;
-  return (
-    <View style={[styles.row, playing && styles.rowOn, offline && styles.dimmed]} pointerEvents={offline ? 'none' : 'auto'}>
-      <View style={styles.top}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={`${playing ? 'Stop' : 'Play'} ${row.title}`}
-          accessibilityState={{ disabled: row.missing }}
-          disabled={row.missing}
-          onPress={onPlay}
-          hitSlop={4}
-          style={[styles.play, playing && styles.playOn]}>
-          {row.missing ? (
-            <FileX size={16} color={color.danger} />
-          ) : loading ? (
-            <ActivityIndicator size="small" color="#fff" />
-          ) : playing ? (
-            <Pause size={16} color="#fff" />
-          ) : (
-            <Play size={16} color="#fff" fill="#fff" />
-          )}
-        </Pressable>
-        <Pressable accessibilityElementsHidden importantForAccessibility="no" onPress={onPlay} style={styles.rowText}>
-          <Text numberOfLines={1} style={styles.rowTitle}>
-            {row.title}
-          </Text>
-          {byline !== '' && (
-            <Text numberOfLines={1} style={[styles.byline, row.missing && styles.lost]}>
-              {byline}
-            </Text>
-          )}
-        </Pressable>
-        {inProject && (
-          <View accessible accessibilityLabel="In this project">
-            <Check size={16} color={color.ok} strokeWidth={2.5} />
-          </View>
-        )}
-        {length !== '' && !row.missing && <Text style={styles.length}>{length}</Text>}
-        {row.missing && (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`Find ${row.title}`}
-            hitSlop={6}
-            disabled={finding}
-            onPress={onFind}
-            style={styles.add}>
-            {finding ? <ActivityIndicator size="small" color="#fff" /> : <Text style={styles.addLabel}>Find</Text>}
-          </Pressable>
-        )}
-        {!row.missing && (playing || chosen) && (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={adding === null ? `${action} ${row.title}` : `Stop adding ${row.title}`}
-            accessibilityHint={lock ?? undefined}
-            accessibilityState={{ disabled: !!lock, busy: adding !== null }}
-            hitSlop={6}
-            onPress={onAdd}
-            style={[styles.add, !!lock && styles.dimmed]}>
-            {adding === null ? (
-              <>
-                <Icon size={14} color="#fff" />
-                <Text style={styles.addLabel}>{action}</Text>
-              </>
-            ) : adding >= 0 ? (
-              <>
-                <Square size={10} color="#fff" fill="#fff" />
-                <Text style={styles.addLabel}>{Math.round(adding * 100)}%</Text>
-              </>
-            ) : (
-              <ActivityIndicator size="small" color="#fff" />
-            )}
-          </Pressable>
-        )}
-        {onMore && (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`More for ${row.title}`}
-            hitSlop={10}
-            onPress={onMore}
-            style={styles.more}>
-            <Ellipsis size={18} color={color.muted} />
-          </Pressable>
-        )}
-      </View>
-      {playing && <Playback row={row} progress={progress} />}
-      {(playing || chosen) && row.online && !!url?.startsWith('https://') && (
-        <Pressable
-          accessibilityRole="link"
-          accessibilityLabel={`${licence}, open ${row.title} at ${row.provider}`}
-          hitSlop={{ top: 8, bottom: 8 }}
-          onPress={() => Linking.openURL(url).catch((e) => useEngine.setState({ error: message(e) }))}
-          style={styles.page}>
-          <Text style={styles.pageText}>{`${licence} at ${row.provider}`}</Text>
-          <ExternalLink size={12} color={color.accent} />
-        </Pressable>
-      )}
-    </View>
-  );
-}
-
-const BAR = 3;
-const PITCH = 5.4;
-const WAVE = 28;
-
-function Playback({ row, progress }: { row: Row; progress: number }) {
-  const [width, setWidth] = useState(0);
-  const { id, path } = row.asset ?? {};
-  const peaks = usePeaks((s) => (path ? s[path]?.fine : undefined));
-  useEffect(() => {
-    if (id && path) loadPeaks(id, path);
-  }, [id, path]);
-  const bars = Math.floor((width + PITCH - BAR) / PITCH);
-  const level = (i: number) => {
-    if (!peaks?.length) return 0;
-    const from = Math.floor((i / bars) * peaks.length);
-    const to = Math.max(from + 1, Math.floor(((i + 1) / bars) * peaks.length));
-    let loudest = 0;
-    for (let k = from; k < to && k < peaks.length; k++) loudest = Math.max(loudest, peaks[k]);
-    return Math.sqrt(loudest / 255);
-  };
-  return (
-    <View style={styles.playback}>
-      <View style={styles.wave} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
-        {peaks?.length ? (
-          <View style={styles.bars}>
-            {Array.from({ length: Math.max(0, bars) }, (_, i) => (
-              <View
-                key={i}
-                style={[
-                  styles.bar,
-                  { height: Math.max(3, level(i) * 24), backgroundColor: (i + 0.5) / bars <= progress ? color.accent : '#ffffff40' },
-                ]}
-              />
-            ))}
-          </View>
-        ) : (
-          <View style={styles.track}>
-            <View style={[styles.trackPlayed, { width: `${progress * 100}%` }]} />
-          </View>
-        )}
-        {width > 0 && <View style={[styles.position, { left: Math.min(width - 2, progress * width) }]} />}
-      </View>
-      <View style={styles.times}>
-        <Text style={styles.elapsed}>
-          {row.durationUs < SHORT_US ? formatDuration(progress * row.durationUs) : time(progress * row.durationUs)}
-        </Text>
-        <Text style={styles.total}>{lengthOf(row.durationUs)}</Text>
-      </View>
-    </View>
-  );
-}
-
 const styles = StyleSheet.create({
-  ways: { flexDirection: 'row', gap: 8, paddingVertical: 6, paddingHorizontal: 8 },
+  ways: { marginTop: 8, paddingTop: 8, borderTopWidth: 1, borderTopColor: color.hairline },
+  others: { flexDirection: 'row', gap: 8, paddingVertical: 6, paddingHorizontal: 8 },
   way: { flex: 1 },
   sheet: { flex: 1, backgroundColor: liquidGlass ? '#1c1c1fe6' : color.panel },
   controls: { paddingHorizontal: 16, paddingBottom: 12, gap: 12 },
@@ -942,23 +792,18 @@ const styles = StyleSheet.create({
   },
   creditsText: { flex: 1, color: color.fg, fontFamily: font.regular, fontSize: 13 },
   row: { borderRadius: 16, paddingVertical: 10, paddingHorizontal: 8, gap: 8 },
-  rowOn: { backgroundColor: '#ffffff12' },
   top: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   dimmed: { opacity: 0.35 },
   pressed: { opacity: 0.6 },
-  section: { flexDirection: 'row', alignItems: 'baseline', gap: 6, paddingTop: 16, paddingBottom: 4, paddingHorizontal: 8 },
-  sectionTitle: { color: color.fg, fontFamily: font.semibold, fontSize: 13 },
+  section: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingTop: 16, paddingBottom: 4, paddingHorizontal: 8 },
+  sectionMore: { marginLeft: 'auto' },
+  sectionMoreLabel: { color: color.accent, fontFamily: font.semibold, fontSize: 14 },
+  sectionTitle: { flexShrink: 1, color: color.fg, fontFamily: font.semibold, fontSize: 13 },
   sectionCount: { color: color.muted, fontFamily: font.regular, fontSize: 13, fontVariant: ['tabular-nums'] },
   play: { width: 36, height: 36, borderRadius: 18, backgroundColor: '#ffffff14', alignItems: 'center', justifyContent: 'center' },
-  playOn: { backgroundColor: color.accentStrong },
   rowText: { flex: 1, gap: 2 },
   rowTitle: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
   byline: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
-  lost: { color: color.danger },
-  more: { width: 28, height: 32, alignItems: 'center', justifyContent: 'center' },
-  page: { minHeight: 28, flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: 4, paddingLeft: 48 },
-  pageText: { color: color.accent, fontFamily: font.medium, fontSize: 12 },
-  length: { color: color.fg, fontFamily: font.medium, fontSize: 13, fontVariant: ['tabular-nums'] },
   add: {
     height: 32,
     minWidth: 72,
@@ -972,14 +817,4 @@ const styles = StyleSheet.create({
   },
   stop: { backgroundColor: '#ffffff1a' },
   addLabel: { color: '#fff', fontFamily: font.semibold, fontSize: 13, fontVariant: ['tabular-nums'] },
-  playback: { gap: 8 },
-  wave: { height: WAVE, justifyContent: 'center' },
-  bars: { height: WAVE, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  bar: { width: BAR, borderRadius: 1.5 },
-  track: { height: 4, borderRadius: 2, backgroundColor: '#ffffff40', overflow: 'hidden' },
-  trackPlayed: { height: 4, backgroundColor: color.accent },
-  position: { position: 'absolute', top: -2, width: 2, height: 32, borderRadius: 1, backgroundColor: '#fff' },
-  times: { flexDirection: 'row', justifyContent: 'space-between' },
-  elapsed: { color: color.muted, fontFamily: font.medium, fontSize: 11, fontVariant: ['tabular-nums'] },
-  total: { color: color.subtle, fontFamily: font.medium, fontSize: 11, fontVariant: ['tabular-nums'] },
 });

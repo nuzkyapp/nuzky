@@ -286,6 +286,13 @@ function openCopy(p: HomeProject, why: string): Promise<boolean> {
   });
 }
 
+/** Takes back a project that was made for a screen that was then closed: nobody saw it, so it does not go to the Trash. */
+export async function discardProject(path: string) {
+  if (sameProject(useEngine.getState().snapshot?.path, path)) await closeProject();
+  const { ids } = await result<{ ids: string[] }>('trashProjects', { paths: [path] });
+  await result('deleteTrashed', { ids });
+}
+
 /** A project just made while Home shows a collection belongs to it. */
 export async function joinShownCollection(path: string) {
   const { collection } = useLibrary.getState();

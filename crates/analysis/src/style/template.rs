@@ -159,7 +159,7 @@ impl Template {
     pub fn project_text(&self, leave_out: &[String]) -> String {
         let rules: Vec<&TemplateRule> = self.kept(leave_out).collect();
         let mut out = format!(
-            "# Template: {}\n\nThis project is cut like {}, a finished video the user chose. For this project, follow these rules and numbers instead of the creator's style wherever both cover the same thing; the creator's own rules (Your rules) still win. Take only how it is edited: nothing of that video's picture, sound or words goes into this one.\n\n",
+            "# Template: {}\n\nThis project is cut like {}, a finished video the user chose. {ORDER} Take only how it is edited: nothing of that video's picture, sound or words goes into this one.\n\n",
             self.name, self.name
         );
         let rows: Vec<&(String, String)> = rules.iter().flat_map(|r| &r.settings).collect();
@@ -171,6 +171,17 @@ impl Template {
         }
         out
     }
+}
+
+/// What a template's text says of the order, in a personal project and in one that may move to a team.
+const ORDER: &str = "For this project, follow these rules and numbers instead of the creator's style wherever both cover the same thing; the creator's own rules (Your rules) still win. In a project of a team, the team's style wins over these rules, and these over everything of the creator's own.";
+/// The same in projects and saved templates from before there were teams.
+const OLD_ORDER: &str = "For this project, follow these rules and numbers instead of the creator's style wherever both cover the same thing; the creator's own rules (Your rules) still win.";
+
+/// The text of a project's template as it holds in a project of a team, whichever Nuzky wrote it.
+pub fn in_a_team(text: &str) -> String {
+    let order = "For this project, follow these rules and numbers wherever the team's style says nothing; they win over everything of the creator's own style.";
+    text.replacen(ORDER, order, 1).replacen(OLD_ORDER, order, 1)
 }
 
 /// Measures the finished video `asset`, whose recognised words are `words` (none without speech). `progress` goes

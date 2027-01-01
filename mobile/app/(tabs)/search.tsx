@@ -9,6 +9,7 @@ import { openPanel } from '../../src/editor/state';
 import { call, message, result, useEngine } from '../../src/engine';
 import { fold, matches, open, refresh } from '../../src/library';
 import type { HomeProject, Said } from '../../src/types';
+import { useHasTeams } from '../../src/teams';
 import { color, field, font, time } from '../../src/theme';
 import { Group, Row, ScreenTitle } from '../../src/ui';
 
@@ -55,6 +56,7 @@ export default function Search() {
   const insets = useSafeAreaInsets();
   const all = useEngine((s) => s.projects);
   const collections = useEngine((s) => s.collections);
+  const hasTeams = useHasTeams();
   const [text, setText] = useState('');
   const query = text.trim();
   const { found: said, searching } = useSaid(query);
@@ -113,7 +115,7 @@ export default function Search() {
         {found.length > 0 && (
           <Group title={hits.length > 0 ? 'Projects' : undefined}>
             {found.map((p) => (
-              <Row key={p.path} label={p.name} value={p.durationUs > 0 ? time(p.durationUs) : ''} onPress={() => show(p)} />
+              <Row key={p.path} label={p.name} detail={hasTeams ? (p.team ? (p.teamLeft ? `Was for ${p.team.name}` : p.team.name) : 'Personal') : undefined} value={p.durationUs > 0 ? time(p.durationUs) : ''} onPress={() => show(p)} />
             ))}
           </Group>
         )}

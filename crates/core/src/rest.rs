@@ -14,3 +14,7 @@ pub fn rest(on: bool) {
 pub(crate) fn wait() {
     drop(RESTS.1.wait_while(RESTS.0.lock().unwrap(), |rests| *rests).unwrap());
 }
+
+pub(crate) fn resting() -> bool {
+    *RESTS.0.lock().unwrap()
+}

@@ -1,11 +1,12 @@
 import { Image } from 'expo-image';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { Check, Ellipsis, FileX, Folder, Images, Layers2, Plus, Replace, type LucideIcon } from 'lucide-react-native';
+import { Check, CloudDownload, Ellipsis, FileX, Folder, Images, Layers2, Plus, Replace, type LucideIcon } from 'lucide-react-native';
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { allClips } from '../../src/lib/project';
+import type { TeamEntry } from '../../src/lib/types';
 import { clipAssets } from '../../src/lib/usage';
 import { showActionSheet } from '../src/ActionSheet';
 import { ImportProgress } from '../src/components/ProgressRow';
@@ -24,15 +25,23 @@ import {
   removeAssets,
   removeLabel,
   replaceClip,
+  selections,
   useThumbs,
   type Asset,
 } from '../src/editor/panels/Media';
-import { clipKind, select, useEditor, useLock } from '../src/editor/state';
+import { clipKind, select, useEditor, useLock, projectDuration } from '../src/editor/state';
+import { putInVideo } from '../src/teams';
+import { addPicture } from '../src/team/items';
+import { useVideoTeam } from '../src/team/looks';
+import { TeamMark } from '../src/team/parts';
+import { unusable } from '../src/team/words';
 import { color, font, gallery, time } from '../src/theme';
 import { Button, SheetHeader } from '../src/ui';
 import { useBack } from '../src/useBack';
 
 let visits = 0;
+/** How many pictures of the team stand in the row before Show all. */
+const SHARED_SHOWN = 4;
 
 export default function AddMedia() {
   const router = useRouter();
@@ -55,6 +64,10 @@ export default function AddMedia() {
   const progress = picking((s) => s.progress);
   useEffect(() => () => picking.getState().running?.stop(), []);
   const tile = (width - 32 - 16) / 3;
+  const sharedTile = Math.floor((width - 32 - (SHARED_SHOWN - 1) * 8) / SHARED_SHOWN);
+  const [allShared, setAllShared] = useState(false);
+  const { team, items } = useVideoTeam();
+  const shared = items.filter(({ item }) => item.kind === 'image');
 
   useEffect(() => {
     shown.current = true;
@@ -97,6 +110,16 @@ export default function AddMedia() {
     });
   };
 
+  /** Puts a picture of the team over the video at the playhead, or in the place of the selected clip. */
+  const putShared = (entry: TeamEntry) => {
+    const why = lock ?? unusable(entry);
+    if (why || !team) return sayWhy(why ?? '');
+    return place(async () => {
+      const after = await putInVideo(team.id, entry.item.id, asReplace && canReplace ? { clipId: selection!.clipId } : at === 'end' ? { startUs: projectDuration(project) } : {});
+      return after ? selections(after.project, after.select) : [];
+    }, !asReplace);
+  };
+
   const place = (work: () => Promise<{ trackId: string; clipId: string }[]>, selectAdded: boolean) =>
     run(async () => {
       const added = await work();
@@ -133,6 +156,15 @@ export default function AddMedia() {
   };
   const moreForChosen = () => {
     const only = chosenAssets.length === 1 ? chosenAssets[0] : null;
+    if (only?.kind === 'image' && team)
+      return showActionSheet(
+        { options: ['Show', `Add to ${team.name}`, removeLabel(project, [only]), 'Cancel'], cancelButtonIndex: 3, destructiveButtonIndex: 2 },
+        (i) => {
+          if (i === 0) preview(only);
+          else if (i === 1) void addPicture(team, only.path, only.name.replace(/\.[^.]+$/, ''));
+          else if (i === 2) void remove([only]);
+        },
+      );
     more(chosenAssets, only && { label: only.kind === 'image' ? 'Show' : 'Play', act: () => preview(only) });
   };
   const moreForLost = (asset: Asset) => more([asset], { label: `Find ${lostKind(asset)}`, act: () => findLost(asset) });
@@ -146,6 +178,41 @@ export default function AddMedia() {
         <Source Icon={Images} label={gallery} disabled={busy} dimmed={!!lock} onPress={() => fromSource(pickPhotos)} />
         <Source Icon={Folder} label="Files" disabled={busy} dimmed={!!lock} onPress={() => fromSource(() => pickFiles())} />
       </View>
+      {team && shared.length > 0 && (
+        <View style={styles.shared}>
+          <View style={styles.mediaHeader}>
+            <TeamMark name={team.name} size={18} />
+            <Text numberOfLines={1} style={[styles.mediaTitle, styles.sharedTitle]}>
+              {team.name} <Text style={styles.count}>{shared.length}</Text>
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={allShared ? 'Show fewer' : `Show all images of ${team.name}`}
+              hitSlop={12}
+              onPress={() => setAllShared(!allShared)}>
+              {shared.length > SHARED_SHOWN && <Text style={styles.sharedAll}>{allShared ? 'Show fewer' : 'Show all'}</Text>}
+            </Pressable>
+          </View>
+          <View style={styles.sharedRow}>
+            {(allShared ? shared : shared.slice(0, SHARED_SHOWN)).map((entry) => (
+              <Pressable
+                key={entry.item.id}
+                accessibilityRole="button"
+                accessibilityLabel={`${asReplace && canReplace ? 'Use' : 'Add'} ${entry.item.name}`}
+                accessibilityHint={lock ?? unusable(entry) ?? undefined}
+                disabled={busy}
+                onPress={() => putShared(entry)}
+                style={[styles.sharedTile, { width: sharedTile, height: sharedTile }, (!!lock || !!unusable(entry)) && styles.dimmed]}>
+                {entry.thumbnail ? (
+                  <Image source={{ uri: `file://${entry.thumbnail}` }} contentFit="contain" style={styles.sharedImage} />
+                ) : (
+                  <CloudDownload size={18} color={color.muted} />
+                )}
+              </Pressable>
+            ))}
+          </View>
+        </View>
+      )}
       <View style={styles.mediaHeader}>
         <Text style={styles.mediaTitle}>In this project</Text>
         <Text style={styles.count}>
@@ -372,6 +439,12 @@ const styles = StyleSheet.create({
   source: { flex: 1, borderRadius: 20, backgroundColor: color.raised, alignItems: 'center', gap: 6, paddingVertical: 14 },
   dimmed: { opacity: 0.4 },
   sourceLabel: { color: color.fg, fontFamily: font.medium, fontSize: 13 },
+  shared: { gap: 8 },
+  sharedTitle: { marginLeft: 8 },
+  sharedAll: { color: color.accent, fontFamily: font.semibold, fontSize: 13 },
+  sharedRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  sharedTile: { borderRadius: 12, padding: 8, backgroundColor: color.raised, alignItems: 'center', justifyContent: 'center' },
+  sharedImage: { width: '100%', height: '100%' },
   mediaHeader: { flexDirection: 'row', alignItems: 'center', minHeight: 24 },
   more: { width: 34, height: 24, alignItems: 'flex-end', justifyContent: 'center' },
   mediaTitle: { flex: 1, color: color.fg, fontFamily: font.semibold, fontSize: 13 },

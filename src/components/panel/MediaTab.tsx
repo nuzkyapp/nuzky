@@ -1,10 +1,15 @@
 import { useEffect, useState } from "react";
-import { AppWindow, AudioLines, Check, Eye, Film, FolderSearch, Layers2, Monitor, MonitorDot, PictureInPicture2, Plus, Trash2, TriangleAlert } from "lucide-react";
+import { AppWindow, AudioLines, Check, Eye, Film, FolderSearch, Layers2, Monitor, MonitorDot, PictureInPicture2, Plus, Trash2, TriangleAlert, UsersRound } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { closeSource, openSource, useSource } from "../../lib/source";
 import { usedAssets, useEditor } from "../../lib/store";
 import { formatDuration } from "../../lib/time";
 import { openYoutube } from "../../lib/youtube";
+import { useVideoTeam } from "../../lib/teamItems";
+import { addToTeam, NO_VIDEOS } from "../../lib/teamShare";
+import { silentSong } from "../../lib/songs";
+import { SongAgain } from "../team/MissingSong";
+import { TeamImages } from "../team/TeamImages";
 import { api, errorText } from "../../lib/api";
 import { startRecording, useScreen } from "../../lib/screen";
 import type { ScreenWindow } from "../../lib/types";
@@ -40,6 +45,17 @@ function MediaItem({ asset }: { asset: Asset }) {
   const lock = useLockReason();
   const visual = asset.kind !== "audio";
   const [menu, setMenu] = useState<{ x: number; y: number; keyboard: boolean; opener: HTMLElement | null } | null>(null);
+  const team = useVideoTeam()?.team;
+  const name = asset.name.replace(/\.[^.]+$/, "");
+  const silent = !!silentSong(asset);
+  const share = team && [
+    {
+      label: `Add to ${team.name}`,
+      icon: <UsersRound size={15} />,
+      run: () => void addToTeam(asset.kind === "audio" ? { team: team.id, kind: "sound", names: [name], rights: true, paths: [asset.path], role: "music" } : { team: team.id, kind: "image", names: [name], rights: false, paths: [asset.path] }),
+      disabled: asset.kind === "video" ? NO_VIDEOS : missing ? "Relink the file first" : silent ? "Download the song first" : null,
+    },
+  ];
 
   return (
     <>
@@ -77,6 +93,11 @@ function MediaItem({ asset }: { asset: Asset }) {
               <TriangleAlert size={22} />
               <span className="text-[11px] font-semibold">Missing</span>
             </div>
+          ) : silent ? (
+            <div className="flex h-full flex-col items-center justify-center gap-1 pb-6 text-warn">
+              <TriangleAlert size={22} />
+              <span className="text-[11px] font-semibold">Missing song</span>
+            </div>
           ) : asset.kind === "audio" ? (
             <div className="flex h-full items-center justify-center bg-clip-audio/50 text-muted">
               <AudioLines size={26} />
@@ -95,7 +116,7 @@ function MediaItem({ asset }: { asset: Asset }) {
               <ProgressBar value={job.progress} label={job.label} />
             </div>
           )}
-          {!missing && (
+          {!missing && !silent && (
             <span className="tabular absolute right-1 bottom-1 rounded-[4px] bg-black/60 px-1 text-[11px] leading-[15px] font-semibold text-white group-focus-within:opacity-0 group-hover:opacity-0">
               {asset.kind === "image" ? "Image" : formatDuration(asset.part ? asset.part.endUs - asset.part.startUs : asset.durationUs)}
             </span>
@@ -130,6 +151,10 @@ function MediaItem({ asset }: { asset: Asset }) {
                 <FolderSearch size={13} className="shrink-0" />
                 <span className="truncate">Relink…</span>
               </button>
+            </div>
+          ) : silent ? (
+            <div className="absolute inset-x-0 bottom-0 p-1.5">
+              <SongAgain asset={asset} className="flex h-[26px] w-full items-center justify-center rounded-full bg-black/55 px-1.5 text-[11px] font-semibold text-white shadow-[inset_0_0_0_1px_rgb(255_255_255/.18)] hover:bg-black/75 aria-disabled:cursor-not-allowed aria-disabled:opacity-40" />
             </div>
           ) : (
           <div className="absolute inset-x-0 bottom-0 flex items-end gap-1.5 bg-linear-to-b from-transparent to-black/45 p-1.5 pt-6 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100">
@@ -179,6 +204,7 @@ function MediaItem({ asset }: { asset: Asset }) {
                 ]
               : []),
             { label: "Show in preview", icon: <Eye size={15} />, run: () => void openSource(asset) },
+            ...(share ?? []),
             "separator",
             { label: "Remove", icon: <Trash2 size={15} />, run: () => removeAsset(asset), disabled: lock, danger: true },
           ]}
@@ -273,14 +299,16 @@ export function MediaTab() {
   const importing = useEditor((s) => s.importing);
   // While shots wait for footage, the videos and pictures to drag there come before the template's music.
   const filling = useEmptyShots().length > 0;
+  const team = useVideoTeam();
   const listed = filling ? [...assets].sort((a, b) => Number(a.kind === "audio") - Number(b.kind === "audio")) : assets;
   return (
     <div className="@container flex min-h-0 flex-1 flex-col gap-3.5 pt-3.5">
       <EmptyShots />
       {assets.length === 0 && importing.length === 0 ? (
         // Empty: one invitation in the middle, rather than an import tile above a second frame saying the same.
-        <div className="scroll-shown min-h-0 flex-1 overflow-y-auto px-3.5">
-          <div className="flex min-h-full flex-col items-center justify-center gap-2 p-6 pb-[38px] text-center">
+        <div className="scroll-shown flex min-h-0 flex-1 flex-col overflow-y-auto px-3.5">
+          {team && <TeamImages team={team} />}
+          <div className="flex shrink-0 grow flex-col items-center justify-center gap-2 p-6 pb-[38px] text-center">
             <Film size={28} className="text-muted" />
             <p className="text-[13px] font-medium text-fg">No media yet</p>
             <p className="max-w-[240px] text-[12px] text-muted">Import videos, music or images, or drop files anywhere on the window.</p>
@@ -297,6 +325,16 @@ export function MediaTab() {
             <RecordTile compact />
           </div>
           <div className="scroll-shown grid min-h-0 grid-cols-[repeat(auto-fill,minmax(106px,1fr))] content-start gap-x-2 gap-y-3 overflow-y-auto px-3.5 pb-6">
+            {team && (
+              <>
+                <div className="col-span-full">
+                  <TeamImages team={team} />
+                </div>
+                <h3 className="col-span-full flex items-baseline gap-1.5 text-[13px] font-semibold text-fg">
+                  This video <span className="tabular text-[12px] font-normal text-muted">{listed.length}</span>
+                </h3>
+              </>
+            )}
             {listed.map((a) => (
               <MediaItem key={a.id} asset={a} />
             ))}

@@ -34,7 +34,7 @@ pub fn find(
     report(0.0, LOOKING);
     let derived = transcript::derive(&state.project, transcripts)?;
     let heard = transcript::word_key(&state.project, &derived.words);
-    let mut style = nuzky_mcp::style::Defaults::read(state.project.template.as_ref());
+    let mut style = nuzky_mcp::style::Defaults::read(&state.project);
     let pause = style.pause_us().unwrap_or(transcript::DEFAULT_PAUSE_US);
     let found = reels::find(&state.project, &derived, cache, pause, cancelled, &mut |p| report(p, LOOKING))?;
     anyhow::ensure!(!cancelled(), "CANCELLED: job cancelled");

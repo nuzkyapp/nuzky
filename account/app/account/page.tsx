@@ -1,22 +1,28 @@
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { DeleteAccount, PasswordForm, SignOutButton } from "@/components/account-actions";
+import { TeamRow, type OwnTeam } from "@/components/team-actions";
 import { Logo, Panel } from "@/components/ui";
 import { fromPhone, nextPage, readSearch, type SearchParams } from "@/lib/oauth-query";
-import { isProvider, PROVIDERS } from "@/lib/providers";
-import { getAuth } from "@/lib/server";
+import { getServer } from "@/lib/server";
+import { signInMethods } from "@/lib/sign-in-methods";
+import { isAccountBlocked, listMembers, listTeams } from "@/lib/teams";
 
 export default async function AccountPage({ searchParams }: { searchParams: SearchParams }) {
   const phone = fromPhone(await readSearch(searchParams));
   const requestHeaders = await headers();
-  const auth = await getAuth();
+  const { auth, teams } = await getServer();
   const session = await auth.api.getSession({ headers: requestHeaders });
-  if (!session) redirect(nextPage("/sign-in", { oauthQuery: null, phone }));
+  if (!session) redirect(nextPage("/sign-in", { phone }));
   const accounts = await auth.api.listUserAccounts({ headers: requestHeaders });
-  const hasPassword = accounts.some((account) => account.providerId === "credential");
+  const { hasPassword, methods } = signInMethods(accounts);
   const { user } = session;
-  const linked = accounts.map((account) => account.providerId).filter(isProvider).map((provider) => PROVIDERS[provider]);
-  const methods = new Intl.ListFormat("en", { type: "disjunction" }).format([...linked, "an emailed code", ...(hasPassword ? ["a password"] : [])]);
+  const ownTeams = listTeams(teams.database, user.id).map(({ id, name, role }): OwnTeam => {
+    const others = listMembers(teams.database, user.id, id).filter((member) => !member.me && !isAccountBlocked(teams.database, member.email));
+    const onlyAdmin = role === "admin" && !others.some((member) => member.role === "admin");
+    return { id, name, role, heirs: onlyAdmin ? others.map((other) => ({ id: other.id, name: other.name, email: other.email })) : null };
+  });
+  const named = (some: OwnTeam[]) => some.map(({ name }) => name);
 
   return (
     <main className="flex min-h-dvh justify-center px-5 pt-[10vh] pb-10">
@@ -36,11 +42,22 @@ export default async function AccountPage({ searchParams }: { searchParams: Sear
         <Panel title={hasPassword ? "Change password" : "Password"}>
           <PasswordForm email={user.email} hasPassword={hasPassword} />
         </Panel>
+        {ownTeams.length ? (
+          <Panel id="teams" title="Teams">
+            {ownTeams.map((team) => (
+              <TeamRow key={team.id} team={team} email={user.email} />
+            ))}
+          </Panel>
+        ) : null}
         <Panel title={phone ? "This page" : "This browser"}>
           <SignOutButton phone={phone} />
         </Panel>
         <Panel id="delete" title="Delete account">
-          <DeleteAccount phone={phone} />
+          <DeleteAccount
+            phone={phone}
+            onlyAdminOf={named(ownTeams.filter(({ heirs }) => heirs?.length))}
+            deletedWith={named(ownTeams.filter(({ heirs }) => heirs?.length === 0))}
+          />
         </Panel>
       </div>
     </main>

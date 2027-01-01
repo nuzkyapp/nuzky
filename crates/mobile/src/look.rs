@@ -29,7 +29,8 @@ fn free(method: &str, args: &Args) -> Option<Result<Value>> {
             .read::<Vec<String>>("keys")
             .and_then(|keys| Ok(json!(stickers::thumbnails(&keys, args.int("px")? as u32)))),
         "presets" => Ok(presets()),
-        "fonts" => Ok(fonts()),
+        "fonts" => Ok(fonts(false)),
+        "teamsFonts" => Ok(fonts(true)),
         "stickers" => Ok(json!(stickers::catalog())),
         _ => return None,
     })
@@ -75,12 +76,13 @@ pub fn forget_renderer() {
     }
 }
 
-/// Fonts were added, which the next text finds.
-fn fonts() -> Value {
+/// The families there are, also those added since, or only those that a team alone gave this phone.
+fn fonts(of_teams: bool) -> Value {
     let mut text = TEXT.lock().unwrap();
     let text = text.get_or_insert_with(TextRenderer::new);
     text.refresh();
-    json!(text.font_families())
+    let families = text.font_families();
+    json!(if of_teams { nuzky_mcp::team_looks::only_of_teams(text, &families) } else { families })
 }
 
 /// Keeps a font file the user chose beside Nuzky's data, where every renderer made from now on finds it, and gives

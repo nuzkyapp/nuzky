@@ -23,7 +23,7 @@ The usage of each command is the program's own help, which `nuzky` without argum
 - **Change a clip:** [`chroma-key`](#nuzky-chroma-key), [`sound-effects`](#nuzky-sound-effects), [`cutout`](#nuzky-cutout), [`stabilize`](#nuzky-stabilize), [`enhance`](#nuzky-enhance), [`clip-masks`](#nuzky-clip-masks), [`curve`](#nuzky-curve)
 - **Voice and sound:** [`split-voice`](#nuzky-split-voice), [`voices`](#nuzky-voices), [`voices download`](#nuzky-voices-download), [`speech-models`](#nuzky-speech-models), [`speech-models download`](#nuzky-speech-models-download), [`speech-models remove`](#nuzky-speech-models-remove), [`read-aloud`](#nuzky-read-aloud)
 - **Covers:** [`thumbnail-frames`](#nuzky-thumbnail-frames), [`mask`](#nuzky-mask), [`thumbnail`](#nuzky-thumbnail), [`vision-models`](#nuzky-vision-models)
-- **Templates and style:** [`template list`](#nuzky-template-list), [`template save`](#nuzky-template-save), [`template use`](#nuzky-template-use), [`template export`](#nuzky-template-export), [`template import`](#nuzky-template-import), [`style learn`](#nuzky-style-learn), [`style compare`](#nuzky-style-compare), [`style template`](#nuzky-style-template)
+- **Templates and style:** [`template list`](#nuzky-template-list), [`template save`](#nuzky-template-save), [`template use`](#nuzky-template-use), [`template songs`](#nuzky-template-songs), [`template export`](#nuzky-template-export), [`template import`](#nuzky-template-import), [`template share`](#nuzky-template-share), [`style learn`](#nuzky-style-learn), [`style compare`](#nuzky-style-compare), [`style template`](#nuzky-style-template)
 - **The gallery:** [`gallery`](#nuzky-gallery), [`gallery install`](#nuzky-gallery-install), [`gallery prepare`](#nuzky-gallery-prepare), [`gallery index`](#nuzky-gallery-index)
 - **Agents:** [`mcp`](#nuzky-mcp)
 - **The command itself:** [`version`](#nuzky-version), [`command`](#nuzky-command)
@@ -948,13 +948,14 @@ nuzky vision-models scene
 
 ### nuzky template list
 
-The saved templates, yours and Nuzky's, with their shots.
+The saved templates, yours and Nuzky's, with their shots, or those a team shares.
 
 ```text
-nuzky template list
+nuzky template list [--team <id>]
 ```
 
-the user's templates and those made by Nuzky, with their shots, as JSON
+the user's templates and those made by Nuzky, or those the team shares, with\
+their shots, as JSON
 
 **Not settled yet:** Added after Nuzky 0.1.21.
 
@@ -962,7 +963,7 @@ the user's templates and those made by Nuzky, with their shots, as JSON
 
 **Output:** JSON on the standard output.
 
-**Errors:** None.
+**Errors:** With `--team`: this account is not in that team.
 
 **Example**
 
@@ -1030,7 +1031,7 @@ nuzky template use <name | file.nuzkytemplate> <out.nuzky> [<video or picture>..
 ```
 
 a new project of the template with the files in its shots, in order, each trimmed or slowed to its shot; the cuts\
-go to the beat of its song unless --off-beat
+go to the beat of its song unless --off-beat; a team's template goes by its id in the list
 
 **Not settled yet:** Added after Nuzky 0.1.21.
 
@@ -1051,6 +1052,34 @@ nuzky template use "Quick cuts" from-template.nuzky desk.mp4 portrait.mp4
 Still empty: the shot of 1.0 s at 8.0 s
 Still empty: the shot of 3.0 s at 9.0 s
 Wrote from-template.nuzky
+```
+
+### nuzky template songs
+
+Download the songs from YouTube that a project holds only silence in place of.
+
+```text
+nuzky template songs <project.nuzky>
+```
+
+downloads the songs from YouTube the project holds only silence in place of, with every clip and trim as it was
+
+**Not settled yet:** Added after Nuzky 0.1.23.
+
+**Writes:** The project file and the songs in Nuzky's sound library. Every clip and trim stays.
+
+**Output:** A line for each song on the standard error.
+
+**Errors:** No song is missing, yt-dlp is not here, you have not agreed yet in the app that the rights are yours to check, or a song is shorter than its clips. The silence stays then.
+
+**Example**
+
+```sh
+nuzky template songs from-template.nuzky
+```
+
+```text
+Moonlight plays again
 ```
 
 ### nuzky template export
@@ -1109,6 +1138,39 @@ nuzky template import my-format.nuzkytemplate
   "name": "My format 2",
   …
 }
+```
+
+### nuzky template share
+
+Give a template to your team, with the fonts and LUTs it needs.
+
+```text
+nuzky template share <name> <team id> [--empty-videos] [--not-from-youtube] [--replace]
+```
+
+gives the template to the team with the fonts and LUTs it needs; a song from YouTube goes as a link and never as\
+sound, and a video only as an empty shot, which --empty-videos makes of it; --not-from-youtube says that sounds\
+Nuzky can't place are none of YouTube's
+
+**Not settled yet:** Added after Nuzky 0.1.23.
+
+**Writes:** The team's library on this computer. The app sends it to the team.
+
+**Output:** What goes along and what does not on the standard error, and the id the team's template has. A song from YouTube goes as a link, never as sound.
+
+**Errors:** The template holds a video, Nuzky cannot tell whether a sound is a song from YouTube, or the team has a template of that name and `--replace` is missing.
+
+**Example**
+
+```sh
+nuzky template share "My format" 0b9f3a52-6c1d-4f7e-9a34-2d5e8c7b1a60
+```
+
+```text
+Goes as a link, with silence in its place: Moonlight
+Goes along, so the team needs the rights to it: AlpineSans-Bold.ttf
+…
+team:77eeec33-d18f-49e7-a1ee-c1c03bdf87f9
 ```
 
 ### nuzky style learn
@@ -1182,7 +1244,7 @@ Measure how a finished video is edited, and cut others like it.
 nuzky style template [--json] [--leave-out <rule>]... [--add | --project <project.nuzky>] (<finished video> | --link <YouTube link> [--rights-confirmed])
 ```
 
-how a finished video is edited, measured on this computer as numbers only; --add puts it into your style,\
+how a finished video is edited, measured on this computer as numbers only; --add puts it into your own style,\
 --project makes one project cut like it
 
 **Writes:** Nothing of yours, unless you add `--add` for your style or `--project` for that project. The first time it downloads the model that times words into Nuzky's data folder.

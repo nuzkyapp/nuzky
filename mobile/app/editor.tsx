@@ -96,6 +96,10 @@ import { MORE, More, useMore } from '../src/WholeRow';
 import { nothingIn, renameOpen } from '../src/library';
 import { refreshModels } from '../src/models';
 import { useKeyboardHeight } from '../src/phone';
+import { emptyShots, shotAt } from '../../src/lib/shots';
+import { remindSong, useMissingSongs, useSilentSong } from '../src/editor/songs';
+import { ShotToFill, SilentSong, VideoMark, VideoSwitcher } from '../src/editor/TeamBar';
+import { useHasTeams } from '../src/teams';
 import { useSpeechAfterDownload } from '../src/speech';
 import { FIXED_TEXT, color, font, liquidGlass, time, type } from '../src/theme';
 import { Button, GlassButton, megabytes } from '../src/ui';
@@ -160,6 +164,9 @@ export default function Editor() {
   const made = useMade((s) => s.open);
   const versions = useVersions((s) => s.looks);
   const lock = useLock();
+  const hasTeams = useHasTeams();
+  const songs = useMissingSongs();
+  const hollow = useEngine((s) => (s.snapshot && !s.transport.playing ? (shotAt(s.snapshot.project, s.transport.tUs)?.clip ?? null) : null));
 
   const step = useStep();
   const intro = useIntroHere();
@@ -222,6 +229,8 @@ export default function Editor() {
   useEffect(() => () => select(null), []);
 
   const item = selected(project, selection);
+  /** A card over the toolbar says why the selected song is silent. */
+  const saysSilent = !!useSilentSong(item?.clip) && !panel && !picking;
 
   useBack(() => {
     if (versions) closeVersions();
@@ -255,6 +264,7 @@ export default function Editor() {
   const plainLanes = window.height - plainHead - (liquidGlass ? 0 : insets.bottom + DOCK);
   /** The intro is on screen: it lays everything out as the whole editor does, and its steps only slide it (`Slide`). */
   const inIntro = step !== null && !panel && !sideways;
+  const switches = hasTeams && !step && !sideways;
   const placed = inIntro
     ? { width: window.width - (wide ? 80 : 0), height: plainHead - insets.top - 46 - 18 - 57 - RESULT }
     : null;
@@ -264,7 +274,16 @@ export default function Editor() {
   const playTop = plainHead - 57 - RESULT;
 
   const askExport = () => {
-    if (lost.length === 0) return openExport();
+    const [shot, ...others] = emptyShots(project);
+    if (shot) {
+      const count = others.length + 1;
+      const fill = () => router.push({ pathname: '/fill-shots', params: { clip: shot.clip.id } });
+      return Alert.alert(count === 1 ? 'One shot is still empty' : `${count} shots are still empty`, count === 1 ? 'Fill it first, or delete it.' : 'Fill them first, or delete the ones you leave out.', [
+        { text: 'Cancel', style: 'cancel' },
+        { text: count === 1 ? 'Fill it' : 'Fill them', isPreferred: true, onPress: fill },
+      ]);
+    }
+    if (lost.length === 0) return remindSong(project, songs, router, openExport);
     const kinds = [...new Set(lost.map(lostKind))];
     const title =
       lost.length === 1 ? `${lost[0].name} is missing` : `${lost.length} ${kinds.length === 1 ? kinds[0] : 'file'}s are missing`;
@@ -353,6 +372,7 @@ export default function Editor() {
     ) : (
       <Preparing project={project}>{metaState}</Preparing>
     );
+  const shotToFill = !step && hollow && !panel && !saysSilent && <ShotToFill project={project} clip={hollow} />;
   const missingFrame = missing && missing.path === skipped && (
     <MissingFrame project={project} assets={lost.filter((a) => a.kind !== 'audio')} finding={finding} onFind={findLost} />
   );
@@ -456,7 +476,7 @@ export default function Editor() {
       ? roomOverAi
       : typing && covered
         ? overPanel
-        : panel && covered && !full
+        : (panel || saysSilent) && covered && !full
           ? Math.min(overPanel, Math.max(HEAD, Math.min(window.height - PANEL_TIMELINE, overPanel - ABOVE_PANEL)))
           : panel || wide
             ? (full ? 350 : panel ? 300 : 340) + insets.top - 62
@@ -564,6 +584,7 @@ export default function Editor() {
   const railWidth = 76 + insets.left;
   const sideWidth = besides ? Math.max(280, Math.min(320, window.width - railWidth - insets.right - SIDE_MIDDLE)) : 250;
   const sideHead = (
+    <>
     <View style={styles.aiHeader}>
       <Pressable {...renaming} style={styles.aiTitleGroup}>
         <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.aiTitle, lock && styles.dimmed]}>
@@ -573,6 +594,12 @@ export default function Editor() {
       </Pressable>
       {exportButton}
     </View>
+    {hasTeams && !step && (
+      <View style={styles.sideSwitcher}>
+        <VideoSwitcher project={project} />
+      </View>
+    )}
+    </>
   );
   const lostNotice = !!missing && missing.path !== skipped && !exports && !fullScreen && !versions;
   const covering = fullScreen || !!versions || exports || !!made || lostNotice;
@@ -635,7 +662,7 @@ export default function Editor() {
                       </View>
                     )}
                     {layers}
-                    {missingFrame || emptyFrame}
+                    {missingFrame || emptyFrame || shotToFill}
                     {video && !empty && <PreviewButtons project={project} video={video} panel={false} />}
                   </View>
                   {snapshot.openRunLabel ? (
@@ -708,13 +735,21 @@ export default function Editor() {
               <View style={styles.topBar}>
                 {back}
                 <Pressable {...renaming} style={styles.titleGroup}>
-                  <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.projectTitle, lock && styles.dimmed]}>
-                    {project.name}
-                  </Text>
+                  <View style={styles.titleRow}>
+                    {switches && compactPreview && <VideoMark project={project} />}
+                    <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.projectTitle, lock && styles.dimmed]}>
+                      {project.name}
+                    </Text>
+                  </View>
                   {metaRow}
                 </Pressable>
                 {stage ? skipButton : step ? <Arrive>{exportButton}</Arrive> : exportButton}
               </View>
+              {switches && !compactPreview && (
+                <View style={styles.switcher}>
+                  <VideoSwitcher project={project} />
+                </View>
+              )}
               {opening && inIntro && <Veil lifts={calm} style={[styles.veil, { height: window.height }]} />}
               <Slide
                 base={home}
@@ -743,7 +778,7 @@ export default function Editor() {
                         <CaptionOnVideo project={project} video={video} coming={coming === 'coming'} />
                       </View>
                     )}
-                    {missingFrame || emptyFrame}
+                    {missingFrame || emptyFrame || shotToFill}
                     {video && !empty && !stage && (
                       <Buttons after={step ? AFTER_MOVE_MS : null}>
                         <PreviewButtons
@@ -981,12 +1016,14 @@ function Bottom({
 }) {
   const locked = useEngine((s) => !!s.snapshot?.openRunLabel);
   const dockAt = useRef(0);
+  const silent = useSilentSong(item?.clip);
   if ((item || picking) && panel !== 'ai') {
     return (
       <View
         onLayout={coverBottom(liquidGlass ? dockBottom : 0)}
         style={liquidGlass ? [styles.floatingPanel, { bottom: dockBottom }] : { paddingBottom: safeBottom, backgroundColor: color.panel }}>
         {!sideways && <OpenTool project={project} panel={panel} item={item} picking={picking} />}
+        {silent && !panel && !picking && <SilentSong song={silent} />}
         <Bar floating={liquidGlass} tint={TOOLBAR_TINT}>
           {item ? <ItemToolbar item={item} project={project} active={panel} /> : <PickToolbar project={project} active={panel} />}
         </Bar>
@@ -1192,7 +1229,10 @@ const styles = StyleSheet.create({
   sideExportEdge: { borderRadius: 16 },
   sideExportLabel: { fontSize: 13 },
   titleGroup: { flex: 1, height: 44, alignItems: 'center', justifyContent: 'center', gap: 1 },
-  projectTitle: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
+  titleRow: { maxWidth: '100%', flexDirection: 'row', alignItems: 'center', gap: 6 },
+  switcher: { height: 32, alignItems: 'center', justifyContent: 'flex-end' },
+  sideSwitcher: { alignItems: 'flex-start', paddingHorizontal: 14, paddingBottom: 10 },
+  projectTitle: { flexShrink: 1, color: color.fg, fontFamily: font.semibold, fontSize: 15 },
   meta: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   metaText: { flexShrink: 1, color: color.muted, fontFamily: font.medium, fontSize: 12 },
   metaLive: { color: color.accent, fontFamily: font.semibold, fontSize: 12 },

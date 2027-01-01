@@ -5,10 +5,12 @@ import {
   Image as ImageIcon,
   Layers,
   Music2,
+  Plus,
   Rewind,
   Shapes,
   SlidersHorizontal,
   Snowflake,
+  TriangleAlert,
   Type,
   type LucideIcon,
 } from 'lucide-react-native';
@@ -23,6 +25,7 @@ import { isFreeze } from '../../../../src/lib/project';
 import { retime } from '../../../../src/lib/retime';
 import { shapeName } from '../../../../src/lib/shapes';
 import { useEngine } from '../../engine';
+import { useSilentSong } from '../songs';
 import { FIXED_TEXT, color, font } from '../../theme';
 import type { Clip, Project } from '../../types';
 import { Waveform } from '../panels/Waveform';
@@ -162,15 +165,17 @@ export const ClipView = memo(function ClipView({
   const height = tall ?? (compact ? COMPACT : HEIGHT)[kind];
   const content = clip.content.type === 'media' ? clip.content : null;
   const asset = assetOf(project, clip);
-  const pictured = !missing && !!asset && (kind === 'video' || (kind === 'overlay' && !compact));
+  const pictured = !missing && !!asset && !asset.emptyShot && (kind === 'video' || (kind === 'overlay' && !compact));
   const strip = useStrips((s) => (pictured ? s[asset.path] : undefined));
   const unasked = pictured && strip === undefined;
   useEffect(() => {
     if (unasked) loadStrip(asset);
   }, [unasked, asset]);
 
-  const name = clipName(project, kind, clip);
-  const Icon = iconOf(project, clip, kind);
+  const song = useSilentSong(kind === 'audio' ? clip : undefined);
+  const hollow = !!asset?.emptyShot && !missing;
+  const name = song ? `${song.title}, silent on the phone` : clipName(project, kind, clip);
+  const Icon = hollow ? Plus : song ? TriangleAlert : iconOf(project, clip, kind);
   const speed = speedText(clip);
   const first = kind === 'overlay' && content && strip ? pictureAt(strip, retime(content, clip.durationUs).sourceAt(0)) : undefined;
   const soundStrip =
@@ -212,6 +217,7 @@ export const ClipView = memo(function ClipView({
         styles.clip,
         corners,
         { left: left + from, width: shown, backgroundColor: missing ? MISSING_FILL : tall ? undefined : fillOf(project, clip, kind, selected) },
+        hollow && styles.hollow,
         off && styles.off,
         lifted && styles.lifted,
       ]}>
@@ -241,7 +247,7 @@ export const ClipView = memo(function ClipView({
           <Waveform project={project} clip={clip} from={from} to={to} height={stripHeight} zoom={zoom} bars={color.muted} />
         </View>
       )}
-      {kind === 'video' && !tall && !missing && w > 24 && (bare !== '' || marks) && (
+      {kind === 'video' && !tall && !missing && !hollow && w > 24 && (bare !== '' || marks) && (
         <Sticky left={left + from} width={shown} inset={4} style={styles.chipPlace}>
           <View style={[styles.nameChip, { maxWidth: shown - 8 }]}>
             {markIcon}
@@ -263,7 +269,19 @@ export const ClipView = memo(function ClipView({
           </View>
         </Sticky>
       )}
-      {!missing && (kind === 'audio' || kind === 'overlay') && w > 24 && (
+      {hollow && w > 24 && (
+        <Sticky left={left + from} width={shown} inset={8} flags={flags} style={styles.middle}>
+          <View style={[styles.title, { maxWidth: shown - 16 }]}>
+            <Plus size={12} color={color.muted} />
+            {w > 48 && (
+              <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.name, { color: color.muted }]}>
+                {name}
+              </Text>
+            )}
+          </View>
+        </Sticky>
+      )}
+      {!missing && !hollow && (kind === 'audio' || kind === 'overlay') && w > 24 && (
         <Sticky
           left={left + from}
           width={shown}
@@ -275,7 +293,7 @@ export const ClipView = memo(function ClipView({
             {first && !soundStrip ? (
               <Image fadeDuration={0} source={{ uri: first }} style={styles.picture} />
             ) : (
-              <Icon size={11} color={kind === 'audio' ? color.soundIcon : color.fg} />
+              <Icon size={11} color={song ? color.warn : kind === 'audio' ? color.soundIcon : color.fg} />
             )}
             {w > 34 && markIcon}
             {w > 34 && (
@@ -469,6 +487,7 @@ export function Sticky({
 }
 
 const styles = StyleSheet.create({
+  hollow: { backgroundColor: 'transparent', borderWidth: 1, borderStyle: 'dashed', borderColor: '#ffffff4d' },
   clip: { position: 'absolute', top: 0, bottom: 0, overflow: 'hidden' },
   fill: { ...StyleSheet.absoluteFill },
   off: { opacity: 0.4 },

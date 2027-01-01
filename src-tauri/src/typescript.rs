@@ -162,6 +162,8 @@ fn generate() -> String {
     types.visit::<nuzky_core::library::ProjectPoster>();
     types.visit::<nuzky_core::transcript::TranscriptView>();
     types.visit::<nuzky_mcp::cut_level::CutLevel>();
+    types.visit::<nuzky_mcp::team_style::TeamStyle>();
+    types.visit::<nuzky_mcp::team_style::OwnStyle>();
     types.visit::<nuzky_engine::chapters::ChapterList>();
     types.visit::<crate::transcripts::TranscriptCut>();
     types.visit::<crate::transcripts::TakeChosen>();
@@ -225,8 +227,13 @@ fn generate() -> String {
     types.visit::<nuzky_core::style::StyleTimelineResult>();
     types.visit::<nuzky_mcp::style::TimelinePlan>();
     types.visit::<nuzky_mcp::templates::TemplateInfo>();
+    types.visit::<nuzky_core::templates::TemplatePictures>();
     types.visit::<nuzky_mcp::templates::TemplatePlan>();
     types.visit::<nuzky_mcp::templates::EmptyClip>();
+    types.visit::<nuzky_mcp::templates::SharePlan>();
+    types.visit::<nuzky_mcp::templates::ShareChoices>();
+    types.visit::<nuzky_mcp::songs::SongSetup>();
+    types.visit::<nuzky_mcp::songs::MissingSong>();
     types.visit::<nuzky_mcp::style::TemplateView>();
     types.visit::<nuzky_mcp::style::TemplatePreview>();
     types.visit::<crate::style::CapCutDraft>();
@@ -237,6 +244,16 @@ fn generate() -> String {
     types.visit::<nuzky_core::sync::SyncStatus>();
     types.visit::<nuzky_account::Revision>();
     types.visit::<nuzky_core::sync::RevisionView>();
+    types.visit::<nuzky_core::team_sync::TeamsView>();
+    types.visit::<nuzky_core::teams::People>();
+    types.visit::<nuzky_core::teams::Entry>();
+    types.visit::<nuzky_core::teams::Added>();
+    types.visit::<nuzky_core::teams::Revision>();
+    types.visit::<nuzky_core::teams::Ready>();
+    types.visit::<nuzky_core::teams::FontChoice>();
+    types.visit::<nuzky_core::teams::Suggestion>();
+    types.visit::<nuzky_core::teams::Storage>();
+    types.visit::<nuzky_core::teams::StyleStep>();
     let mut out = HEADER.to_string();
     for declaration in types.by_name.values() {
         out.push('\n');

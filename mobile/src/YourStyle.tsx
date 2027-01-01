@@ -3,6 +3,7 @@ import {
   Captions,
   Check,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   FileText,
   Gauge,
@@ -28,6 +29,7 @@ import { prompt } from './ActionSheet';
 import { RewrittenCard } from './components/RewrittenCard';
 import { SignInCard } from './components/SignIn';
 import { useEngine } from './engine';
+import { projectTeam, useTeams } from './teams';
 import { hourCycle } from './phone';
 import { changeStyle, learningRuns, loadStyle, openLearning, useStyle } from './style';
 import { useTemplate } from './template';
@@ -46,10 +48,13 @@ const ICONS: Record<string, LucideIcon> = {
 };
 
 /** The creator's style: what the AI follows, what learning suggests, and the creator's own rules. */
-export function YourStyle({ bottom, onTalk }: { bottom: number; onTalk?: () => void }) {
+export function YourStyle({ bottom, onTalk, onBack }: { bottom: number; onTalk?: () => void; onBack?: () => void }) {
   const router = useRouter();
   const view = useStyle((s) => s.view);
   const error = useStyle((s) => s.error);
+  const project = useEngine((s) => s.snapshot?.project);
+  const team = useTeams((s) => projectTeam(s.view, project)?.team.name);
+  const talk = team ? `The open video is for ${team}, so the AI works on that team's style. Open a personal video first.` : null;
   const reviews = useStyle((s) => s.reviews);
   const shown = useRef(reviews);
   const list = useRef<ComponentRef<typeof ScrollView>>(null);
@@ -72,6 +77,7 @@ export function YourStyle({ bottom, onTalk }: { bottom: number; onTalk?: () => v
     <SafeAreaView edges={['top']} style={styles.screen}>
       <ScrollView ref={list} contentContainerStyle={[styles.content, { paddingBottom: bottom }]}>
         <View style={styles.header}>
+          {onBack && <GlassButton Icon={ChevronLeft} label="Back" onPress={onBack} style={styles.back} />}
           <View style={styles.titleRow}>
             <ScreenTitle>Your style</ScreenTitle>
             {view && (
@@ -97,7 +103,7 @@ export function YourStyle({ bottom, onTalk }: { bottom: number; onTalk?: () => v
             <NotLearned view={view} />
             <LearnedFrom view={view} />
             <Group>
-              {onTalk && <Row Icon={Sparkles} label="Talk it through with AI" onPress={onTalk} />}
+              {onTalk && <Row Icon={Sparkles} label="Talk it through with AI" reason={talk} onPress={onTalk} />}
               <Row Icon={FileText} label="Edit as text" onPress={() => router.push('/style-text')} />
             </Group>
           </>
@@ -466,6 +472,7 @@ const styles = StyleSheet.create({
   off: { opacity: 0.4 },
   content: { gap: 16, paddingTop: 4, paddingHorizontal: 20 },
   header: { gap: 4 },
+  back: { alignSelf: 'flex-start', marginBottom: 8 },
   titleRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
   intro: { color: color.muted, fontFamily: font.regular, fontSize: 15, lineHeight: 21 },
   failed: { gap: 16, paddingTop: 16 },

@@ -93,6 +93,9 @@ import { answerModelQuestion, questionTitle } from "../ModelQuestionDialog";
 import { AgentMark } from "./AgentMark";
 import { formatBytes } from "../settings/parts";
 import { VoiceDetails } from "../VoiceTerms";
+import { TeamMark } from "../team/TeamMark";
+import { ProposalCard } from "../team/ProposalCard";
+import { projectTeam, teamOf, useTeams } from "../../lib/teams";
 import { LooksCard, MemberView, SharedPart, TeamDone, TeamMenu, TeamTabs } from "./Team";
 import { Markdown } from "./Markdown";
 import { IMAGE_EXTENSIONS, VIDEO_EXTENSIONS } from "../panel/assets";
@@ -951,6 +954,8 @@ export function Item({ item, collapsed, past, last }: { item: ChatItem; collapse
       return <TeamDone team={item} />;
     case "looks":
       return <LooksCard item={item} past={past} />;
+    case "teamStyle":
+      return <ProposalCard item={item} />;
     case "run":
       return <RunCard item={item} past={past} />;
     case "stopped":
@@ -1298,6 +1303,9 @@ function Composer() {
     return { range: `${formatTime(start, false)}–${formatTime(end, false)}` };
   }, [selection, project]);
   const playhead = useEditor((s) => formatTime(s.timeUs, !s.playing));
+  const team = useTeams(projectTeam(useEditor((s) => s.snap?.project)));
+  // Beside a team's Style the panel is about that style, not the person's own.
+  const styleOf = useTeams((s) => teamOf(s.view, s.shown)?.team.name);
   const otherRun = useEditor((s) => (s.aiRun && status === "idle" ? s.aiRun : null));
   const asking = useEditor((s) => about === "project" && (!!s.visionModelQuestion || !!s.sceneModelQuestion || !!s.separationModelQuestion || !!s.enhanceModelQuestion || !!s.objectModelQuestion || !!s.voiceModelQuestion));
   const field = useRef<HTMLTextAreaElement>(null);
@@ -1379,15 +1387,25 @@ function Composer() {
       <div data-spot="ai-field" onClick={(e) => !(e.target as Element).closest("[role=menu],[aria-haspopup=menu]") && field.current?.focus()} className="flex flex-col gap-2.5 rounded-xl border border-white/[.08] bg-white/[.055] pt-2.5 pr-2.5 pb-2 pl-3">
         {about === "style" && (
           <div className="flex flex-wrap gap-1.5">
-            <span className="flex h-[22px] items-center gap-1.5 rounded-md bg-white/[.08] px-2 text-[12px] text-fg" title="Messages here are about your style, for all your videos">
+            <span className="flex h-[22px] items-center gap-1.5 rounded-md bg-white/[.08] px-2 text-[12px] text-fg" title={styleOf ? `Messages here are about the style of ${styleOf}, for everyone in it` : "Messages here are about your style, for all your videos"}>
               <Scissors size={12} className="text-muted" />
-              Your style
+              {styleOf ? `Style of ${styleOf}` : "Your style"}
             </span>
           </div>
         )}
         <DraftAttachments attachments={attachments} adding={attaching} />
-        {about === "project" && ((selected > 0 && !dropSelection) || !dropPlayhead || frame || thumbnail || template) && (
+        {about === "project" && ((selected > 0 && !dropSelection) || !dropPlayhead || frame || thumbnail || template || team) && (
           <div className="flex max-h-[76px] flex-wrap gap-1.5 overflow-y-auto">
+            {team && (
+              <span
+                data-ai-team
+                className="flex h-[22px] min-w-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-white/[.08] pr-2 pl-[5px] text-[12px] text-fg/90"
+                title={`The AI edits by the style of ${team.team.name} here, and by yours only where the team says nothing`}
+              >
+                <TeamMark name={team.team.name} className="size-3.5 rounded-[4px] text-[9px]" />
+                <span className="max-w-[140px] truncate">{team.team.name}</span>
+              </span>
+            )}
             {template && (
               <span
                 className="flex h-[22px] min-w-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-white/[.08] pl-1.5 text-[12px] text-fg/90 [&>svg]:text-muted"

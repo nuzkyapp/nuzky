@@ -12,8 +12,8 @@ use crate::model::{
     Adjust, Animation, Asset, AssetKind, Background, CAPTIONS_TRACK, Canvas, CaptionWord, Chapter, ChromaKey, Clip,
     ClipContent, Crop, Cue, CutKind, Cutout, Ease, Effect, Equalizer, GraphicValue, Keyframe, Keywords, LetterCase,
     LogProfile, LoopAnimation, Lut, MAX_CANVAS_SIDE, MAX_CLIP_EFFECTS, MAX_FPS, MAX_SCRIPT_CHARS, Mono, Project,
-    ProjectTemplate, ReelCandidate, Room, Shape, ShapeKind, ShapeStyle, SpeedPoint, Stabilize, Stem, TextAlign,
-    TextShadow, TextStyle, Thumbnail, ThumbnailFormat, Track, TrackKind, Transform, Transition, VoiceEffect,
+    ProjectTeam, ProjectTemplate, ReelCandidate, Room, Shape, ShapeKind, ShapeStyle, SpeedPoint, Stabilize, Stem,
+    TextAlign, TextShadow, TextStyle, Thumbnail, ThumbnailFormat, Track, TrackKind, Transform, Transition, VoiceEffect,
     WordCorrection, language_name, word_ranges,
 };
 
@@ -4967,10 +4967,24 @@ impl Editor {
         coalesce: Option<String>,
         check: impl FnOnce(&Project) -> Result<()>,
     ) -> Result<()> {
+        let mut project = project;
+        project.team.clone_from(&self.project.team);
+        project.version = project.format();
         check(&project)?;
         let before = std::mem::replace(&mut self.project, project);
         self.commit_project(before, coalesce);
         Ok(())
+    }
+
+    /// Makes the video one of `team`, or a personal one, which is no step to undo and keeps what redo offers.
+    pub fn set_team(&mut self, team: Option<ProjectTeam>) -> bool {
+        if self.project.team == team {
+            return false;
+        }
+        self.put_team(team);
+        self.coalesce = None;
+        self.revision += 1;
+        true
     }
 
     fn commit_project(&mut self, before: Project, coalesce: Option<String>) {
@@ -5024,19 +5038,27 @@ impl Editor {
             let project = std::mem::replace(&mut self.project, step.project);
             self.redo.push(Step { project, key: step.key, label: step.label });
         }
+        let shown = self.project.show_change(&before);
+        self.put_team(before.team);
         self.coalesce = None;
         self.revision += 1;
-        Some(self.project.show_change(&before))
+        Some(shown)
     }
 
     pub fn redo(&mut self) -> Option<Shown> {
         let step = self.redo.pop()?;
         let current = std::mem::replace(&mut self.project, step.project);
+        self.put_team(current.team.clone());
         let shown = self.project.show_change(&current);
         self.undo.push(Step { project: current, key: step.key, label: step.label });
         self.coalesce = None;
         self.revision += 1;
         Some(shown)
+    }
+
+    fn put_team(&mut self, team: Option<ProjectTeam>) {
+        self.project.team = team;
+        self.project.version = self.project.format();
     }
 
     /// Ends the current undo step, so the next edit starts a new one even with the same key.
@@ -5062,7 +5084,8 @@ impl Editor {
             return false;
         }
         if let Some(step) = self.undo.pop() {
-            self.project = step.project;
+            let dropped = std::mem::replace(&mut self.project, step.project);
+            self.put_team(dropped.team);
             self.redo.clear();
             self.coalesce = None;
             self.revision += 1;

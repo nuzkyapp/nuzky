@@ -10,6 +10,7 @@ import { allClips, blobUrl, openLibrary, stopAiRun, switchProject, useEditor } f
 import type { Collection, Library, LibraryProject, Project, Said, Snapshot } from "./types";
 import { MEDIA_EXTENSIONS, VIDEO_EXTENSIONS, toastImport } from "../components/panel/assets";
 import { TRASH } from "./system";
+import { inShownTeam, moveVideo } from "./teams";
 
 export { fold, matches, periodOf } from "./projectList";
 
@@ -46,8 +47,8 @@ interface LibraryState {
   collections: Collection[];
   /** "all" or a collection id. */
   filter: string;
-  /** What the home screen shows: the projects, the templates, the creator's style, or CapCut's drafts. */
-  page: "projects" | "templates" | "style" | "drafts";
+  /** What the home screen shows: the projects, the templates, the creator's style, CapCut's drafts, or Team home. */
+  page: "projects" | "templates" | "style" | "drafts" | "team";
   sort: Sort;
   /** Paths of the selected projects on the home screen. */
   selection: string[];
@@ -333,10 +334,11 @@ export function newProject(width: number, height: number) {
     void edit({ type: "setCanvas", width, height });
     pickedFormat();
     noteNewProject(snap.path);
+    moveVideo(inShownTeam()?.team ?? null).catch(failed);
     if (filter !== "all") void api.setCollection([snap.path], filter).then(() => refreshLibrary(), failed);
     return showEditor();
   }
-  switchTo({ what: "start a new project", verb: "start", run: () => api.newProject(width, height), then: pickedFormat });
+  switchTo({ what: "start a new project", verb: "start", run: () => api.newProject(width, height, inShownTeam()), then: pickedFormat });
 }
 
 /** A project of these videos, in this order, in the format of the first one; `stayed` when it did not open. */
@@ -346,7 +348,7 @@ export function newProjectFromMedia(paths: string[], then?: () => void, stayed?:
     verb: "start",
     stayed,
     run: async () => {
-      const result = await api.newProjectFromMedia(paths);
+      const result = await api.newProjectFromMedia(paths, inShownTeam());
       toastImport(result);
       return result.snapshot;
     },
@@ -420,6 +422,17 @@ export async function duplicateProject(p: LibraryProject) {
   await refreshLibrary();
 }
 
+/** Makes projects of a team one left personal ones; the videos stay as they are. */
+export async function makePersonal(projects: LibraryProject[]) {
+  let made = 0;
+  for (const p of projects) {
+    if (blocked(p)) continue;
+    await (p.path === useEditor.getState().snap?.path ? moveVideo(null) : api.makeProjectPersonal(p.path)).then(() => made++, failed);
+  }
+  await refreshLibrary();
+  if (made > 0) toast({ kind: "success", text: made === 1 ? `“${projects.find((p) => !blocked(p))?.name}” is a personal video now.` : `${made} videos are personal now.` });
+}
+
 /** Why these projects cannot go to the Trash now. */
 export function trashBlocked(paths: string[]): string | null {
   const { snap, aiRun } = useEditor.getState();
@@ -439,7 +452,7 @@ async function leaveOpen(paths: string[]) {
         if (!/^(NEWER_PROJECT|NETWORK_MEDIA):/.test(errorText(e))) throw e;
       }
     }
-    return api.newProject(width, height);
+    return api.newProject(width, height, inShownTeam());
   });
 }
 

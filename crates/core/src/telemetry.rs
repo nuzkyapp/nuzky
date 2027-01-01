@@ -13,6 +13,7 @@ use std::time::{Duration, Instant, SystemTime};
 use anyhow::{Context, Result, anyhow};
 use nuzky_agent::{AgentEvent, ToolStatus};
 use nuzky_engine::model::Project;
+use nuzky_mcp::team_library::{self, Kind};
 use nuzky_session::store;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -140,6 +141,7 @@ pub fn start(computer: impl Fn() -> Computer + Send + 'static) {
         .spawn(move || {
             let began = Instant::now();
             forget_lessons();
+            forget_teams();
             let known = || with(|s| s.booted).unwrap_or(true) && diagnostics::graphics_known();
             while !known() && began.elapsed() < first.min(START_WAIT) {
                 std::thread::sleep(Duration::from_millis(100));
@@ -401,8 +403,21 @@ pub fn forget_names(project: &Project) {
 
 /// The names of the videos the style was learned from, which the AI reads with it, kept out of the same.
 fn forget_lessons() {
-    let names = nuzky_mcp::style::Store::default().taught_by();
+    let names = nuzky_mcp::style::Store::personal().taught_by();
     remember(names.iter().flat_map(|name| file_names(Path::new(name))).collect());
+}
+
+/// The person's teams and their things, which the AI reads and names in its tools by the ids the account knows them by.
+fn forget_teams() {
+    let mut names = Vec::new();
+    for team in team_library::teams().unwrap_or_default() {
+        for item in team_library::library(&team.id).map(|library| library.seen()).unwrap_or_default() {
+            names.extend((item.kind.has_file() || item.kind == Kind::YoutubeSong).then_some(item.name));
+            names.push(item.id);
+        }
+        names.extend([team.id, team.name]);
+    }
+    remember(names);
 }
 
 /// The name of a video that is in no project, such as one the style is learned from, kept out of the same.
@@ -412,6 +427,7 @@ pub fn forget_file(path: &Path) {
 
 fn names_of(project: &Project) -> Vec<String> {
     let mut names = vec![project.name.clone()];
+    names.extend(project.team.iter().map(|team| team.name.clone()));
     // One nobody named, such as Timeline 2, says nothing.
     let own = |name: &String| !name.strip_prefix("Timeline ").is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()));
     names.extend(project.timelines.iter().map(|t| t.name.clone()).filter(own));
@@ -563,6 +579,9 @@ impl AiTurn {
     /// `reason` is what the agent said when it failed, which can quote the conversation, so only AI conversations
     /// send it.
     fn end(&self, end: &str, reason: Option<&str>) {
+        if with(|s| s.settings.conversations).unwrap_or(false) {
+            forget_teams();
+        }
         with(|s| {
             if s.settings.problems {
                 s.events.push(event("aiTurn", self.turn(end)));

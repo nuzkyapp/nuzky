@@ -922,7 +922,7 @@ export type CutLevel = {
 /**
  * Where the step in use comes from.
  */
-export type CutLevelSource = "chosen" | "style" | "default";
+export type CutLevelSource = "chosen" | "style" | "team" | "default";
 
 /**
  * What a transcript cut took out of one track.
@@ -1798,6 +1798,10 @@ export type Following = {
 export type FontFamilies = {
   bundled: Array<string>,
   system: Array<string>,
+  /**
+   * Those of `system` that only a team gave this computer.
+   */
+  teams: Array<string>,
 };
 
 /**
@@ -2024,6 +2028,15 @@ export type LibraryProject = {
    * How many timelines it has; the length and size are those of the open one.
    */
   timelines: number,
+  /**
+   * The team the video is made for; none for a personal one.
+   */
+  team: ProjectTeam | null,
+  /**
+   * The account signed in is not in that team, or nobody is: the project lists among the personal ones, with a note
+   * of the team it was for.
+   */
+  teamLeft: boolean,
 };
 
 /**
@@ -2099,6 +2112,14 @@ export type Lut = {
   id: string,
   name: string,
   strength: number,
+};
+
+/**
+ * A LUT of the library and the name it was imported under.
+ */
+export type LutInfo = {
+  id: string,
+  name: string,
 };
 
 /**
@@ -2184,6 +2205,19 @@ export type MicLevel = {
  * What the creator should change before or while recording.
  */
 export type MicWarning = "loud" | "quiet" | "silent";
+
+/**
+ * A song of the project with silence in its place.
+ */
+export type MissingSong = {
+  assetId: string,
+  videoId: string,
+  title: string,
+  /**
+   * This device has the song from another project, so it comes back without a download or a question.
+   */
+  here: boolean,
+};
 
 export type ModelKind = "speech" | "vision" | "scene" | "separation" | "enhance" | "voice" | "object";
 
@@ -2340,6 +2374,29 @@ export type ObjectLook = {
    * Whether the model is sure of the outline.
    */
   sure: boolean,
+};
+
+/**
+ * What of the person's own style can go to a team, for them to look at first.
+ */
+export type OwnStyle = {
+  rules: Array<OwnStyleRule>,
+  /**
+   * How many of their rules stay out, since they name a recording.
+   */
+  leftOut: number,
+};
+
+/**
+ * One rule or value of the person's own style, exactly as it would go to the team.
+ */
+export type OwnStyleRule = {
+  /**
+   * `rule` or `setting`.
+   */
+  kind: "rule" | "setting",
+  name: string,
+  text: string,
 };
 
 /**
@@ -2565,6 +2622,11 @@ export type Project = {
    * How captions look while the project has none, as the template it was made from had them.
    */
   captionLook?: CaptionLook | null,
+  /**
+   * The team the video is made for, whose library and style apply to it; none for a personal one. The person says so
+   * beside the history: no undo, version or agent changes it (`Editor::set_team`).
+   */
+  team?: ProjectTeam | null,
 };
 
 /**
@@ -2590,6 +2652,14 @@ export type ProjectSummary = {
   name: string,
   modifiedMs: number,
   durationUs: number,
+};
+
+/**
+ * A team as a project names it: by its id, and by the name to show once the account is no longer in it.
+ */
+export type ProjectTeam = {
+  id: string,
+  name: string,
 };
 
 /**
@@ -2732,6 +2802,20 @@ export type ReelFinish = {
 export type ReelFraming = "crop" | "blur";
 
 export type ReelStatus = "proposed" | "picked" | "rejected" | "made";
+
+/**
+ * A change made here that the account did not take. It is kept: the person can try again or drop it.
+ */
+export type RefusedChange = {
+  itemId: string,
+  kind: TeamItemKind | null,
+  name: string,
+  code: string,
+  /**
+   * Why, in words for the person.
+   */
+  reason: string,
+};
 
 /**
  * A revision as the History dialog previews it.
@@ -2936,6 +3020,75 @@ export type ShapeStyle = {
 };
 
 /**
+ * What the person decided about what `SharePlan` found.
+ */
+export type ShareChoices = {
+  /**
+   * Videos to make empty shots, by a clip of each.
+   */
+  empty: Array<EmptyClip>,
+  origins: Array<SoundOrigin>,
+};
+
+export type ShareFont = {
+  family: string,
+  weight: number,
+  italic: boolean,
+  fileName: string,
+};
+
+export type ShareLut = {
+  id: string,
+  name: string,
+};
+
+/**
+ * What sharing a template takes. It goes once `videos`, `stuck` and `unsure` are empty or answered (`ShareChoices`).
+ */
+export type SharePlan = {
+  name: string,
+  /**
+   * Videos in it, which a team does not store: each has to become an empty shot.
+   */
+  videos: Array<PlannedClip>,
+  /**
+   * Videos of which it plays only the sound, by name. No empty shot takes their place, so they have to go from the
+   * project the template is made of.
+   */
+  stuck: Array<string>,
+  /**
+   * Sounds from a template an older Nuzky saved: the person says whether they are songs from YouTube.
+   */
+  unsure: Array<ShareSound>,
+  /**
+   * Songs from YouTube, by name, which go as a link with silence in their place.
+   */
+  songs: Array<string>,
+  /**
+   * Sound files that go along, by name, to which the team needs the rights.
+   */
+  sounds: Array<string>,
+  /**
+   * Fonts the person installed that go along, to which the team needs the rights, but those the team has.
+   */
+  fonts: Array<ShareFont>,
+  /**
+   * Fonts of the system, which do not go; others may lack them.
+   */
+  systemFonts: Array<string>,
+  luts: Array<ShareLut>,
+  /**
+   * Effects from plugins, which do not go, so it looks different for whoever lacks them.
+   */
+  effects: Array<string>,
+};
+
+export type ShareSound = {
+  assetId: string,
+  name: string,
+};
+
+/**
  * What an undo, a redo or a restored version did to the timelines.
  */
 export type Shown = {
@@ -3038,6 +3191,22 @@ export type SongDrop = {
 };
 
 /**
+ * What to ask the person, in one question, before the first song of a template downloads.
+ */
+export type SongSetup = {
+  /**
+   * They agreed already that the rights to the music are theirs to check (`sounds::confirm_youtube_rights`).
+   */
+  rights: boolean,
+  tool: SongTool,
+};
+
+/**
+ * What downloads songs from YouTube here.
+ */
+export type SongTool = "ready" | "download" | "install" | "onComputer";
+
+/**
  * A sound the library offers.
  */
 export type Sound = {
@@ -3099,6 +3268,14 @@ export type SoundKind = "music" | "effect";
  * Who makes a sound from words.
  */
 export type SoundMaker = "chatgpt" | "openrouter" | "elevenlabs";
+
+export type SoundOrigin = {
+  assetId: string,
+  /**
+   * The link of the video a song is from; none for a sound that is not from YouTube.
+   */
+  youtube: string | null,
+};
 
 /**
  * One page of online results.
@@ -3389,11 +3566,11 @@ export type StyleAction = {
   "type": "setValue",
   /**
    * edit_transcript shorten_pauses_us, edit_transcript keep_before_word_us, edit_transcript keep_after_word_us,
-   * build_captions max_words, build_captions max_chars or build_captions y.
+   * build_captions max_words, build_captions max_chars or build_captions y; for a team also build_captions style.
    */
   name: string,
   /**
-   * Microseconds, a count, or y as a fraction of the height from the middle.
+   * Microseconds, a count, y as a fraction of the height from the middle, or a caption style by name.
    */
   value: string,
 } | {
@@ -3746,6 +3923,406 @@ export type TakePart = {
 };
 
 /**
+ * A team the account is in, as the server last said.
+ */
+export type Team = {
+  id: string,
+  name: string,
+  role: TeamRole,
+  members: number,
+  usedBytes: number,
+  limitBytes: number,
+  /**
+   * The number of the team's newest change on the server.
+   */
+  seq: number,
+};
+
+/**
+ * What adding came to.
+ */
+export type TeamAdded = {
+  /**
+   * The ids of the items, also of those the team had already.
+   */
+  items: Array<string>,
+  /**
+   * A sentence for each thing that could not be added.
+   */
+  failed: Array<string>,
+  /**
+   * Of what `add_own` was given, the ids whose name the team has already: added again with `replace`, they become
+   * its newer version.
+   */
+  exists: Array<string>,
+};
+
+/**
+ * An item of a team as its library lists it.
+ */
+export type TeamEntry = {
+  item: TeamItem,
+  file: TeamFileState,
+  /**
+   * The item's file on this device.
+   */
+  path: string | null,
+  /**
+   * A small PNG of an image, and of a template once `picture` drew it.
+   */
+  thumbnail: string | null,
+  /**
+   * Changed here and not in the account yet.
+   */
+  waiting: boolean,
+  /**
+   * Why the account did not take that change, in words.
+   */
+  refused: string | null,
+};
+
+/**
+ * Where an item's file is.
+ */
+export type TeamFileState = "here" | "coming" | "unusable";
+
+/**
+ * A font family the person installed, which a team can share. Fonts of the system are not offered.
+ */
+export type TeamFontChoice = {
+  family: string,
+  paths: Array<string>,
+};
+
+export type TeamInvite = {
+  id: string,
+  email: string,
+  expiresAt: string,
+};
+
+/**
+ * One thing a team shares. `meta` depends on the kind (`account/README.md` lists what each holds).
+ */
+export type TeamItem = {
+  id: string,
+  kind: TeamItemKind,
+  name: string,
+  meta: Record<string, unknown>,
+  sha256: string | null,
+  size: number | null,
+  /**
+   * 0 until the account has it.
+   */
+  revision: number,
+  seq: number,
+  author: string,
+  updatedAt: string,
+  deletedAt: string | null,
+};
+
+export type TeamItemKind = "rule" | "setting" | "caption-style" | "image" | "sound" | "youtube-song" | "template" | "font" | "lut";
+
+export type TeamMember = {
+  id: string,
+  name: string,
+  email: string,
+  role: TeamRole,
+  /**
+   * The person using this device.
+   */
+  me: boolean,
+  joinedAt: string,
+};
+
+/**
+ * Who is in a team.
+ */
+export type TeamPeople = {
+  team: Team,
+  members: Array<TeamMember>,
+  /**
+   * The invitations that wait, for the team's admins only.
+   */
+  invites: Array<TeamInvite>,
+};
+
+/**
+ * An item made ready to be used by an edit of the window's own.
+ */
+export type TeamReady = {
+  "kind": "lut",
+  lut: LutInfo,
+} | {
+  "kind": "caption-style",
+  preset: CaptionPreset,
+};
+
+/**
+ * A version of an item in its history.
+ */
+export type TeamRevision = {
+  revision: number,
+  name: string,
+  meta: Record<string, unknown>,
+  sha256: string | null,
+  author: string,
+  at: string,
+  /**
+   * False for a change somebody else's later one beat.
+   */
+  won: boolean,
+  /**
+   * Its file is no longer kept, so it cannot come back.
+   */
+  fileGone: boolean,
+};
+
+export type TeamRole = "admin" | "member";
+
+/**
+ * A rule of the team's style.
+ */
+export type TeamRule = {
+  id: string,
+  heading: string,
+  text: string,
+  /**
+   * Who last changed it; empty until the account has it.
+   */
+  author: string,
+  updatedAt: string,
+};
+
+/**
+ * What takes up a team's storage.
+ */
+export type TeamStorage = {
+  usedBytes: number,
+  limitBytes: number,
+  kinds: Array<TeamStorageOf>,
+  trashBytes: number,
+  /**
+   * Earlier files of items, kept for 30 days, and files on their way.
+   */
+  earlierBytes: number,
+  /**
+   * What waits here for the account, and is not in `used_bytes`.
+   */
+  waitingBytes: number,
+};
+
+export type TeamStorageOf = {
+  kind: TeamItemKind,
+  items: number,
+  bytes: number,
+};
+
+/**
+ * The team's style as the app shows it.
+ */
+export type TeamStyle = {
+  rules: Array<TeamRule>,
+  values: Array<TeamValue>,
+  /**
+   * Both as one text to read, none while there is no rule.
+   */
+  text: string | null,
+  /**
+   * What agents propose and nobody has decided yet, oldest first.
+   */
+  proposals: Array<TeamStyleWaiting>,
+};
+
+/**
+ * One change of a team's style by a person. Deleting a rule puts it in the team's trash; its earlier versions are the
+ * item's (`history`).
+ */
+export type TeamStyleAction = {
+  "type": "addRule",
+  heading: string,
+  text: string,
+} | {
+  "type": "changeRule",
+  id: string,
+  was: string,
+  heading: string,
+  text: string,
+} | {
+  "type": "moveRule",
+  id: string,
+  after: string | null,
+} | {
+  "type": "delete",
+  id: string,
+} | {
+  "type": "restore",
+  id: string,
+} | {
+  "type": "setValue",
+  name: string,
+  value: string,
+} | {
+  "type": "confirm",
+  proposal: string,
+} | {
+  "type": "refuse",
+  proposal: string,
+} | {
+  "type": "share",
+  rules: Array<OwnStyleRule>,
+};
+
+/**
+ * One rule or value a proposal adds (no `before`), changes, or removes (no `after`).
+ */
+export type TeamStyleChange = {
+  kind: "rule" | "setting",
+  itemId: string | null,
+  /**
+   * The item's revision the agent read, 0 for one the account does not have.
+   */
+  revision: number,
+  before: TeamStyleText | null,
+  after: TeamStyleText | null,
+};
+
+/**
+ * What an agent proposes to change in the team's style, as one step for a person to decide.
+ */
+export type TeamStyleProposal = {
+  id: string,
+  /**
+   * The account it was made under; under another one it neither shows nor applies.
+   */
+  subject: string | null,
+  team: string,
+  /**
+   * The video the agent worked on, which stays on this device.
+   */
+  project: string,
+  at: string,
+  changes: Array<TeamStyleChange>,
+};
+
+/**
+ * A rule or value in words: its heading and text, or its row and value.
+ */
+export type TeamStyleText = {
+  name: string,
+  text: string,
+};
+
+/**
+ * A proposal nobody has decided yet.
+ */
+export type TeamStyleWaiting = {
+  proposal: TeamStyleProposal,
+  /**
+   * The team's style changed since where the proposal changes it, so it can only be refused.
+   */
+  outdated: boolean,
+};
+
+/**
+ * Something the person already has that a team may want.
+ */
+export type TeamSuggestion = {
+  /**
+   * What `add_own` takes.
+   */
+  id: string,
+  kind: TeamItemKind,
+  name: string,
+  /**
+   * The person has to confirm that they may share it.
+   */
+  needsRights: boolean,
+  /**
+   * A template that asks something first, such as for a video in it to become an empty shot (`share_plan`).
+   */
+  asks: boolean,
+  thumbnail: string | null,
+  /**
+   * How much of the team's storage it takes; 0 for what goes without a file.
+   */
+  bytes: number,
+  /**
+   * How long a sound is.
+   */
+  durationUs: number | null,
+  /**
+   * Whom to credit for a sound with a licence, "Ketsa, CC BY 4.0".
+   */
+  credit: string | null,
+};
+
+export type TeamSync = {
+  state: TeamSyncState,
+  /**
+   * Files of the team that are here, of all it shares.
+   */
+  done: number,
+  total: number,
+  /**
+   * Changes made here that the account does not have yet.
+   */
+  waiting: number,
+  refused: Array<RefusedChange>,
+  error: string | null,
+  /**
+   * When this device and the account last agreed, in milliseconds since 1970; none since Nuzky started.
+   */
+  syncedMs: number | null,
+};
+
+/**
+ * How it stands with one team's library here, the most pressing first.
+ */
+export type TeamSyncState = "upToDate" | "syncing" | "downloading" | "offline" | "storageFull" | "refused" | "blocked" | "failed";
+
+/**
+ * A row of Settings, which Nuzky's tools apply by themselves.
+ */
+export type TeamValue = {
+  id: string,
+  name: string,
+  value: string,
+  author: string,
+  updatedAt: string,
+};
+
+export type TeamView = {
+  team: Team,
+  sync: TeamSync,
+  /**
+   * Changes of its style agents propose that wait for a person.
+   */
+  proposals: number,
+};
+
+/**
+ * The teams of the account signed in, as this device knows them.
+ */
+export type TeamsView = {
+  /**
+   * Stands for the account signed in. Every command of teams carries it, so none lands in another account signed in
+   * meanwhile; none when signed out.
+   */
+  account: string | null,
+  teams: Array<TeamView>,
+  /**
+   * How many teams one account can make.
+   */
+  maxTeams: number,
+  /**
+   * Whether the account answered since Nuzky started; until then the teams are those of the last time. An account
+   * server that has no teams yet does not count, so New team is offered once it has them.
+   */
+  asked: boolean,
+  offline: boolean,
+};
+
+/**
  * What Settings › Privacy and the question after an update show.
  */
 export type TelemetryStatus = {
@@ -3777,6 +4354,10 @@ export type TemplateInfo = {
    */
   builtIn: boolean,
   /**
+   * The team that shares it, by its id.
+   */
+  team: string | null,
+  /**
    * The empty shots in the order they play.
    */
   shots: Array<TemplateShot>,
@@ -3787,6 +4368,10 @@ export type TemplateInfo = {
    * The song it plays, by name.
    */
   music: string | null,
+  /**
+   * Songs from YouTube it holds only silence in place of, which a computer downloads for a project made from it.
+   */
+  songs: Array<MissingSong>,
   /**
    * What this computer lacks, one line each, and what happens without it.
    */
@@ -3801,6 +4386,20 @@ export type TemplateInfo = {
 export type TemplateLesson = {
   title: string,
   summary: string,
+};
+
+/**
+ * What a template's card shows.
+ */
+export type TemplatePictures = {
+  /**
+   * Data URLs, in the order they play; none when it cannot be drawn.
+   */
+  urls: Array<string>,
+  /**
+   * Drawn from the template itself, so each is to be seen whole, and not a picture of the video it was made from.
+   */
+  drawn: boolean,
 };
 
 /**

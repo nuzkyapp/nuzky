@@ -1373,8 +1373,40 @@ fn an_agent_makes_a_video_by_a_template_and_one_undo_takes_it_back() {
     c.finish();
 }
 
+const TEAM: &str = "0b9f3a52-6c1d-4f7e-9a34-2d5e8c7b1a60";
+
+/// Puts the account of the data folder in `dir` into a team whose style shortens pauses to 600 ms, or out of every team.
+fn put_in_team(dir: &std::path::Path, member: bool) {
+    let teams = dir.join("data/nuzky/teams");
+    std::fs::create_dir_all(teams.join(TEAM)).unwrap();
+    let team = json!({"id": TEAM, "name": "Alpine Co.", "role": "member", "members": 2, "usedBytes": 0,
+        "limitBytes": 1 << 30, "seq": 2});
+    let index = json!({"subject": "account", "teams": if member { vec![team] } else { vec![] }});
+    std::fs::write(teams.join("index.json"), index.to_string()).unwrap();
+    let item = |id: &str, kind: &str, name: &str, meta: Value| {
+        json!({"id": id, "kind": kind, "name": name, "meta": meta, "sha256": null, "size": null, "revision": 1,
+            "seq": 1, "author": "Jana", "updatedAt": "2026-12-31T10:00:00Z", "deletedAt": null})
+    };
+    let pause = item(
+        "11111111-1111-4111-8111-111111111111",
+        "setting",
+        "edit_transcript shorten_pauses_us",
+        json!({"value": "600000"}),
+    );
+    let rule = item(
+        "22222222-2222-4222-8222-222222222222",
+        "rule",
+        "Cuts",
+        json!({"text": "Always keep the sign-off.", "order": 1}),
+    );
+    std::fs::write(teams.join(TEAM).join("library.json"), json!({"seq": 2, "items": [pause, rule]}).to_string())
+        .unwrap();
+}
+
 /// The Transcript slider's step starts from the style's pauses, an agent reads it with the transcript and moves it for
-/// every project, and a client that cannot write cannot move it.
+/// every personal project, and a client that cannot write cannot move it. In a project of a team the team's style wins
+/// over the template and the creator's own, an agent only proposes to change it and the slider moves for that project
+/// alone; once the account has left the team the creator's own style holds again.
 #[test]
 fn an_agent_reads_and_moves_the_transcript_slider() {
     let style = "# Editing style\n\n## Settings\n\n| Setting | Value |\n|---|---|\n| edit_transcript shorten_pauses_us | 200000 |\n";
@@ -1389,6 +1421,45 @@ fn an_agent_reads_and_moves_the_transcript_slider() {
     assert_eq!(c.call("get_transcript", json!({}))["cut_level"]["tightness"]["sentencePauseUs"], 1_200_000);
     assert!(c.error("set_cut_level", json!({"level": 6})).contains("INVALID_CUT_LEVEL"));
     assert_eq!(c.call("get_state", json!({}))["revision"], 0);
+
+    let path = c.dir.join("project.nuzky");
+    let mut project = Project::new("Original");
+    project.team = Some(nuzky_engine::model::ProjectTeam { id: TEAM.into(), name: "Alpine Co.".into() });
+    project.template = Some(nuzky_engine::model::ProjectTemplate {
+        name: "reel.mp4".into(),
+        summaries: vec![],
+        text: style.replace("200000", "300000"),
+    });
+    project.version = project.format();
+    c.finish();
+    std::fs::write(&path, serde_json::to_vec(&project).unwrap()).unwrap();
+    put_in_team(&c.dir, true);
+    let mut c = c.restart(true);
+    let level = |c: &mut Client| {
+        let level = c.call("get_transcript", json!({}))["cut_level"].clone();
+        (level["level"].as_u64().unwrap(), level["source"].as_str().unwrap().to_owned())
+    };
+    assert!(c.init["result"]["instructions"].as_str().unwrap().contains("Always keep the sign-off."));
+    assert_eq!(level(&mut c), (2, "team".into()));
+    let set = json!({"type": "setValue", "name": "edit_transcript shorten_pauses_us", "value": "200000"});
+    assert!(c.call("change_style", json!({"action": set}))["note"].as_str().unwrap().contains("Nothing changed yet"));
+    assert!(
+        c.error("change_style", json!({"action": {"type": "setText", "text": "", "baseVersion": 1}}))
+            .contains("TEAM_STYLE")
+    );
+    let read = c.call("get_style", json!({}));
+    assert_eq!(read["team"]["settings"]["edit_transcript shorten_pauses_us"], "600000");
+    assert_eq!(read["team"]["waiting_for_the_user"].as_array().unwrap().len(), 1);
+    assert_eq!(level(&mut c), (2, "team".into()));
+    c.call("set_cut_level", json!({"level": 4}));
+    assert_eq!(level(&mut c), (4, "chosen".into()));
+    assert_eq!(c.call("list_team_images", json!({}))["images"], json!([]));
+
+    put_in_team(&c.dir, false);
+    assert_eq!(level(&mut c), (1, "chosen".into()), "the step chosen for personal projects is as it was");
+    assert!(c.call("begin_run", json!({"label": "after leaving"}))["style_changed"].is_string());
+    assert!(c.call("get_style", json!({}))["team"].is_null());
+    assert!(c.error("list_team_images", json!({})).contains("NOT_IN_TEAM"));
     c.finish();
     let mut reader = Client::start(false, None, Some(None));
     assert!(reader.error("set_cut_level", json!({"level": 2})).contains("READ_ONLY"));
@@ -1557,7 +1628,7 @@ fn the_tools_every_request_carries_stay_small() {
     for name in ["get_guide", "get_state", "begin_run", "end_run", "get_transcript", "job"] {
         assert!(always.contains(&name), "{name} is not offered from the start: {always:?}");
     }
-    assert!(all <= 156_000, "every tool: {all} characters");
+    assert!(all <= 157_500, "every tool: {all} characters");
     assert!(first <= 36_000, "the tools offered from the start: {first} characters");
     let guide = include_str!("../../../../skills/nuzky-edit/SKILL.md").replace("\r\n", "\n");
     let graphics = include_str!("../../../../skills/nuzky-edit/motion-graphics.md").replace("\r\n", "\n").len();

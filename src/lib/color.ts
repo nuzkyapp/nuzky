@@ -17,11 +17,13 @@ export interface ColorLook {
 }
 
 /** The user's LUT library, read when the Filters tab first needs it and after each import or removal. */
-export const useLuts = create<{ list: LutInfo[] | null; error: string | null }>(() => ({ list: null, error: null }));
+/** `kept`: the ids of every LUT clips can play with here, those of teams too, which the person's own `list` leaves out. */
+export const useLuts = create<{ list: LutInfo[] | null; kept: string[]; error: string | null }>(() => ({ list: null, kept: [], error: null }));
 
 export async function loadLuts() {
   try {
-    useLuts.setState({ list: await api.listLuts() });
+    const [list, kept] = await Promise.all([api.listLuts(), api.keptLuts()]);
+    useLuts.setState({ list, kept });
   } catch (e) {
     useLuts.setState({ list: [] });
     useEditor.getState().toast({ kind: "error", text: `Couldn't read your LUTs: ${plainError(errorText(e))}` });

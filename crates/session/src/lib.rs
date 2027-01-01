@@ -46,6 +46,7 @@ use nuzky_engine::{
     Project,
     edit::{EditCmd, Editor, new_id},
     format::{self, Migration, Opened},
+    model::ProjectTeam,
     speech::speech_layout_key,
     timelines::Shown,
 };
@@ -341,6 +342,21 @@ impl ProjectSession {
             inner.ui = UiContext::default();
             inner.changed(Origin::Opened);
             inner.schedule()?;
+        }
+        Ok(inner.stamp())
+    }
+
+    /// Makes the video one of `team`, or a personal one, for the person: no step to undo, and nothing in it changes.
+    pub fn set_team(&self, team: Option<ProjectTeam>, expect: Expect) -> Result<Stamp> {
+        let mut inner = self.inner.lock().unwrap();
+        inner.user_editable()?;
+        inner.check_expect(&expect)?;
+        if let Some(team) = &team {
+            validate::team(team)?;
+        }
+        if inner.editor.set_team(team) {
+            inner.changed(Origin::User);
+            inner.flush()?;
         }
         Ok(inner.stamp())
     }

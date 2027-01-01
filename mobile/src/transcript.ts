@@ -8,8 +8,8 @@ import { acceptSnapshot, result, call, message, seek, sessionEpoch, useEngine } 
 import { useSettings } from './settings';
 import type { CutLevel, Snapshot, TranscriptView } from './types';
 
-/** The step from Natural (1) to Aggressive (5) the creator chose for every project, on the phone or the computer, or
- * the one their style suggests; null until read. One they chose paces the AI's cuts too. */
+/** The step from Natural (1) to Aggressive (5) the creator chose for every personal project, on the phone or the
+ * computer, or for this one of a team, or the one the style suggests; null until read. One they chose paces the AI's cuts too. */
 export const useCutLevel = create<{ level: number | null; chosen: boolean }>(() => ({ level: null, chosen: false }));
 
 /** Counts moves to another step, so an answer read before one does not undo it. */
@@ -29,7 +29,7 @@ export function setCutLevel(level: number) {
   moves++;
   const { chosen } = useCutLevel.getState();
   useCutLevel.setState({ level, chosen: true });
-  call('setCutLevel', { level }).catch((e) => {
+  call('setCutLevel', { level, epoch: sessionEpoch() }).catch((e) => {
     useCutLevel.setState({ chosen });
     useEngine.setState({ error: message(e) });
   });

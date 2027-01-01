@@ -6,6 +6,7 @@ import { formatLabel } from "../../lib/presets";
 import { api } from "../../lib/api";
 import { useNearby } from "../../lib/nearby";
 import { exportEta, runningExports, useEditor } from "../../lib/store";
+import { useTeams } from "../../lib/teams";
 import type { LibraryProject } from "../../lib/types";
 import { Poster } from "./Poster";
 
@@ -79,7 +80,8 @@ export function ProjectCard({
   const exporting = useCardExport(p.path);
   const device = useNearby((s) => s.status?.changedOn[p.path]);
   const detail = meta(p, open, device, exporting?.started.startedAtMs);
-  const line = [detail.when, detail.ratio, collection].filter(Boolean).join(" · ");
+  const was = useTeams((s) => (p.team && p.teamLeft ? `${s.view?.account ? "Was for" : "For"} ${p.team.name}` : null));
+  const line = [detail.when, detail.ratio, collection, was].filter(Boolean).join(" · ");
 
   const onClick = (e: MouseEvent) => {
     if ((e.target as Element).closest("[data-card-button]")) return;
@@ -152,13 +154,18 @@ export function ProjectCard({
                 </>
               )}
             </span>
-            {detail.ratio && <span className="shrink-0 whitespace-pre">{` · ${detail.ratio}`}</span>}
+            {detail.ratio && !was && <span className="shrink-0 whitespace-pre">{` · ${detail.ratio}`}</span>}
             {collection && (
               <span data-collection title={collection} className="min-w-0 shrink-[9999] truncate whitespace-pre text-muted">
                 {` · ${collection}`}
               </span>
             )}
           </div>
+          {was && (
+            <div data-was-for title={was} className="truncate text-[12px] leading-[15px] text-muted">
+              {was}
+            </div>
+          )}
         </div>
         <button
           type="button"

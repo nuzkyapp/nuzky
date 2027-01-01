@@ -8,12 +8,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use nuzky_engine::color::{self, Lut3d};
 use nuzky_engine::model::{Asset, LogProfile};
+use nuzky_mcp::team_looks;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::thumbs;
 
 /// A LUT of the library and the name it was imported under.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct LutInfo {
     pub id: String,
@@ -49,20 +50,11 @@ pub fn import(dir: &Path, path: &Path) -> Result<LutInfo, String> {
 
 /// `import` for a file whose own name is `named`, as a picker's copy has another.
 pub fn import_named(dir: &Path, path: &Path, named: &Path) -> Result<LutInfo, String> {
-    let text = color::read_cube_text(path)?;
-    color::parse_cube(&text)?;
-    let hash = Sha256::digest(text.as_bytes());
-    let id: String = hash[..8].iter().map(|b| format!("{b:02x}")).collect();
+    let id = team_looks::store_lut(dir, path)?;
     let stem = named.file_stem().map(|s| s.to_string_lossy().trim().to_owned()).unwrap_or_default();
     let name: String = if stem.is_empty() { "LUT".into() } else { stem.chars().take(255).collect() };
     let _turn = INDEX.lock().unwrap_or_else(|e| e.into_inner());
     let mut list = read_index(dir)?;
-    std::fs::create_dir_all(dir).map_err(|e| format!("Couldn't make Nuzky's LUT folder: {e}."))?;
-    let file = color::lut_file(dir, &id).expect("a hash is an id");
-    if !file.is_file() {
-        nuzky_engine::replace::write_whole(&file, &text)
-            .map_err(|e| format!("Couldn't copy the LUT into Nuzky's folder: {e}."))?;
-    }
     let info = match list.iter().find(|l| l.id == id) {
         Some(known) => known.clone(),
         None => {
@@ -81,12 +73,22 @@ pub fn list(dir: &Path) -> Result<Vec<LutInfo>, String> {
     read_index(dir)
 }
 
-/// Takes the LUT off the list, `delete` doing away with its file first; clips that use it draw without it.
+/// The ids of every LUT whose file is here, also those of teams, which the list leaves out.
+pub fn kept(dir: &Path) -> Vec<String> {
+    let files = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path());
+    files
+        .filter_map(|file| file.file_stem()?.to_str().map(str::to_owned))
+        .filter(|id| color::lut_file(dir, id).is_some_and(|file| file.is_file()))
+        .collect()
+}
+
+/// Takes the LUT off the list, `delete` doing away with its file first; clips that use it draw without it. A file that
+/// projects of a team use stays.
 pub fn remove(dir: &Path, id: &str, delete: impl FnOnce(&Path) -> Result<(), String>) -> Result<(), String> {
     let _turn = INDEX.lock().unwrap_or_else(|e| e.into_inner());
     let file = color::lut_file(dir, id).ok_or("That isn't one of Nuzky's LUTs.")?;
     let list: Vec<LutInfo> = read_index(dir)?.into_iter().filter(|l| l.id != id).collect();
-    if file.is_file() {
+    if file.is_file() && !team_looks::needs_lut(id) {
         delete(&file)?;
     }
     write_index(dir, &list).map_err(|e| format!("Couldn't save the list of LUTs: {e}."))

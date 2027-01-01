@@ -1,3 +1,4 @@
+import { ended, projectTeam, useTeams } from "../../lib/teams";
 import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { AlertCircle, AlertTriangle, Check, ChevronDown, Clock, Copy, Download, FileText, Gauge, RefreshCw, RotateCcw, ScrollText, Scissors, SlidersHorizontal } from "lucide-react";
 import {
@@ -112,12 +113,12 @@ function tightnessText(t: Tightness): string {
   return `Shortens pauses over ${formatDuration(t.pauseUs)}${sentence} and keeps ${ms(t.beforeWordUs)} before and ${ms(t.afterWordUs)} after a word next to a cut`;
 }
 
-/** One slider from Natural to Aggressive for how tight the cuts below are, kept for every project. */
+/** One slider from Natural to Aggressive for how tight the cuts below are, kept for every personal project or for one of a team. */
 function CutLevelSlider({ view }: { view: TranscriptView }) {
   const level = useSpeech((s) => s.cutLevel) ?? view.level;
   const source = useSpeech((s) => s.cutLevelSource);
   const name = CUT_LEVEL_NAMES[level - 1];
-  const why = source === "style" ? ". Set from your style" : "";
+  const why = source === "style" ? ". Set from your style" : source === "team" ? ". Set from the team's style" : "";
   return (
     <div
       className="flex items-center gap-2"
@@ -148,6 +149,7 @@ function CutSettings({ view, children, pauseButton }: { view: TranscriptView; ch
   const level = useSpeech((s) => s.cutLevel) ?? view.level;
   const source = useSpeech((s) => s.cutLevelSource);
   const speed = useSpeech((s) => s.pauseSpeed);
+  const team = useTeams(projectTeam(useEditor((s) => s.snap?.project)))?.team;
   const [open, setOpen] = useState<{ keyboard: boolean } | null>(null);
   const box = useRef<HTMLDivElement>(null);
   const closeToTrigger = () => {
@@ -202,7 +204,8 @@ function CutSettings({ view, children, pauseButton }: { view: TranscriptView; ch
           className="overlay overlay-solid menu-in absolute inset-x-0 top-full z-50 mt-1 flex origin-top flex-col gap-3 rounded-xl p-3"
         >
           <CutLevelSlider view={view} />
-          {source === "chosen" && <p className="text-[12px] text-muted">AI cuts this way too</p>}
+          {team && source === "team" && <p className="text-[12px] text-muted">{`${ended(`From the style of ${team.name}`)} Moving it holds for this video only.`}</p>}
+          {source === "chosen" && <p className="text-[12px] text-muted">{team ? "Only for this video. AI cuts this way too." : "AI cuts this way too"}</p>}
           <div className="flex flex-wrap items-center justify-end gap-x-2 gap-y-2">
             <span className="tabular mr-auto whitespace-nowrap text-[12px] text-muted">Pauses over {formatDuration(view.tightness.pauseUs)}</span>
             <PauseSpeed />

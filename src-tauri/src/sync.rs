@@ -6,7 +6,13 @@ use tauri::{AppHandle, Emitter};
 
 use crate::{CmdResult, err};
 
-pub use nuzky_core::sync::{came_to_front, nudge};
+pub use nuzky_core::sync::nudge;
+
+/// The window came to the front, where the user may have come from another device.
+pub fn came_to_front() {
+    core::came_to_front();
+    nuzky_core::team_sync::came_to_front();
+}
 
 struct Events(AppHandle);
 

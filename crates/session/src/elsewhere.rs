@@ -40,7 +40,7 @@ impl ProjectSession {
     }
 
     /// Puts the project as the other device has it in place of this one, as one undo step called `label`. The project as
-    /// it was here stays a version.
+    /// it was here stays a version. The person may have moved the video to a team or out of one there, which goes with it.
     pub fn follow(&self, mut project: Project, label: &str, expect: Expect) -> Result<Stamp> {
         let mut inner = self.inner.lock().unwrap();
         inner.expire()?;
@@ -54,6 +54,7 @@ impl ProjectSession {
             inner.record();
         }
         let shown = project.show_change(&inner.editor.project);
+        let team = project.team.clone();
         let revision = inner.editor.revision;
         catch_unwind(AssertUnwindSafe(|| inner.editor.replace_project_checked(project, Some(STEP.into()), validate)))
             .map_err(|_| anyhow::anyhow!("EDIT_REJECTED: the project from the other device could not be read"))??;
@@ -68,6 +69,9 @@ impl ProjectSession {
                 inner.record();
                 inner.editor.seal();
             }
+        }
+        if inner.editor.set_team(team) {
+            inner.changed(Origin::Elsewhere);
         }
         inner.flush()?;
         Ok(inner.stamp())

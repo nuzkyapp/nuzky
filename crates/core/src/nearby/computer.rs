@@ -176,6 +176,8 @@ fn listen(nearby: &Arc<Nearby>, listener: &TcpListener) {
 struct Phone {
     id: String,
     name: String,
+    /// It knows projects of teams.
+    teams: bool,
 }
 
 fn serve(nearby: &Nearby, mut wire: Wire) {
@@ -191,10 +193,10 @@ fn serve(nearby: &Nearby, mut wire: Wire) {
         !live.signed_in || !live.devices.iter().any(|device| device.key == key)
     };
     let hello = wire.receive::<Ask>(&gone).and_then(|ask| {
-        let Ask::Hello { id, name, bulk } = ask else { anyhow::bail!("the phone did not say who it is") };
+        let Ask::Hello { id, name, bulk, teams } = ask else { anyhow::bail!("the phone did not say who it is") };
         ensure!(id == device.id, "the phone says it is another device");
-        wire.send(&Answer::Done)?;
-        Ok((Phone { id, name: name.chars().take(80).collect() }, bulk))
+        wire.send(&if teams { Answer::Hello { teams: true } } else { Answer::Done })?;
+        Ok((Phone { id, name: name.chars().take(80).collect(), teams }, bulk))
     });
     let (phone, bulk) = match hello {
         Ok(hello) => hello,
@@ -230,7 +232,7 @@ impl Nearby {
         let answer = match ask {
             Ask::Hello { .. } => anyhow::bail!("the phone said hello twice"),
             Ask::Look { seen, open, busy } => Ok(self.look(phone, &seen, open, busy)),
-            Ask::Read { id } => Ok(self.read(&id)),
+            Ask::Read { id } => Ok(self.read(phone, &id)),
             Ask::Poster { id } => Ok(Answer::Poster { png: self.poster_of(&id) }),
             Ask::File { key, from, whole } => return self.give_file(wire, phone, &key, from, &whole, gone),
             Ask::Offer { project, parts, poster } => self.offered(phone, project, &parts, poster),
@@ -262,7 +264,7 @@ impl Nearby {
         for id in released {
             self.taken_back(&id);
         }
-        let projects: Vec<Listed> = self.mine().iter().map(Self::listed).collect();
+        let projects: Vec<Listed> = self.mine().iter().map(|mine| Self::listed_for(mine, phone.teams)).collect();
         let deleted: Vec<String> = {
             let state = self.state.lock().unwrap();
             state.gone.keys().filter(|id| !projects.iter().any(|project| project.id == **id)).cloned().collect()
@@ -281,8 +283,8 @@ impl Nearby {
         self.mine().into_iter().find(|mine| mine.id == id)
     }
 
-    fn read(&self, id: &str) -> Answer {
-        match self.find(id) {
+    fn read(&self, phone: &Phone, id: &str) -> Answer {
+        match self.find(id).filter(|mine| phone.teams || !mine.team) {
             Some(mine) => Answer::Project {
                 project: Self::listed(&mine),
                 body: mine.carried.body.clone(),
@@ -446,7 +448,7 @@ impl Nearby {
             return Answer::Edit { granted: true, hash: None };
         };
         let hash = mine.carried.hash.clone();
-        let refused = mine.busy || seen.is_some_and(|seen| seen != hash);
+        let refused = mine.busy || (mine.team && !phone.teams) || seen.is_some_and(|seen| seen != hash);
         if refused {
             return Answer::Edit { granted: false, hash: Some(hash) };
         }

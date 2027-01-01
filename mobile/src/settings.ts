@@ -37,6 +37,10 @@ export type Settings = {
   setUp: boolean;
   /** Where the welcome goes on; `over` once it was finished or skipped, and then it never opens by itself. */
   welcome: WelcomeStep | 'over';
+  /** The team whose projects the home screen shows; null shows the personal ones, as does a team one is not in. */
+  shownTeam: string | null;
+  /** The teams the user was told they are in. */
+  knownTeams: string[];
   /** The gestures of the timeline were tried in it. */
   gesturesTried: boolean;
   /** The user edits alone, also with an AI connected, until they pick one again. */
@@ -110,6 +114,8 @@ export type Settings = {
 const DEFAULTS: Settings = {
   setUp: false,
   welcome: 'cut',
+  shownTeam: null,
+  knownTeams: [],
   gesturesTried: false,
   justMe: false,
   speechModel: 'small',

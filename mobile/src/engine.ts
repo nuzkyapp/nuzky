@@ -341,10 +341,11 @@ export async function openProject(path: string) {
   acceptSnapshot(await call<Snapshot>('open', { path }));
 }
 
-export async function createProject(media: string[], format: string) {
+/** `inTeam` is the team it belongs to, with the account that is in it (`inShownTeam`). */
+export async function createProject(media: string[], format: string, inTeam: { account: string; team: string } | null = null) {
   await leaveWork();
   forgetPreviewError();
-  const snapshot = await call<Snapshot>('create', { media, format });
+  const snapshot = await call<Snapshot>('create', { media, format, ...inTeam });
   drawNextMoveIn(snapshot.path);
   acceptSnapshot(snapshot);
   return snapshot;

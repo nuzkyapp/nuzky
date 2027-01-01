@@ -82,9 +82,10 @@ pub fn sign_in(
     result
 }
 
-/// Somebody signed in: their style, and their projects on other devices, come along.
+/// Somebody signed in: their style, their teams, and their projects on other devices, come along.
 pub fn signed_in() {
     crate::sync::nudge();
+    crate::team_sync::account_changed(&account());
     if let Some(nearby) = crate::nearby::nearby() {
         nearby.signed_in();
     }
@@ -108,7 +109,9 @@ pub fn phone_code() -> Result<Option<nuzky_account::Code>> {
 /// Ends the sign-in here and on the server.
 pub fn sign_out() -> Result<Status> {
     leave();
-    account().sign_out().inspect_err(|_| signed_in())
+    let status = account().sign_out().inspect_err(|_| signed_in())?;
+    crate::team_sync::account_changed(&account());
+    Ok(status)
 }
 
 /// Takes this device off the account's list and ends its connections.

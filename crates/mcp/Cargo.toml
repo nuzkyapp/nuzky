@@ -30,6 +30,8 @@ log = "0.4"
 sys-locale = "0.3.2"
 ureq = "3.4.2"
 sha2 = "0.11.0"
+jiff = { version = "0.2.37", default-features = false, features = ["std"] }
+uuid = { version = "1.28.0", features = ["v4"] }
 dirs = "7"
 dunce = "1.0.5"
 imagesize = "0.15.0"

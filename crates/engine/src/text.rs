@@ -161,6 +161,27 @@ pub fn families_in(data: Vec<u8>) -> Vec<String> {
     db.faces().flat_map(|face| face.families.iter().map(|(name, _)| name.clone())).collect()
 }
 
+/// One face of a font file, as a person picks it.
+pub struct Face {
+    pub family: String,
+    pub weight: u16,
+    pub italic: bool,
+}
+
+/// The faces a font file holds; none when it is no font the renderer can draw.
+pub fn faces_in(data: Vec<u8>) -> Vec<Face> {
+    let mut db = cosmic_text::fontdb::Database::new();
+    db.load_font_data(data);
+    let faces = db.faces().filter_map(|face| {
+        Some(Face {
+            family: face.families.first()?.0.clone(),
+            weight: face.weight.0,
+            italic: face.style != cosmic_text::fontdb::Style::Normal,
+        })
+    });
+    faces.collect()
+}
+
 /// Where Nuzky keeps fonts of its own, drawn as installed ones: those added on the phone, which has no way to install
 /// one, and those that came with a project from another device.
 pub fn added_fonts_dir() -> Option<PathBuf> {
@@ -295,6 +316,17 @@ impl TextRenderer {
         let system: BTreeSet<&str> =
             self.families.iter().map(String::as_str).filter(|name| !BUNDLED_FONT_FAMILIES.contains(name)).collect();
         BUNDLED_FONT_FAMILIES.iter().copied().chain(system).map(str::to_owned).collect()
+    }
+
+    /// The files `family` is drawn from, none for each of its faces that comes with Nuzky.
+    pub fn files_of(&self, family: &str) -> Vec<Option<PathBuf>> {
+        use cosmic_text::fontdb::Source;
+        let faces = self.fonts.db().faces().filter(|face| face.families.iter().any(|(name, _)| name == family));
+        let file = |source: &Source| match source {
+            Source::File(path) | Source::SharedFile(path, _) => Some(path.clone()),
+            Source::Binary(_) => None,
+        };
+        faces.map(|face| file(&face.source)).collect()
     }
 
     /// Whether text in `family` is drawn in it: bundled and installed families match by exact name.
