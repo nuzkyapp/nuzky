@@ -1094,31 +1094,34 @@ function Conversation() {
     return () => window.removeEventListener("pointerdown", dropChatSelection, true);
   }, []);
   const [scrolledUp, setScrolledUp] = useState(false);
-  useLayoutEffect(() => {
+  const lastTop = useRef(0);
+  const toLatest = () => {
     const el = scroller.current;
-    if (el && hasLatest && pinned.current) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    lastTop.current = el.scrollTop;
+  };
+  useLayoutEffect(() => {
+    if (hasLatest && pinned.current) toLatest();
   }, [hasLatest, items, visionQuestion, sceneQuestion, separationQuestion, enhanceQuestion, objectQuestion, voiceQuestion, working]);
   const member = useAgent((s) => s.member);
-  // Another agent's tab opens at what it does now.
+  const chat = useAgent((s) => s.chat);
+  const lastUser = items.map((i) => i.kind).lastIndexOf("user");
   useLayoutEffect(() => {
     pinned.current = true;
     setScrolledUp(false);
-    if (scroller.current) scroller.current.scrollTop = hasLatest ? scroller.current.scrollHeight : 0;
-  }, [member, hasLatest]);
+    if (hasLatest) toLatest();
+    else if (scroller.current) scroller.current.scrollTop = 0;
+  }, [member, hasLatest, chat, lastUser]);
   useEffect(() => {
     const el = scroller.current;
     if (!el || !hasLatest) return;
     const keepBottom = new ResizeObserver(() => {
-      if (pinned.current) el.scrollTop = el.scrollHeight;
+      if (pinned.current) toLatest();
     });
     keepBottom.observe(el);
     return () => keepBottom.disconnect();
   }, [hasLatest]);
-  const toLatest = () => {
-    const el = scroller.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  };
-  const lastUser = items.map((i) => i.kind).lastIndexOf("user");
   const answering = working ? Math.max(0, items.findLastIndex((it) => it.kind === "user" && (it.at ?? 0) <= (startedAt ?? Infinity))) : items.length;
   const turnReplies = replies(items.slice(0, answering));
   // A message sent to the agents meanwhile comes after them.
@@ -1145,7 +1148,10 @@ function Conversation() {
         onScroll={(e) => {
           if (!hasLatest) return;
           const el = e.currentTarget;
-          pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+          const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+          const movedUp = el.scrollTop < lastTop.current;
+          lastTop.current = el.scrollTop;
+          if (atEnd || movedUp) pinned.current = atEnd;
           setScrolledUp(!pinned.current);
         }}
         className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto px-4 pt-4 pb-2 text-[13px]"

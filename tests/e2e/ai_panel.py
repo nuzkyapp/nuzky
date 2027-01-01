@@ -1054,8 +1054,12 @@ def ai_panel(r):
             wait(lambda: "Don't send the selected clips" in r.s.run(CHIPS), 5) and wait(lambda: r.s.run(BELOW) <= 2, 3), r.s.run(BELOW))
     r.s.run('window.__nuzky.store.getState().select([])')
 
+    r.s.run("document.querySelector('aside[aria-label=AI] .overflow-y-auto').scrollTop = 0")
+    wait(lambda: r.s.run(JUMP), 3)
     # A message while it works steers the same agent process, inside the same run.
     send(r, 'steer me please')
+    r.check('a message sent while scrolled up brings the conversation back to its end', wait(lambda: r.s.run(BELOW) <= 2 and not r.s.run(JUMP), 3), r.s.run(BELOW))
+    r.shot('sent-scrolled-up')
     r.check('a steerable edit locks the editor', wait(lambda: r.state()['aiRun'] and 'Pracuju. Napiš mi' in panel(r)['text'], 15))
     pid, count = runs(r)[-1]['pid'], len(runs(r))
     r.s.run("""const t = document.querySelector('aside[aria-label=AI] textarea');
