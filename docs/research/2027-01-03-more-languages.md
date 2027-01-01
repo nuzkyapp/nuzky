@@ -41,6 +41,7 @@ Out of 100 words said, how many the model wrote otherwise, left out or added:
 - Korean is compared by characters, as people put its spaces differently: by words Most accurate gets 16.9 wrong.
 - Whisper writes Serbian in the Latin alphabet, which the Cyrillic of FLEURS is turned into before comparing.
 - Whisper wrote some Chinese sentences in traditional characters. Nuzky turns them into simplified ones; before, 22.1 of 100 were wrong.
+- Whisper writes who made the subtitles it learned from where nobody speaks: once in the Arabic, once in the Greek and in the first Chinese video tried in the app. Nuzky leaves out the known ones, which nobody says (`CREDITS` in `crates/analysis/src/speech.rs`); the numbers above still have them.
 - Japanese was 31.6 until Nuzky's check for a sentence said again, which dropped true ones, compared phrases rather than words between spaces.
 
 ## Not offered
