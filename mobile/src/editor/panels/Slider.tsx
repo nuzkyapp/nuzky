@@ -1,12 +1,12 @@
 import { useRef, useState } from 'react';
 import { PanResponder, StyleSheet, View } from 'react-native';
 
-import { call, seek, useEngine } from '../../engine';
+import { pauseToMove, seek, useEngine } from '../../engine';
 import { color, time } from '../../theme';
 
 /** Moves the playhead over the whole of a full screen preview, which pauses under the finger. */
 export function PlayheadSlider({ durationUs }: { durationUs: number }) {
-  const { tUs, playing } = useEngine((s) => s.transport);
+  const { tUs } = useEngine((s) => s.transport);
   const go = (share: number) => seek(Math.round(share * durationUs));
   return (
     <Slider
@@ -16,7 +16,7 @@ export function PlayheadSlider({ durationUs }: { durationUs: number }) {
       text={time(tUs)}
       onChange={(v) => {
         useEngine.setState({ scrubbing: true });
-        if (playing) call('pause').catch(() => {});
+        pauseToMove();
         go(v);
       }}
       onDone={(v) => {

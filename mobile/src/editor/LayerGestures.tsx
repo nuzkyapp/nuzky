@@ -10,7 +10,7 @@ import { masksOf, transformAtPlayhead, withMasks } from '../../../src/lib/keyfra
 import { EDGE_CORNERS, centreOf, cropDrag, cropQuad, stretchDrag, type Edge, type Guides, type ShapeSize } from '../../../src/lib/layerBox';
 import { maskOutline, maskValues } from '../../../src/lib/mask';
 import { NO_CROP } from '../../../src/lib/presets';
-import { findClip, transformEdit } from '../../../src/lib/project';
+import { findClip, lockedClips, transformEdit } from '../../../src/lib/project';
 import { isLine } from '../../../src/lib/shapes';
 import type { EditCmd, LayerBounds, Mask, Transform } from '../../../src/lib/types';
 import { holdSides } from '../../modules/nuzky-engine';
@@ -120,9 +120,12 @@ const shownMasks = (t: Transform, flips: Flips) => masksOf(flipTransform(t, flip
 
 /**
  * The topmost layer at `p`, in canvas pixels, `k` points each. A thin line catches a finger beside it, and so does any
- * picture or text over the video, which fills the frame, when the finger misses its box by a little.
+ * picture or text over the video, which fills the frame, when the finger misses its box by a little. What is on a locked
+ * track lets the finger through.
  */
-function layerAt(project: Project, layers: LayerBounds[], p: Pt, tUs: number, k: number): LayerBounds | null {
+function layerAt(project: Project, all: LayerBounds[], p: Pt, tUs: number, k: number): LayerBounds | null {
+  const locked = lockedClips(project);
+  const layers = all.filter((l) => !locked.has(l.clipId));
   const hit = layers.findLast((layer) => {
     const clip = findClip(project, layer.clipId)?.clip;
     if (!clip) return false;
@@ -271,6 +274,10 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
       return null;
     }
     if (!found || !transformOf(found.clip)) return null;
+    if (found.track.locked) {
+      sayWhy(`${isCaptionTrack(found.track) ? 'The captions track' : found.track.name || 'The track'} is locked. Tap one of its clips to unlock it.`);
+      return null;
+    }
     const { content, keyframes } = found.clip;
     const tUs = useEngine.getState().transport.tUs;
     const before = saving.current?.clipId === clipId ? saving.current : null;

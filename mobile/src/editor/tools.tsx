@@ -265,7 +265,7 @@ export const ITEM_TOOLS: ItemTool[] = [
     id: 'track',
     label: 'Track',
     Icon: Rows3,
-    useOn: ({ track }) => track.hidden || track.muted,
+    useOn: ({ track }) => track.hidden || track.muted || !!track.locked,
     Panel: TrackPanel,
   },
   ...OVERLAY_ACTIONS,

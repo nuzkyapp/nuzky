@@ -27,7 +27,12 @@ const phoneName = () => (Platform.OS === 'android' ? Platform.constants.Model : 
 
 const NOT_SAVED = 'Nuzky could not save this project. Free up space on the phone, then edit again: every edit tries to save.';
 
-type Transport = { tUs: number; playing: boolean };
+type Transport = {
+  tUs: number;
+  playing: boolean;
+  /** Where playing last started or stopped; the last frame drawn before it stops may be a little earlier. */
+  turnedUs: number;
+};
 
 export type Offer = { label: string; run: () => void };
 
@@ -73,7 +78,7 @@ export const useEngine = create<EngineState>(() => ({
   offer: null,
   infoStays: false,
   snapshot: null,
-  transport: { tUs: 0, playing: false },
+  transport: { tUs: 0, playing: false, turnedUs: 0 },
   scrubbing: false,
   saved: true,
   saveFailed: false,
@@ -92,7 +97,7 @@ export const useEngine = create<EngineState>(() => ({
 export const useMic = create<{ level: MicLevel | null; lost: number }>(() => ({ level: null, lost: 0 }));
 
 /** The state without an open project. */
-const NO_PROJECT = { snapshot: null, transport: { tUs: 0, playing: false }, saveFailed: false, previewError: null, skipped: [] };
+const NO_PROJECT = { snapshot: null, transport: { tUs: 0, playing: false, turnedUs: 0 }, saveFailed: false, previewError: null, skipped: [] };
 
 const set = useEngine.setState;
 /** The export screen says itself why one of these stopped. */
@@ -120,7 +125,7 @@ export async function startEngine() {
   if (useEngine.getState().ready) return;
   listen((kind, value) => {
     if (kind === 'frame') drawn(value.tUs);
-    else if (kind === 'transport') set((s) => ({ transport: { ...s.transport, playing: value.playing } }));
+    else if (kind === 'transport') set((s) => ({ transport: { ...s.transport, playing: value.playing, turnedUs: value.tUs } }));
     else if (kind === 'project') acceptSnapshot(value);
     else if (kind === 'saved')
       set((s) =>
@@ -241,6 +246,14 @@ export const playhead = () => Math.round(useEngine.getState().transport.tUs);
 export function seek(tUs: number) {
   set((s) => ({ transport: { ...s.transport, tUs } }));
   call('seek', { tUs }).catch(() => {});
+}
+
+/** Pauses for a move of the playhead. It counts as paused at once, so a jump to the end does not pass for a video that
+ * played to its end. */
+export function pauseToMove() {
+  if (!useEngine.getState().transport.playing) return;
+  set((s) => ({ transport: { ...s.transport, playing: false } }));
+  call('pause').catch(() => {});
 }
 
 /** A job the engine already started, until it ends. */

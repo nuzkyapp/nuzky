@@ -3,20 +3,30 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { restackEdit } from '../../../../src/lib/project';
 import { edit, fail } from '../../engine';
-import { sayWhy } from '../../Messages';
+import { sayDone, sayWhy } from '../../Messages';
 import { color, font } from '../../theme';
 import type { Project, Track } from '../../types';
-import { pickTracks } from '../clipActions';
+import { pickTracks, undoOffer } from '../clipActions';
 import { Switch } from '../controls';
-import { useEditor, useLock, type Item } from '../state';
+import { isCaptionTrack, select, useEditor, useLock, type Item } from '../state';
 import { ToolPanel } from '../ToolPanel';
 
-/** The track the selected clip is on: whether it shows, plays and is cut with the video, its place among the layers, and all its clips. */
+/** The track the selected clip is on: whether it shows, plays, can be changed and is cut with the video, its place among the layers, and all its clips. */
 export function TrackPanel({ project, item }: { project: Project; item: Item }) {
   const lock = useLock();
   const { track, clip, kind } = item;
   const change = (patch: Partial<Pick<Track, 'hidden' | 'muted' | 'keepInPlace'>>) =>
     edit([{ type: 'updateTrack', trackId: track.id, ...patch }]).catch(fail);
+  /** A locked track's clips do not select, so locking lets go of this one. */
+  const setLocked = (locked: boolean) =>
+    edit([{ type: 'updateTrack', trackId: track.id, locked }])
+      .then((done) => {
+        if (!locked) return;
+        select(null);
+        const name = isCaptionTrack(track) ? 'Captions' : track.name || 'The track';
+        sayDone(`${name} locked. Tap one of its clips to unlock it.`, done, undoOffer(done));
+      })
+      .catch(fail);
   const adjusting = track.clips.every((c) => c.content.type === 'adjustment');
   const row = (label: string, value: boolean, onChange: (on: boolean) => void) => <Switch label={label} on={[value]} onChange={onChange} />;
   const layer = (up: boolean) => {
@@ -37,6 +47,7 @@ export function TrackPanel({ project, item }: { project: Project; item: Item }) 
     <ToolPanel title={track.name || 'Track'} detail={`${count} ${count === 1 ? 'clip' : 'clips'}`}>
       {track.kind !== 'audio' && row('Hide', track.hidden, (hidden) => change({ hidden }))}
       {track.kind !== 'text' && !adjusting && row('Mute', track.muted, (muted) => change({ muted }))}
+      {row('Lock', !!track.locked, setLocked)}
       {track.kind === 'audio' && row('Keep in place while cutting', track.keepInPlace, (keepInPlace) => change({ keepInPlace }))}
       <View style={styles.actions}>
         {(kind === 'overlay' || kind === 'text') && layer(true)}
