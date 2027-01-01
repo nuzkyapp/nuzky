@@ -6,11 +6,11 @@ import json, subprocess, time
 import numpy as np
 from PIL import Image
 
-from e2e.harness import Bridge, flow, wait
+from e2e.harness import WINDOW, Bridge, flow, wait
 from e2e.layout import resize
 
 SONG = 'nuzky:dancing'
-SIZES = ((1440, 900, ''), (1024, 640, '-1024'))
+SIZES = ((*WINDOW, ''), (1024, 640, '-1024'))
 SECTION = "[...document.querySelectorAll('aside[aria-label=Inspector] h3')].find((h) => h.textContent === 'Beats')?.closest('section')"
 BEATS = f"""const s = {SECTION};
 if (!s) return null;
@@ -116,7 +116,7 @@ def in_view(r, selector):
 
 
 def shoot(r, name, cut_in_view=False):
-    """The state at 1440 x 900 and at the smallest window, 1024 x 640, the Beats section in view."""
+    """The state in full screen and at the smallest window, 1024 x 640, the Beats section in view."""
     for width, height, suffix in SIZES:
         resize(r, width, height)
         # As Cut to beat shows the section: from its top, then the Cut row into view.
@@ -125,7 +125,7 @@ def shoot(r, name, cut_in_view=False):
         r.shot(name + suffix)
         if cut_in_view:
             r.check(f'with the section in view at {width} x {height} the Cut button shows whole', in_view(r, '[data-cut-to-beat]'))
-    resize(r, 1440, 900)
+    resize(r, *WINDOW)
 
 
 def setup(r):
@@ -137,7 +137,7 @@ def setup(r):
       'step with the title in place and the videos muted, replaces that cut with another rhythm and one Undo restores all',
       before=setup)
 def beat_cuts(r):
-    resize(r, 1440, 900)
+    resize(r, *WINDOW)
     r.import_media(*clips_of(r))
     for path in clips_of(r):
         r.add_clip(path.name)

@@ -6,7 +6,7 @@ import json, subprocess, time
 
 from PIL import Image, ImageStat
 
-from e2e.harness import CLI, FIXTURES, changed_share, flow, press, preview_crop, preview_rect, preview_redraw, open_section, wait, webdriver
+from e2e.harness import CLI, FIXTURES, WINDOW, changed_share, flow, press, preview_crop, preview_rect, preview_redraw, open_section, wait, webdriver
 
 AT_US = 1_000_000
 PROJECT = 'return window.__nuzky.store.getState().snap.project'
@@ -214,7 +214,7 @@ def pip(r):
     select(r, [clip['id']])
     show = ("[...document.querySelectorAll('aside[aria-label=Inspector] h3')].find((h) => h.textContent === 'Crop and shape')"
             ".closest('section').scrollIntoView({block: 'end'})")
-    for width, height, name in ((1440, 900, 'look'), (1024, 640, 'look-1024')):
+    for width, height, name in ((*WINDOW, 'look'), (1024, 640, 'look-1024')):
         webdriver('POST', r.s.path + '/window/rect', {'width': width, 'height': height})
         wait(lambda: r.s.run('return window.innerWidth') == width, 5)
         r.s.run(f'{tile}.focus()')

@@ -6,7 +6,7 @@ from pathlib import Path
 from e2e.bilingual import ADD, english, setup, speech
 from e2e.corrections import generate_captions
 from e2e.export import EXPORT
-from e2e.harness import MACOS, flow, pick_language, wait, webdriver
+from e2e.harness import MACOS, WINDOW, flow, pick_language, wait, webdriver
 
 DIALOG = "return document.querySelector('[role=dialog]')?.innerText ?? ''"
 BUTTON = """return (([b]) => b && {disabled: b.getAttribute('aria-disabled') === 'true' || b.disabled, title: b.title})(
@@ -168,8 +168,8 @@ def export_srt(r):
     r.shot('srt-two-languages-small')
     fits = "return (({top, bottom}) => top >= 0 && bottom <= innerHeight)(document.querySelector('[role=dialog]').getBoundingClientRect())"
     r.check('at the smallest window the whole dialog shows', r.s.run(fits))
-    webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})
-    wait(lambda: r.s.run('return [innerWidth, innerHeight]') == [1440, 900], 5)
+    webdriver('POST', r.s.path + '/window/rect', {'width': WINDOW[0], 'height': WINDOW[1]})
+    wait(lambda: r.s.run('return [innerWidth, innerHeight]') == list(WINDOW), 5)
     # The Czech captions hidden, as for a video that goes to YouTube with its captions in a file: they are still saved.
     hide = "window.__nuzky.store.getState().edit({type: 'updateTrack', trackId: arguments[0], hidden: arguments[1]})"
     r.s.call(hide, speech(r)['id'], True)

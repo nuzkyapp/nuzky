@@ -6,7 +6,7 @@ account server (account/, in its end-to-end mode) a proxy records what arrives."
 import json, shutil, subprocess, threading, time, urllib.error, urllib.request, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from e2e.harness import CLI, FIXTURES, ROOT, STAND_INS, Session, close_window, deny, flow, leave_editor, wait
+from e2e.harness import CLI, FIXTURES, ROOT, STAND_INS, WINDOW, Session, close_window, deny, flow, leave_editor, wait
 from e2e.home import resize
 
 NAME = 'Svatba Jany'
@@ -98,7 +98,7 @@ def telemetry(r):
     r.s = Session()
     if not wait(lambda: r.s.run('return !!window.__nuzky?.store.getState().snap', retries=3), 60):
         raise RuntimeError('the app did not start again')
-    resize(r, 1440, 900)
+    resize(r, *WINDOW)
     r.check('nothing was sent while both were off', not r.received, r.received)
     q = wait(lambda: r.s.run(QUESTION, DIALOG), 10)
     r.check('the next launch asks by itself, both unticked and Share disabled, without the account',
@@ -111,7 +111,7 @@ def telemetry(r):
     r.check('the example of a problem report names no file', 'MEDIA_UNREADABLE' in r.s.run(QUESTION, DIALOG)['text'])
     resize(r, 1024, 640)
     r.shot('question-small-window')
-    resize(r, 1440, 900)
+    resize(r, *WINDOW)
 
     r.s.run(TICK, DIALOG, 'Problems and usage')
     wait(lambda: r.s.run(QUESTION, DIALOG)['share'] is None, 3)

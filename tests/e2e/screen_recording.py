@@ -6,7 +6,7 @@ On Windows a real window is recorded and clicked (click_target)."""
 import json, subprocess, sys, time
 from pathlib import Path
 
-from e2e.harness import CLI, MACOS, WINDOWS, Bridge, export, flow, wait, webdriver
+from e2e.harness import CLI, MACOS, WINDOW, WINDOWS, Bridge, export, flow, wait, webdriver
 
 MENU = "document.querySelector('[role=menu][aria-label=\"Record screen\"]')"
 INDICATOR = "document.querySelector('[data-screen-recording]')"
@@ -14,8 +14,8 @@ INDICATOR = "document.querySelector('[data-screen-recording]')"
 
 
 def small_window(r, name):
-    """A screenshot in the smallest window, 1024 × 640, then back to 1440 × 900."""
-    for width, height, shot in ((1024, 640, name), (1440, 900, None)):
+    """A screenshot in the smallest window, 1024 × 640, then back to full screen."""
+    for width, height, shot in ((1024, 640, name), (*WINDOW, None)):
         webdriver('POST', r.s.path + '/window/rect', {'width': width, 'height': height})
         wait(lambda: r.s.run('return window.innerWidth') == width, 5)
         if shot:

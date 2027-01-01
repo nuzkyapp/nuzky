@@ -117,7 +117,7 @@ def crop(r):
     r.check('9:16 takes the largest vertical part, in the middle', near(f['ratio'], 9 / 16) and near(f['bottom'] - f['top'], 1) and near((f['left'] + f['right']) / 2, .5), f)
     dark = drawn('ratio', lambda p: sum(p.getpixel((int(.9 * p.width), p.height // 2))) < 200)
     r.check('what falls off is darkened and still there', 40 < sum(dark.getpixel((int(.9 * dark.width), dark.height // 2))) < 200, dark.getpixel((int(.9 * dark.width), dark.height // 2)))
-    drag('top-left', (0, 40))
+    drag('top-left', (0, round(f['down'] * .2)))
     f = frame()
     r.check('a corner sizes it and keeps the ratio', near(f['ratio'], 9 / 16) and f['bottom'] - f['top'] < .95, f)
     drag('body', (120, 0))

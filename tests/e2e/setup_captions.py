@@ -7,7 +7,7 @@ Nuzky chooses again and the captions made with it stay. Who used the model Fast 
 can be deleted. Czech is only the test's system language here."""
 import json, os, subprocess, time
 
-from e2e.harness import CLI, FIXTURES, MODELS, flow, missing_locale, pick_language, press, share_recognition_lock, system_locale, wait
+from e2e.harness import CLI, FIXTURES, MODELS, WINDOW, flow, missing_locale, pick_language, press, share_recognition_lock, system_locale, wait
 from e2e.home import focus_card, make, resize, wait_library
 from e2e.setup import BOX, CLICK, FOCUS_TEXT, relaunch
 from e2e.speech_model import TIMING as CS_TIMING, TIMING_PATH as CS_TIMING_PATH, Models
@@ -105,7 +105,7 @@ def small_window(r, name):
     time.sleep(0.5)
     out = r.s.run(FITS)
     r.shot(name)
-    resize(r, 1440, 900)
+    resize(r, *WINDOW)
     time.sleep(0.3)
     return out
 

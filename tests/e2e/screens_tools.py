@@ -1,8 +1,8 @@
 import time
 
-from e2e.harness import FIXTURES, Bridge, flow, link_models, wait, webdriver
+from e2e.harness import FIXTURES, WINDOW, Bridge, flow, link_models, wait, webdriver
 
-SIZES = [(1440, 900), (1512, 945), (1024, 640)]
+SIZES = [WINDOW, (1024, 640)]
 ST = 'window.__nuzky.store.getState()'
 ROWS = """return Object.fromEntries([...document.querySelectorAll('[data-tool]')].map((li) => {
   const b = li.querySelector('button');
@@ -38,14 +38,14 @@ def shots(r, name, tool=None):
             r.s.run("document.querySelector(`[data-tool=${arguments[0]}]`).scrollIntoView({block: 'center'})", tool)
         time.sleep(0.6)
         r.shot(f'{width}x{height}-{name}')
-    resize(r, 1440, 900)
+    resize(r, *WINDOW)
 
 
 def rows(r):
     return r.s.run(ROWS)
 
 
-@flow('screens-tools', 'The Tools panel at 1440 x 900, 1512 x 945 and 1024 x 640: an empty project, a new one, under the AI lock, '
+@flow('screens-tools', 'The Tools panel in full screen and at 1024 x 640: an empty project, a new one, under the AI lock, '
       'with work running, after captions, with zooms found, with a song and with an error, for looking at the design', before=link_models)
 def screens_tools(r):
     r.s.run("window.__nuzky.speech.setState({model: 'small', language: 'en'})")

@@ -3,7 +3,7 @@ after Use it here, tooltips name the new key, a set of another editor (DaVinci R
 Premiere Pro file takes its keys over that set; a file of no editor changes nothing and says so."""
 import time
 
-from e2e.harness import FIXTURES, MACOS, flow, press, wait
+from e2e.harness import FIXTURES, MACOS, WINDOW, flow, press, wait
 from e2e.home import resize
 from e2e.relink import ANSWER_FILE_DIALOG
 
@@ -160,7 +160,7 @@ def keys(r):
     r.shot('imported')
     if resize(r, 1024, 640):
         r.shot('imported-1024')
-        resize(r, 1440, 900)
+        resize(r, *WINDOW)
 
     bad = r.work / 'notes.txt'
     bad.write_text('just some notes\n')

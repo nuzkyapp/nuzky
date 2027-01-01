@@ -6,7 +6,7 @@ import hashlib, json, subprocess, time
 from pathlib import Path
 
 from e2e.ai_panel import FAKE, runs
-from e2e.harness import MACOS, WINDOWS, flow, preview_crop, preview_rect, wait
+from e2e.harness import MACOS, WINDOW, WINDOWS, flow, preview_crop, preview_rect, wait
 from e2e.home import projects_dir, resize, toast_texts, view
 
 # Where Nuzky looks for CapCut's drafts in the home folder (crates/interchange/src/capcut.rs).
@@ -282,7 +282,7 @@ def capcut_open(r):
     sent = wait(lambda: next((x for x in runs(r) if x['prompt'].startswith(FINISH)), None), 30)
     r.check('Finish with AI closes it and asks the AI panel\'s agent to finish the draft',
             sent and r.s.run(DIALOG_STATE) is None and r.s.run("return window.__nuzky.dock.getState().open"), [x['prompt'][:80] for x in runs(r)])
-    resize(r, 1440, 900)
+    resize(r, *WINDOW)
 
     # A draft kept elsewhere: the native folder dialog cannot be driven, so the flow hands its path to what it calls.
     r.s.call('window.__nuzky.openDraftFolder(arguments[0])', str(r.elsewhere))

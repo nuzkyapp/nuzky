@@ -33,7 +33,7 @@ Never:
 - Build from the shared components in `src/components/ui.tsx` and the materials in `src/index.css`. Extend them, do not copy them.
 - Finish every state: hover, pressed, focus, disabled, locked while the AI edits, empty, loading and error.
 - Compute the contrast of a new colour pair: 4.5:1 for text up to 17 px, 3:1 for icons and larger text.
-- Look at the change in the real app with `scripts/repro.py`, at 1440 × 900 and at 1024 × 640. The second is the smallest layout there is: a smaller window on Windows draws the whole page smaller.
+- Look at the change in the real app with `scripts/repro.py`, in full screen, which is how people edit (1920 × 1080 on Linux, 1512 × 945 on a 14" MacBook), and at 1024 × 640. The second is the smallest layout there is: a smaller window on Windows draws the whole page smaller.
 - When a change touches playback, the timeline, dragging or anything repeated per clip, measure frame times before and after and give the numbers.
 - After a larger change, have an independent reviewer critique screenshots of the real app against this file.
 - For questions of convention, follow Apple's Human Interface Guidelines for a desktop app.

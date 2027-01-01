@@ -75,4 +75,4 @@ A new feature picks one of these homes before it gets any UI, and appears in ⌘
 
 ## Verifying the implementation
 
-Check every changed screen with `scripts/repro.py` at 1440 × 900 and at 1024 × 640, and also at 1512 × 945 for the AI column on a 14" MacBook. Cover the empty, disabled, locked (agent editing) and error states, a keyboard path through the rail and the library opened from it, and the lock reasons on every new control (`useLockReason`, `lockedProps`).
+Check every changed screen with `scripts/repro.py` in full screen (1920 × 1080 on Linux, 1512 × 945 on a 14" MacBook) and at 1024 × 640. Cover the empty, disabled, locked (agent editing) and error states, a keyboard path through the rail and the library opened from it, and the lock reasons on every new control (`useLockReason`, `lockedProps`).

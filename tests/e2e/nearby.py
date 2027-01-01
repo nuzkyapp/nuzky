@@ -5,7 +5,7 @@ import hashlib, json, os, queue, subprocess, threading, time
 from pathlib import Path
 
 from e2e.account import EMAIL, browse, needs as server_needs, setup as account_setup
-from e2e.harness import FIXTURES, ROOT, flow, wait
+from e2e.harness import FIXTURES, ROOT, WINDOW, flow, wait
 from e2e.home import resize
 from e2e.style import answer
 
@@ -94,7 +94,7 @@ def rename(r, name):
 def nearby(r):
     phone = Phone(r)
     try:
-        resize(r, 1440, 900)
+        resize(r, *WINDOW)
         r.import_media(FIXTURES / 'talk.mp4')
         r.add_clip('talk.mp4')
         r.check('the computer has a project with a video', rename(r, 'Morning run')['ok'] and wait(lambda: snap(r)['name'] == 'Morning run'))

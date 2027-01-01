@@ -4,7 +4,7 @@ import json, subprocess, time
 from pathlib import Path
 
 from e2e.ducking import CHECKBOX, SOURCE, TONE, RATE
-from e2e.harness import Bridge, flow, press, program, running_with, wait
+from e2e.harness import WINDOW, Bridge, flow, press, program, running_with, wait
 from e2e.layout import resize
 
 SONG = 'yt_Song0001'
@@ -178,7 +178,7 @@ input.dispatchEvent(new Event('input', {bubbles: true}));""", FIELD, f'https://y
 
     # Another project lists the song it never linked, and adds it from the library file without yt-dlp.
     r.s.run(CLICK, 'button[aria-label="Clear link"]')
-    resize(r, 1440, 900)
+    resize(r, *WINDOW)
     first = r.state()['epoch']
     calls = len(invocations(r))
     r.s.call('window.__nuzky.newProjectFromMedia(arguments[0])', [str(SOURCE)])

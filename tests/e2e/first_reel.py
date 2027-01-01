@@ -8,7 +8,7 @@ The export starts with the options the dialog saved once Reels & TikTok was pick
 import difflib, json, subprocess, time
 
 from e2e.corrections import Hands
-from e2e.harness import FIXTURES, MODELS, flow, link_models, pick_language, preview_crop, preview_rect, press, wait
+from e2e.harness import FIXTURES, MODELS, WINDOW, flow, link_models, pick_language, preview_crop, preview_rect, press, wait
 from e2e.layout import resize
 from e2e.reel import (MODEL, RATE, check_captions, check_cut, check_file, check_words, db, heard, pcm, phrases, played,
                       recognise, truth, words)
@@ -243,7 +243,7 @@ def first_reel(r):
             const pane = b?.closest('.pane')?.getBoundingClientRect(); const box = b?.getBoundingClientRect();
             return b ? [box.right <= pane.right, b.scrollWidth <= b.clientWidth, box.right, pane.right] : null""")
         r.check('and Remove pauses stays whole inside the library', pauses and pauses[0] and pauses[1], pauses)
-        resize(r, 1440, 900)
+        resize(r, *WINDOW)
     if not check_recognition(r, transcript_view(r), truths):
         return
     asset = project(r)['assets'][0]['id']
@@ -330,7 +330,7 @@ def check_next_step(r):
     """Captions are the next step after the cut, so its toast, kept up by F8, never lies over their buttons."""
     r.key('F8')
     tab(r, 'captions')
-    for width, height in ((1440, 900), (1024, 640)):
+    for width, height in (WINDOW, (1024, 640)):
         if not resize(r, width, height):
             continue
         time.sleep(0.3)
@@ -338,7 +338,7 @@ def check_next_step(r):
         covered = r.s.run(COVERED, ['[data-generate-captions]', '[data-check-faces]'])
         r.shot(f'toast-over-captions-{width}')
         r.check(f'at {width} x {height} the toast covers neither Generate captions nor Find text over faces', shown and not covered, [shown, covered])
-    resize(r, 1440, 900)
+    resize(r, *WINDOW)
     r.key('Escape')
     tab(r, 'transcript')
 

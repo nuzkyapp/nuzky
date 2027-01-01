@@ -34,7 +34,7 @@ def palette(r, text):
     time.sleep(0.9)
 
 
-@flow('screens-home-palette', 'Home, Settings and the palette at 1440 x 900, 1512 x 945 and 1024 x 640: the home screen with an update and '
+@flow('screens-home-palette', 'Home, Settings and the palette in full screen and at 1024 x 640: the home screen with an update and '
       'the account, search results, the drafts page, the palette over home and the editor, typed, locked by the AI, Settings › Account',
       before=setup, home=True)
 def screens_home_palette(r):

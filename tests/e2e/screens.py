@@ -1,9 +1,9 @@
 import subprocess, time
 
 from e2e.ai_panel import agent, click, idle, send
-from e2e.harness import CLI, FIXTURES, Bridge, flow, wait, webdriver
+from e2e.harness import CLI, FIXTURES, WINDOW, Bridge, flow, wait, webdriver
 
-SIZES = [(1440, 900), (1512, 945), (1024, 640)]
+SIZES = [WINDOW, (1024, 640)]
 EDITOR = "return !!document.querySelector('section[aria-label=Timeline]') && !!document.querySelector('section[aria-label=Preview]')"
 FAKE = FIXTURES.parent / 'tests/e2e/fake_agent'
 
@@ -88,7 +88,7 @@ def step(r, name, fn):
         r.check(f'{name} is on screen', False, repr(error))
 
 
-@flow('screens', 'Every main screen of the editor and home at 1440 x 900, 1512 x 945 and 1024 x 640: nothing selected, a title, a video clip, '
+@flow('screens', 'Every main screen of the editor and home in full screen and at 1024 x 640: nothing selected, a title, a video clip, '
       'the AI docked, the AI editing, Export, the launcher, Settings and home, for looking at the design', before=setup)
 def screens(r):
     wait(lambda: r.s.run(EDITOR), 20)
@@ -107,7 +107,7 @@ def screens(r):
         r.s.run(f'{st}.select([]); {st}.seek(1500000)')
         step(r, f'{tag}-editor', lambda: time.sleep(0.8))
         transport_ok(r, f'{tag} editor')
-        if width == 1440:
+        if (width, height) == WINDOW:
             loop_and_speed_keys(r, tag)
         if text:
             step(r, f'{tag}-title', lambda: (r.s.run(f'{st}.select([arguments[0]])', text), time.sleep(0.8)))
@@ -144,10 +144,11 @@ def screens(r):
 
 
 def conversation(r, text):
-    """A conversation with the fake agent at 1512 x 945, beside a selected title: choices, a run's card, and a run at work
+    """A conversation with the fake agent in full screen, beside a selected title: choices, a run's card, and a run at work
     with the inspector locked."""
     st = 'window.__nuzky.store.getState()'
-    resize(r, 1512, 945)
+    tag = f'{WINDOW[0]}x{WINDOW[1]}'
+    resize(r, *WINDOW)
     close_all(r)
     set_ai(r, True)
     if text:
@@ -160,9 +161,9 @@ def conversation(r, text):
     if r.check('a slow edit locks the editor', wait(lambda: r.state()['aiRun'] and r.s.run(f'return {st}.lockShown'), 20)):
         if text:
             r.s.run(f'{st}.select([arguments[0]])', text)
-        step(r, '1512x945-ai-working', lambda: time.sleep(2.5))
+        step(r, f'{tag}-ai-working', lambda: time.sleep(2.5))
     click(r, 'Stop')
     idle(r)
     send(r, 'cut the pause at the start')
     r.check('the fake agent ends its cut with a run card', wait(lambda: agent(r)['status'] == 'idle' and 'run' in agent(r)['kinds'], 30), agent(r))
-    step(r, '1512x945-ai-conversation', lambda: time.sleep(0.8))
+    step(r, f'{tag}-ai-conversation', lambda: time.sleep(0.8))

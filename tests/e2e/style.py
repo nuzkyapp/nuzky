@@ -5,7 +5,7 @@ import json, subprocess, time
 
 from pathlib import Path
 
-from e2e.harness import FIXTURES, MODELS, Bridge, flow, link_models, wait
+from e2e.harness import FIXTURES, MODELS, WINDOW, Bridge, flow, link_models, wait
 from e2e.home import CLICK_TEXT, TYPE, resize
 
 # A style as an older Nuzky wrote it for an invented creator.
@@ -273,7 +273,7 @@ def style(r):
         r.shot('style-1024')
         width = r.s.run(f"const m = document.querySelector('{PAGE}'); return [m.scrollWidth, m.clientWidth]")
         r.check('the page fits the smallest window', width[0] <= width[1], width)
-        resize(r, 1440, 900)
+        resize(r, *WINDOW)
     r.check('no error toast', not r.errors(), r.errors())
 
 

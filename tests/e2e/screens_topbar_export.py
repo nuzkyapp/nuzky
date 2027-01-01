@@ -1,6 +1,6 @@
 import subprocess, time
 
-from e2e.harness import CLI, FIXTURES, Bridge, flow, wait
+from e2e.harness import CLI, FIXTURES, WINDOW, Bridge, flow, wait
 from e2e.screens import EDITOR, SIZES, close_all, resize, set_ai, step
 
 ST = 'window.__nuzky.store.getState()'
@@ -45,8 +45,8 @@ def fake_export(r, out, on):
     time.sleep(0.5)
 
 
-@flow('screens-topbar-export', 'The top bar, the Export dialog, the export capsule and its popover, and the way into the cover and back at 1440 x 900, '
-      '1512 x 945 and 1024 x 640, after exporting through the dialog for real', before=setup)
+@flow('screens-topbar-export', 'The top bar, the Export dialog, the export capsule and its popover, and the way into the cover and back in full screen '
+      'and at 1024 x 640, after exporting through the dialog for real', before=setup)
 def screens_topbar_export(r):
     wait(lambda: r.s.run(EDITOR), 20)
     r.s.run(f"{ST}.edit({{type: 'addText', startUs: 1000000, text: 'AIRTIME', style: {{fontSize: 120, color: '#ffffff'}}}})")
@@ -57,7 +57,7 @@ def screens_topbar_export(r):
     morning = r.s.run(f'return {ST}.snap.path')
 
     # Export through the dialog: it closes once the export starts, the file lands in Save to, and the export is the last one.
-    resize(r, 1440, 900)
+    resize(r, *WINDOW)
     r.s.run("document.querySelector('header [data-spot=export]').click()")
     r.check('Export opens the dialog', wait(lambda: r.s.run(f"return !!document.querySelector('{DIALOG}')"), 5))
     time.sleep(0.6)

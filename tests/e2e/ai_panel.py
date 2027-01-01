@@ -2,7 +2,7 @@ import json, os, re, shutil, subprocess, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from e2e.harness import CLI, FIXTURES, LINUX, MACOS, WINDOWS, clipboard, close_window, flow, leave_editor, press, Session, set_clipboard, wait, webdriver, win32
+from e2e.harness import CLI, FIXTURES, LINUX, MACOS, WINDOW, WINDOWS, clipboard, close_window, flow, leave_editor, press, Session, set_clipboard, wait, webdriver, win32
 from e2e.history import alive as window_alive
 
 FAKE = Path(__file__).resolve().parent / 'fake_agent'
@@ -384,8 +384,8 @@ def ai_panel_chatgpt(r):
         r.shot('chatgpt-small-window-menu')
         r.key('Escape')
         r.shot('chatgpt-small-window')
-        webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})
-        wait(lambda: panel(r)['windowWidth'] >= 1400, 5)
+        webdriver('POST', r.s.path + '/window/rect', {'width': WINDOW[0], 'height': WINDOW[1]})
+        wait(lambda: panel(r)['windowWidth'] == WINDOW[0], 5)
 
         before = r.track()
         send(r, 'Split the clip at 2 s')

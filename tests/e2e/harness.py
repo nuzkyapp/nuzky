@@ -24,6 +24,9 @@ TARGET = Path(os.environ.get('CARGO_TARGET_DIR', ROOT / 'target'))
 RELEASE = os.environ.get('NUZKY_REPRO_RELEASE') == '1'
 APP, CLI, ANALYZE = (TARGET / ('release' if RELEASE else 'debug') / (name + ('.exe' if WINDOWS else '')) for name in ('nuzky-app', 'nuzky', 'nuzky-analyze'))
 WEBKIT_DRIVER = shutil.which('WebKitWebDriver') or '/usr/bin/WebKitWebDriver'
+# The page's size in full screen, where people edit: a Full HD display, and a 14" MacBook below its camera. On Windows
+# the window opens on the desktop, so it keeps the size a smaller display still fits.
+WINDOW = (1920, 1080) if LINUX else (1512, 945) if MACOS else (1440, 900)
 AI_EDITING = 'AI is editing. Stop it to edit yourself.'
 FLOWS = {}
 RUN = None  # The flow in progress; on macOS its app, socket and secret.
@@ -141,10 +144,9 @@ class Session:
             caps = {'capabilities': {'alwaysMatch': {'browserName': 'wry',
                                                      'webkitgtk:browserOptions': {'binary': str(APP), 'args': RUN.args}}}}
         self.path = '/session/' + webdriver('POST', '/session', caps)['sessionId']
-        if WINDOWS:
-            # The page as large as under gamescope, whatever the display's scale; Windows would fit the window to
-            # the screen in fractions of a page pixel.
-            webdriver('POST', self.path + '/window/rect', {'width': 1440, 'height': 900})
+        # The app opens smaller than full screen, and a small display leaves it less still.
+        webdriver('POST', self.path + '/window/rect', {'width': WINDOW[0], 'height': WINDOW[1]})
+        wait(lambda: self.run('return [innerWidth, innerHeight]', retries=3) == list(WINDOW), 5)
 
     def run(self, script, *args, retries=0):
         return webdriver('POST', self.path + '/execute/sync', {'script': script, 'args': list(args)}, retries)
@@ -439,10 +441,6 @@ def run_flow(name):
         r.s = Session()
         if not wait(lambda: r.s.run('return !!window.__nuzky?.store.getState().snap', retries=3), 60):
             raise RuntimeError('the app did not load a project')
-        if MACOS:
-            # The menu bar and the Dock of a small display leave the window shorter than the flows count on.
-            webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})
-            wait(lambda: r.s.run('return window.innerHeight') == 900, 5)
         if not body.welcome:
             # As for a person who has seen setup; tests/e2e/welcome.py goes through it.
             r.s.run('window.__nuzky.welcome.setState({open: false, seen: true})')

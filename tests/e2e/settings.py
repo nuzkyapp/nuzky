@@ -4,7 +4,7 @@ project uses, so an export goes on; Learn from my edits, Revoke on a plugin with
 automatic runs change what the backend does; Privacy leads to the setting it names."""
 import json, shutil, time
 
-from e2e.harness import FIXTURES, ROOT, export, ffprobe, flow, press, wait
+from e2e.harness import FIXTURES, ROOT, WINDOW, export, ffprobe, flow, press, wait
 from e2e.home import TYPE, resize
 
 EXPORT_XML = ROOT / 'skills/nuzky-plugin/examples/export-xml'
@@ -157,7 +157,7 @@ def settings(r):
         fits = r.s.run(FITS)
         r.check('at 1024 x 640 Settings fits the window at 880 x 592', fits['fits'] and fits['width'] == 880 and fits['height'] == 592, fits)
         r.shot('storage-1024')
-        resize(r, 1440, 900)
+        resize(r, *WINDOW)
 
     r.key('Escape')
     r.check('Esc closes it', wait(lambda: not r.s.run(OPEN), 3))

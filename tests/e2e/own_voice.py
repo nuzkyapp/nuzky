@@ -7,7 +7,7 @@ import os, shutil, subprocess, time
 
 import numpy as np
 
-from e2e.harness import FIXTURES, MODELS, TARGET, Bridge, flow, link_models, wait
+from e2e.harness import FIXTURES, MODELS, TARGET, WINDOW, Bridge, flow, link_models, wait
 from e2e.layout import resize
 from e2e.read_aloud import button, captions, click, panel, show_voices, speech, voices as listed, write
 
@@ -127,7 +127,7 @@ def own_voice(r):
     r.shot('own-voice-refused')
     if resize(r, 1024, 640):
         r.shot('own-voice-small')
-    resize(r, 1440, 900)
+    resize(r, *WINDOW)
     if not REAL:
         model_removed(r, models)
         return

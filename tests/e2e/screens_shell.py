@@ -17,7 +17,7 @@ def shared(r):
     return bool(r.s.run("return !!document.querySelector('[role=tablist][aria-label=Column]')"))
 
 
-@flow('screens-shell', 'The editor shell at 1440 x 900, 1512 x 945 and 1024 x 640: the library rail beside the library, the library '
+@flow('screens-shell', 'The editor shell in full screen and at 1024 x 640: the library rail beside the library, the library '
       'folded into the rail while the AI is docked and opened beside the preview, the column the AI shares with the inspector, '
       'toasts, the cover editor beside a docked AI and the AI lock, for looking at the design', before=setup)
 def screens_shell(r):

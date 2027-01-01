@@ -3,7 +3,7 @@ capsule as wide as its word, their right edges on one line. A button that only o
 for it, and Stop and Download never wait."""
 import time
 
-from e2e.harness import AI_EDITING, FIXTURES, Bridge, flow, link_models, press, wait
+from e2e.harness import AI_EDITING, FIXTURES, WINDOW, Bridge, flow, link_models, press, wait
 from e2e.layout import resize
 from e2e.screens import set_ai
 from e2e.screens_home_palette import palette
@@ -183,5 +183,5 @@ def tools(r):
         fits = r.s.run("""const list = document.querySelector('ul[aria-label=Tools]');
             return [...list.querySelectorAll('button')].every((b) => b.getBoundingClientRect().right <= list.getBoundingClientRect().right + 0.5 && b.scrollWidth <= b.clientWidth)""")
         r.check('in the smallest window, 1024 x 640, every action shows whole', fits)
-        resize(r, 1440, 900)
+        resize(r, *WINDOW)
     r.check('no error toast', not r.errors(), r.errors())

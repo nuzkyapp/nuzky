@@ -11,7 +11,8 @@ Each flow gets fresh data, cache and runtime directories, so the app never opens
 joins their running Nuzky. On Linux it runs inside headless gamescope with D-Bus switched off, so no window,
 dialog or notification reaches the desktop. On macOS the app keeps its window off every screen and never
 becomes the active app (src-tauri/src/test_bridge.rs). On Windows its window opens on the desktop, so run it
-where nobody works; input goes to the webview, not the screen. Media and models come from scripts/fixtures.sh.
+where nobody works; input goes to the webview, not the screen. The window is as large as in full screen on a
+person's display (WINDOW in tests/e2e/harness.py). Media and models come from scripts/fixtures.sh.
 
 Needs Pillow and numpy, on Linux gamescope, WebKitWebDriver and python-xlib, and on Windows the Edge WebDriver
 and FFmpeg that scripts/setup-windows-deps.ps1 sets up in the same PowerShell. On Linux the flows run in
@@ -32,7 +33,7 @@ if sys.platform == 'win32' and not sys.flags.utf8_mode:
 sys.dont_write_bytecode = True
 TESTS = Path(__file__).resolve().parent.parent / 'tests'
 sys.path.insert(0, str(TESTS))
-from e2e.harness import ALIGN_MODELS, DEBUG_PORT, DRIVER, DRIVER_PORT, FIXTURES, FLOWS, LINUX, MACOS, MODELS, OUT, RELEASE, ROOT, WINDOWS, port_busy, run_flow, start, started, stop  # noqa: E402
+from e2e.harness import ALIGN_MODELS, DEBUG_PORT, DRIVER, DRIVER_PORT, FIXTURES, FLOWS, LINUX, MACOS, MODELS, OUT, RELEASE, ROOT, WINDOW, WINDOWS, port_busy, run_flow, start, started, stop  # noqa: E402
 
 for module in sorted(p.stem for p in (TESTS / 'e2e').glob('*.py') if p.stem != 'harness'):
     importlib.import_module(f'e2e.{module}')
@@ -212,7 +213,7 @@ def main(args):
             for job in range(sessions):
                 log = open(OUT / (f'{log_name}-{job}.log' if jobs > 1 else f'{log_name}.log'), 'a' if runners and batch is alone else 'w')
                 env = dict(os.environ, NUZKY_REPRO_INNER='1', NUZKY_REPRO_DRIVER_PORT=str(driver_ports[job]), NUZKY_DEV_PORT=str(vite_port))
-                runners.append(subprocess.Popen(['gamescope', '--backend', 'headless', '-W', '1440', '-H', '900', '--', *inner] if LINUX else inner,
+                runners.append(subprocess.Popen(['gamescope', '--backend', 'headless', '-W', str(WINDOW[0]), '-H', str(WINDOW[1]), '--', *inner] if LINUX else inner,
                                                 cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, **group))
             for runner in runners:
                 runner.wait()
