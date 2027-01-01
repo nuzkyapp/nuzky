@@ -859,8 +859,8 @@ def ai_panel_chats(r):
       'offers choices, stops at once and keeps a failed message',
       before=setup, alone=not LINUX)
 def ai_panel(r):
-    r.check('the panel starts closed, with Ask AI in the top bar', panel(r) is None and r.s.run(
-        "return !![...document.querySelectorAll('header button')].find((b) => b.textContent.trim() === 'Ask AI')"))
+    r.check('the panel starts closed, with Ask AI in the top bar', wait(lambda: r.s.run(
+        "return !![...document.querySelectorAll('header button')].find((b) => b.textContent.trim() === 'Ask AI')"), 5) and panel(r) is None)
     r.s.run('document.body.focus()')
     r.key('j', ctrlKey=True)
     p = wait(lambda: panel(r), 5)
@@ -1053,9 +1053,20 @@ def ai_panel(r):
     r.check('a chip that makes the field taller keeps the end of the conversation in view',
             wait(lambda: "Don't send the selected clips" in r.s.run(CHIPS), 5) and wait(lambda: r.s.run(BELOW) <= 2, 3), r.s.run(BELOW))
     r.s.run('window.__nuzky.store.getState().select([])')
+    ends = []
+    for text in ('one\ntwo', 'one\ntwo\nthree', 'one\ntwo\nthree\nfour'):
+        fill(r, text)
+        time.sleep(0.3)
+        ends.append((r.s.run(BELOW), r.s.run(JUMP)))
+    r.check('typing a message of several lines keeps the end of the conversation in view', all(below <= 2 and not jump for below, jump in ends), ends)
+    fill(r, '')
 
+    r.s.run("document.querySelector('aside[aria-label=AI] .overflow-y-auto').scrollTop = 0")
+    wait(lambda: r.s.run(JUMP), 3)
     # A message while it works steers the same agent process, inside the same run.
     send(r, 'steer me please')
+    r.check('a message sent while scrolled up brings the conversation back to its end', wait(lambda: r.s.run(BELOW) <= 2 and not r.s.run(JUMP), 3), r.s.run(BELOW))
+    r.shot('sent-scrolled-up')
     r.check('a steerable edit locks the editor', wait(lambda: r.state()['aiRun'] and 'Pracuju. Napiš mi' in panel(r)['text'], 15))
     pid, count = runs(r)[-1]['pid'], len(runs(r))
     r.s.run("""const t = document.querySelector('aside[aria-label=AI] textarea');
