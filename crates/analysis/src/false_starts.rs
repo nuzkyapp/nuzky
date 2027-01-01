@@ -7,7 +7,8 @@
 
 use nuzky_engine::speech::TimelineWord;
 
-use crate::retakes::{sound, token};
+use crate::retakes::token;
+use crate::thinking::Spoken;
 
 /// What was given up is at most this many words, hesitation sounds left out.
 const GIVEN_UP_WORDS: usize = 12;
@@ -107,8 +108,8 @@ const TWICE_LETTERS: usize = 8;
 /// Words a cut takes without losing any, in order and apart from each other, inclusive: said once more right after, letter
 /// for letter, where the speaker broke off ("I didn't I didn't notice", "It's just… It's just"), or a bare "And so we,"
 /// before "and then we do". Said twice for effect, whole clauses on both sides, they stay.
-pub(crate) fn said_twice(words: &[TimelineWord]) -> Vec<[usize; 2]> {
-    let said = spoken(words);
+pub(crate) fn said_twice(words: &[TimelineWord], languages: Spoken) -> Vec<[usize; 2]> {
+    let said = spoken(words, languages);
     let same: Vec<String> = said.iter().map(|s| exact(&s.word.text)).collect();
     let mut found: Vec<[usize; 2]> = Vec::new();
     for again in 1..said.len() {
@@ -195,8 +196,8 @@ fn only_subject(said: &[Said], start: usize, again: usize) -> bool {
 /// A sentence that stops on a word no clause ends on, where another begins: "We lived there for, I slept there five
 /// nights." Inclusive words. The words given up may hold something said nowhere else, and "the one I'm looking for, I
 /// told him" stops alike.
-pub(crate) fn stopped_short(words: &[TimelineWord]) -> Vec<[usize; 2]> {
-    let said = spoken(words);
+pub(crate) fn stopped_short(words: &[TimelineWord], languages: Spoken) -> Vec<[usize; 2]> {
+    let said = spoken(words, languages);
     let mut found = Vec::new();
     let mut from = 0;
     for k in 0..said.len().saturating_sub(2) {
@@ -217,19 +218,19 @@ pub(crate) fn stopped_short(words: &[TimelineWord]) -> Vec<[usize; 2]> {
     found
 }
 
-fn spoken(words: &[TimelineWord]) -> Vec<Said<'_>> {
+fn spoken<'a>(words: &'a [TimelineWord], languages: Spoken) -> Vec<Said<'a>> {
     words
         .iter()
         .enumerate()
-        .filter(|(_, w)| !sound(w))
+        .filter(|(_, w)| !languages.sound(w))
         .map(|(at, word)| Said { at, word, token: token(&word.text) })
         .filter(|s| !s.token.is_empty())
         .collect()
 }
 
 /// The clauses of `words` given up, in order and apart from each other.
-pub(crate) fn false_starts(words: &[TimelineWord]) -> Vec<FalseStart> {
-    let said = spoken(words);
+pub(crate) fn false_starts(words: &[TimelineWord], languages: Spoken) -> Vec<FalseStart> {
+    let said = spoken(words, languages);
     let mut found: Vec<FalseStart> = Vec::new();
     for again in 1..said.len() {
         let free = found.last().map_or(0, |f| said.partition_point(|s| s.at <= f.to));
@@ -350,6 +351,8 @@ fn no_verb_yet(first: &Said, lost: &[Said], goes_on: &Said) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
 
     /// Words 100 ms apart; "|" is a pause of 500 ms.
@@ -377,7 +380,11 @@ mod tests {
     fn cut(text: &str) -> Vec<String> {
         let words = said(text);
         let given_up = |f: &FalseStart| words[f.from..=f.to].iter().map(|w| w.text.as_str()).collect::<Vec<_>>();
-        false_starts(&words).iter().filter(|f| f.said_again).map(|f| given_up(f).join(" ")).collect()
+        false_starts(&words, Spoken(&HashMap::new()))
+            .iter()
+            .filter(|f| f.said_again)
+            .map(|f| given_up(f).join(" "))
+            .collect()
     }
 
     #[test]
@@ -408,7 +415,7 @@ mod tests {
             let words = said(text);
             let texts =
                 |[from, to]: [usize; 2]| words[from..=to].iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
-            said_twice(&words).into_iter().map(texts).collect::<Vec<_>>()
+            said_twice(&words, Spoken(&HashMap::new())).into_iter().map(texts).collect::<Vec<_>>()
         };
         for (text, gone) in [
             ("We fly jets. And so we, and then we do other things.", vec!["And so we,"]),
@@ -506,7 +513,7 @@ mod tests {
             "The best camera for beginners | The best camera for professionals costs more.",
         ] {
             assert_eq!(cut(text), Vec::<String>::new(), "{text}");
-            assert_eq!(said_twice(&said(text)), Vec::<[usize; 2]>::new(), "{text}");
+            assert_eq!(said_twice(&said(text), Spoken(&HashMap::new())), Vec::<[usize; 2]>::new(), "{text}");
         }
     }
 }

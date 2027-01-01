@@ -16,12 +16,16 @@ SMALL, TURBO, VAD = 'ggml-small.bin', 'ggml-large-v3-turbo-q5_0.bin', 'ggml-sile
 EN_TIMING = 'wav2vec2-base-960h.gguf'
 # The addresses the app asks Hugging Face for, as in src-tauri/src/jobs.rs and ALIGN_MODELS in crates/analysis/src/align.rs.
 EN_TIMING_PATH = f'/cstr/wav2vec2-base-960h-GGUF/resolve/7c025ea07cffc65b211b360e5865dfe59df7e8af/{EN_TIMING}'
+# The one for every language but Czech and English.
+TIMING = 'omniasr-ctc-300m-v2-q8_0.gguf'
+TIMING_PATH = f'/cstr/omniASR-CTC-300M-v2-GGUF/resolve/fc3e3765175be5aaf0c9e75ed25a7e8843ef04d5/{TIMING}'
 SMALL_PATH = f'/ggerganov/whisper.cpp/resolve/main/{SMALL}'
 PATHS = {SMALL_PATH: MODELS / SMALL,
          f'/ggerganov/whisper.cpp/resolve/main/{TURBO}': MODELS / TURBO,
          f'/ggml-org/whisper-vad/resolve/main/{VAD}': MODELS / VAD,
          CS_TIMING_PATH: MODELS / CS_TIMING,
-         EN_TIMING_PATH: MODELS / EN_TIMING}
+         EN_TIMING_PATH: MODELS / EN_TIMING,
+         TIMING_PATH: MODELS / TIMING}
 FREE_MB = 100
 STEP = """const d = document.querySelector('[aria-labelledby=setup-title]');
 if (!d) return null;
@@ -162,10 +166,9 @@ def run(r):
 
     r.s.run(SET_LANGUAGE, 'de')
     d = wait(lambda: (d := step(r)) and d['language'] == 'de' and d['buttons'][0] != f'Download {full} MB' and d, 5)
-    without = mb(file, VAD)
-    r.check('in German, which has no word timing model, one sentence says cuts can land slightly off and Download leaves it out',
-            d and 'In German, a cut between words can land slightly off.' in d['text'] and d['buttons'][0] == f'Download {without} MB'
-            and f'Download gets the {label} model ({mb(file)} MB) and the voice detector (1 MB).' in d['text'], d)
+    r.check('in German Download gets the word timing model of the other languages',
+            d and 'slightly off' not in d['text'] and d['buttons'][0] == f'Download {mb(file, VAD, TIMING)} MB'
+            and f'Download gets the {label} model ({mb(file)} MB), the German word timing model ({mb(TIMING)} MB), and the voice detector (1 MB).' in d['text'], d)
     r.shot('captions-step-german')
     r.s.run(SET_LANGUAGE, 'cs')
     r.check('Czech is picked again', wait(lambda: (step(r) or {}).get('language') == 'cs', 5))
@@ -230,10 +233,10 @@ def run(r):
     r.check('the step says it stopped and offers Resume download, which takes the focus', d and 'Stopped' in (d['status'] or ''), step(r))
     r.s.run(SET_LANGUAGE, 'de')
     left = round((MODELS / SMALL).stat().st_size / 1048576 - part.stat().st_size / 1048576)
-    rest = f'Download gets the rest of the Balanced model ({left} MB) and the voice detector (1 MB).'
+    rest = f'Download gets the rest of the Balanced model ({left} MB), the German word timing model ({mb(TIMING)} MB), and the voice detector (1 MB).'
     d = wait(lambda: (d := step(r)) and rest in d['text'] and d, 5)
     r.check('in another language the line says only the rest of Balanced is left, and adds up to Download',
-            d and d['buttons'][0] == f'Download {left + 1} MB', step(r))
+            d and d['buttons'][0] == f'Download {left + mb(TIMING) + 1} MB', step(r))
     r.s.run(SET_LANGUAGE, 'cs')
     r.check('back in Czech it offers Resume download again', wait(lambda: (d := step(r)) and d['buttons'][0] == 'Resume download', 5), step(r))
     r.s.run(FOCUS_TEXT, 'Resume download', f'{BOX} footer')

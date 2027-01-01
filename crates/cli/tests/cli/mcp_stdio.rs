@@ -973,6 +973,7 @@ fn find_broll_suggests_the_screen_recording_named_in_a_sentence_over_stdio() {
         segments: vec![],
         alignment: None,
         heard: None,
+        unwritten: Vec::new(),
     };
     store.put(&talk, &record).unwrap();
     let run = c.call("begin_run", json!({"label": "media"}));
@@ -1048,6 +1049,7 @@ fn get_cuts_gives_forty_cuts_with_every_word_in_pages_and_in_one_file_over_stdio
         segments: vec![],
         alignment: None,
         heard: None,
+        unwritten: Vec::new(),
     };
     store.put(&talk, &record).unwrap();
     let run = c.call("begin_run", json!({"label": "cuts"}));
@@ -1763,6 +1765,7 @@ fn a_rough_cut_cuts_captions_and_exports_in_one_call_and_one_undo_step() {
         segments: vec![],
         alignment: None,
         heard: None,
+        unwritten: Vec::new(),
     };
     store.put(&asset, &record).unwrap();
     let key = c.call("get_transcript", json!({}))["transcript_key"].clone();
@@ -1850,6 +1853,7 @@ fn place_take(c: &mut Client, duration_us: i64, said: &[(&str, i64, i64)], run_i
         segments: vec![],
         alignment: None,
         heard: None,
+        unwritten: Vec::new(),
     };
     store.put(&asset, &record).unwrap();
     let edits = json!([{"type":"addAssets","assets":[asset]},{"type":"addClip","assetId":"take"}]);
@@ -2080,6 +2084,7 @@ fn emphasis_suggests_and_apply_zooms_punches_in_as_one_undo_over_stdio() {
         segments: vec![],
         alignment: None,
         heard: None,
+        unwritten: Vec::new(),
     };
     store.put(&asset, &record).unwrap();
 
@@ -2306,6 +2311,7 @@ fn get_waveform_shows_what_a_cut_threw_away_over_stdio() {
                 segments: vec![],
                 alignment: None,
                 heard: None,
+                unwritten: Vec::new(),
             },
         )
         .unwrap();
@@ -2956,6 +2962,7 @@ fn long_talk(c: &mut Client) -> Vec<Value> {
                 segments: vec![],
                 alignment: None,
                 heard: None,
+                unwritten: Vec::new(),
             },
         )
         .unwrap();
@@ -4018,6 +4025,7 @@ fn chapters_are_timed_on_the_cut_and_sped_up_video_over_stdio() {
         segments: vec![],
         alignment: None,
         heard: None,
+        unwritten: Vec::new(),
     };
     store.put(&asset, &record).unwrap();
 

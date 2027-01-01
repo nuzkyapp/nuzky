@@ -173,6 +173,7 @@ mod tests {
             segments: vec![],
             alignment: None,
             heard: None,
+            unwritten: Vec::new(),
         };
         store.put(&asset, &record).unwrap();
         let session = ProjectSession::open(&file, Mode::Write, None).unwrap();

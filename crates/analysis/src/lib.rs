@@ -21,6 +21,7 @@ mod spectrum;
 mod speech;
 mod still;
 pub mod style;
+mod thinking;
 mod voice_check;
 mod wav2vec2;
 mod windows;

@@ -2879,6 +2879,7 @@ mod tests {
             segments: vec![],
             alignment: None,
             heard: None,
+            unwritten: Vec::new(),
         };
         transcripts.put(&asset, &record).unwrap();
         let session = nuzky_session::ProjectSession::open(&file, nuzky_session::Mode::Write, None).unwrap();

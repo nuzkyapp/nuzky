@@ -5,7 +5,7 @@ import { keyAsText, keyLine, onKey, type CaptionWordRef } from "../../lib/keywor
 import { followPointer } from "../../lib/drag";
 import { selectUntilTouched } from "../../lib/selectField";
 import { restoreCuts } from "../../lib/speech";
-import { MAX_WORD_CHARS, cutCount, cutLabel, distinctCuts, layout, sameShape, sentenceAt, speedText, takeIssues, takeRows, tokenAt, tokenCounts, type Block, type Run, type TakeRows, type Token } from "../../lib/transcript";
+import { MAX_WORD_CHARS, MAYBE_FILLER, cutCount, cutLabel, distinctCuts, layout, sameShape, sentenceAt, speedText, takeIssues, takeRows, tokenAt, tokenCounts, type Block, type Run, type TakeRows, type Token } from "../../lib/transcript";
 import { aiLocked, markKeyWords, useEditor } from "../../lib/store";
 import { formatDuration, formatTime } from "../../lib/time";
 import type { SuggestedZoom, TakeGroup } from "../../lib/types";
@@ -188,10 +188,10 @@ const Paragraph = memo(function Paragraph({
             <span
               {...common}
               data-zoom={mark ? zoomOf[i] : undefined}
-              title={t.original ? `Recognised as “${t.original}”` : undefined}
-              aria-description={[mark && `Suggested zoom ${zoomLabel(mark.scale)}`, key && "Key word"].filter(Boolean).join(", ") || undefined}
+              title={t.original ? `Recognised as “${t.original}”` : t.maybeFiller ? `${MAYBE_FILLER}. Select it and press Delete to cut it.` : undefined}
+              aria-description={[mark && `Suggested zoom ${zoomLabel(mark.scale)}`, key && "Key word", t.maybeFiller && MAYBE_FILLER].filter(Boolean).join(", ") || undefined}
               style={key ? keyLook(key, selected, playing) : undefined}
-              className={`cursor-text ${selected ? `${i === lo ? "rounded-l-sm" : ""} ${i === hi ? "rounded-r-sm" : ""}` : "rounded-sm hover:bg-raised"} ${mark ? MARK : t.original ? "underline decoration-muted decoration-dotted underline-offset-3" : ""} ${look}`}
+              className={`cursor-text ${selected ? `${i === lo ? "rounded-l-sm" : ""} ${i === hi ? "rounded-r-sm" : ""}` : "rounded-sm hover:bg-raised"} ${mark ? MARK : t.original ? "underline decoration-muted decoration-dotted underline-offset-3" : t.maybeFiller ? "underline decoration-muted decoration-dashed underline-offset-3" : ""} ${look}`}
             >
               {t.text}
             </span>

@@ -514,6 +514,7 @@ fn record(made: &Made, asset: &Asset, voice: &Voice, transcripts: &TranscriptSto
         segments,
         alignment: Some(MADE.into()),
         heard: None,
+        unwritten: Vec::new(),
     })
 }
 

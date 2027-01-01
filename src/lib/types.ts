@@ -5138,6 +5138,10 @@ export type TranscriptWord = {
    * What recognition wrote, when the user corrected the word.
    */
   original?: string,
+  /**
+   * It may only fill the sentence, as "also" set apart by commas in German: the app points at it and never cuts it.
+   */
+  maybeFiller?: boolean,
 };
 
 export type Transform = {

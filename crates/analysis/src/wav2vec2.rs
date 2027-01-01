@@ -223,20 +223,18 @@ mod accelerate {
 impl Wav2Vec2 {
     pub fn load(path: &Path) -> Result<Self> {
         let mut file = Gguf::open(path)?;
-        ensure!(
-            file.content.metadata.get("general.architecture").and_then(|v| v.to_string().ok()).map(String::as_str)
-                == Some("wav2vec2"),
-            "Word timing model is not a wav2vec2 model"
-        );
         let hidden = file.number("hidden_size")?;
         let heads = file.number("num_attention_heads")?;
         ensure!(heads > 0 && hidden % heads == 0, "Word timing model has an invalid attention shape");
         let mut convs = Vec::new();
         for i in 0..file.number("num_feat_extract_layers")? {
-            let has_bias = file.content.tensor_infos.contains_key(&format!("cnn.{i}.conv.bias"));
-            let bias = if has_bias { Some(file.values(&format!("cnn.{i}.conv.bias"))?) } else { None };
-            let stride = file.number(&format!("conv_stride_{i}"))?;
-            let norm = if file.number(&format!("cnn_has_norm_{i}"))? == 1 {
+            let bias = if file.has(&format!("cnn.{i}.conv.bias")) {
+                Some(file.values(&format!("cnn.{i}.conv.bias"))?)
+            } else {
+                None
+            };
+            let stride = file.stride(i)?;
+            let norm = if file.has(&format!("cnn.{i}.norm.weight")) {
                 Some(file.norm(&format!("cnn.{i}.norm"))?)
             } else {
                 None
@@ -271,12 +269,7 @@ impl Wav2Vec2 {
             .iter()
             .map(|v| v.to_string().cloned())
             .collect::<candle_core::Result<_>>()?;
-        let blank = file
-            .content
-            .metadata
-            .get("tokenizer.ggml.padding_token_id")
-            .context("Word timing model lacks its blank")?
-            .to_u32()? as usize;
+        let blank = file.blank()?;
         let position_bias = file.values("pos_conv.bias")?;
         let position_groups = file.number("num_conv_pos_embedding_groups")?;
         let model = Self {
@@ -293,7 +286,7 @@ impl Wav2Vec2 {
             head: file.linear("lm_head")?,
             tokens,
             blank,
-            eps: file.meta("layer_norm_eps")?.to_f32()?,
+            eps: file.eps()?,
         };
         ensure!(
             model.blank < model.tokens.len() && model.head.bias.len() == model.tokens.len(),
@@ -332,9 +325,9 @@ impl Wav2Vec2 {
         self.convs.iter().fold(samples, |len, conv| conv.frames(len))
     }
 
-    /// Log-probabilities of every token in every 20 ms frame of 16 kHz mono `audio`, frames × tokens.
-    /// `cancelled` is checked between layers.
-    pub fn log_probs(&self, audio: &[f32], cancelled: &dyn Fn() -> bool) -> Result<Vec<f32>> {
+    /// Log-probabilities of every token in every 20 ms frame of 16 kHz mono `audio`, frames × tokens, or of the tokens
+    /// `kept` and then the likeliest of the others. `cancelled` is checked between layers.
+    pub fn log_probs(&self, audio: &[f32], kept: Option<&[usize]>, cancelled: &dyn Fn() -> bool) -> Result<Vec<f32>> {
         let stop = || -> Result<()> {
             if cancelled() {
                 bail!("CANCELLED: transcription cancelled");
@@ -396,7 +389,14 @@ impl Wav2Vec2 {
             let log_sum = row.iter().map(|&v| (v - max).exp()).sum::<f32>().ln();
             row.iter_mut().for_each(|v| *v -= max + log_sum);
         });
-        Ok(logits)
+        let Some(kept) = kept else { return Ok(logits) };
+        let frames = logits.par_chunks(self.tokens.len()).flat_map_iter(|row| {
+            let mut next = kept.iter().copied().peekable();
+            let others = row.iter().enumerate().filter(|(id, _)| next.next_if_eq(id).is_none()).map(|(_, &p)| p);
+            let best = others.fold(f32::NEG_INFINITY, f32::max);
+            kept.iter().map(|&id| row[id]).chain([best])
+        });
+        Ok(frames.collect())
     }
 
     /// Adds to `h` what the positional convolution reads around every frame, with as many frames of
@@ -465,13 +465,66 @@ impl Wav2Vec2 {
 struct Gguf {
     content: gguf_file::Content,
     reader: BufReader<File>,
+    /// Omnilingual ASR, which hears over 1600 languages: the same network as Hugging Face's large model, its parts under
+    /// other names and its shape fixed.
+    omnilingual: bool,
 }
+
+/// The parts of a wav2vec2 model as Omnilingual ASR calls them.
+const OMNILINGUAL: &[(&str, &str)] = &[
+    (".norm.", ".ln."),
+    ("feat_proj.ln.", "encoder_frontend.post_extract_ln."),
+    ("feat_proj.", "proj."),
+    ("enc.ln.", "enc_ln."),
+    (".attn.q.", ".attn.q_proj."),
+    (".attn.k.", ".attn.k_proj."),
+    (".attn.v.", ".attn.v_proj."),
+    (".ffn.fc1.", ".ffn.up."),
+    (".ffn.fc2.", ".ffn.down."),
+    (".ln1.", ".attn_ln."),
+    (".ln2.", ".ffn_ln."),
+    ("lm_head.", "ctc."),
+];
 
 impl Gguf {
     fn open(path: &Path) -> Result<Self> {
         let mut reader = BufReader::new(File::open(path).context("Opening word timing model")?);
         let content = gguf_file::Content::read(&mut reader).context("Reading word timing model")?;
-        Ok(Self { content, reader })
+        let architecture = content.metadata.get("general.architecture").and_then(|v| v.to_string().ok());
+        let omnilingual = match architecture.map(String::as_str) {
+            Some("wav2vec2") => false,
+            Some("omniasr-ctc") => true,
+            _ => bail!("Word timing model is not a wav2vec2 model"),
+        };
+        Ok(Self { content, reader, omnilingual })
+    }
+
+    /// What this file calls the part `name` of Hugging Face's model.
+    fn called(&self, name: &str) -> String {
+        let other = OMNILINGUAL.iter().find(|(part, _)| self.omnilingual && name.contains(part));
+        other.map_or_else(|| name.to_owned(), |(part, other)| name.replacen(part, other, 1))
+    }
+
+    fn has(&self, name: &str) -> bool {
+        self.content.tensor_infos.contains_key(&self.called(name))
+    }
+
+    fn stride(&self, layer: usize) -> Result<usize> {
+        if !self.omnilingual {
+            return self.number(&format!("conv_stride_{layer}"));
+        }
+        let strides =
+            self.content.metadata.get("omniasr.cnn_strides").context("Word timing model lacks its strides")?;
+        Ok(strides.to_vec()?.get(layer).context("Word timing model lacks a stride")?.to_i32()? as usize)
+    }
+
+    fn blank(&self) -> Result<usize> {
+        let key = if self.omnilingual { "omniasr.pad_id" } else { "tokenizer.ggml.padding_token_id" };
+        Ok(self.content.metadata.get(key).context("Word timing model lacks its blank")?.to_u32()? as usize)
+    }
+
+    fn eps(&self) -> Result<f32> {
+        if self.omnilingual { Ok(1e-5) } else { Ok(self.meta("layer_norm_eps")?.to_f32()?) }
     }
 
     fn meta(&self, key: &str) -> Result<&gguf_file::Value> {
@@ -479,10 +532,21 @@ impl Gguf {
     }
 
     fn number(&self, key: &str) -> Result<usize> {
-        Ok(self.meta(key)?.to_u32()? as usize)
+        let other = match key {
+            _ if !self.omnilingual => return Ok(self.meta(key)?.to_u32()? as usize),
+            "hidden_size" => "d_model",
+            "num_attention_heads" => "n_heads",
+            "num_feat_extract_layers" => "n_cnn_layers",
+            "num_hidden_layers" => "n_enc_layers",
+            "num_conv_pos_embedding_groups" => return Ok(16),
+            _ => return Ok(1),
+        };
+        let value = self.content.metadata.get(&format!("omniasr.{other}"));
+        Ok(value.with_context(|| format!("Word timing model lacks {other}"))?.to_u32()? as usize)
     }
 
     fn quantised(&mut self, name: &str) -> Result<QTensor> {
+        let name = &self.called(name);
         self.content
             .tensor(&mut self.reader, name, &Device::Cpu)
             .with_context(|| format!("Reading {name} of the word timing model"))

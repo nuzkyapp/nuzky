@@ -1851,10 +1851,12 @@ impl Backend {
                 .into_iter()
                 .map(|h| json!({"after_word": h.after_word, "start_us": h.start_us, "end_us": h.end_us}))
                 .collect();
-            let fillers = nuzky_analysis::retakes(&derived.words, &derived.languages).fillers;
-            return Ok(json!({"fillers": findings::fillers(&fillers),
+            let found = nuzky_analysis::retakes(&derived.words, &derived.languages);
+            return Ok(
+                json!({"fillers": findings::fillers(&found.fillers), "maybe_fillers": findings::fillers(&found.maybe),
                 "hesitations": hesitations, "time_basis": "timeline",
-                "transcript_key": transcript::word_key(&state.project, &derived.words)}));
+                "transcript_key": transcript::word_key(&state.project, &derived.words)}),
+            );
         }
         if matches!(args.kind, AnalysisKind::CoveredFaces) {
             return self.covered_faces(args, state);
@@ -1885,6 +1887,11 @@ impl Backend {
                 words: record.words,
                 segments: vec![],
                 heard: None,
+                unwritten: record
+                    .unwritten
+                    .iter()
+                    .map(|said| nuzky_analysis::Range { start_us: said.start_us, end_us: said.end_us })
+                    .collect(),
             })
         } else {
             None
@@ -1911,7 +1918,8 @@ impl Backend {
                     let peaks = nuzky_engine::audio::prepared_peaks(&cache, &asset).unwrap_or_default();
                     let gaps: Vec<_> = t.words.windows(2).map(|w| nuzky_analysis::Range { start_us: w[0].end_us, end_us: w[1].start_us })
                         .filter(|g| g.end_us - g.start_us >= nuzky_analysis::HESITATION_US).collect();
-                    let hesitations: Vec<_> = nuzky_analysis::hesitations(&peaks, &gaps).into_iter().flatten().collect();
+                    let hesitations: Vec<_> = nuzky_analysis::hesitations(&peaks, &gaps).into_iter().flatten()
+                        .filter(|h| !t.unwritten.iter().any(|said| said.start_us < h.end_us && h.start_us < said.end_us)).collect();
                     json!({"ranges": nuzky_analysis::filler_words(&t, &t.language), "hesitations": hesitations})
                 }
                 AnalysisKind::Beats => {
@@ -5738,6 +5746,7 @@ mod transcript_tests {
                     segments: vec![],
                     alignment: None,
                     heard: None,
+                    unwritten: Vec::new(),
                 },
             )
             .unwrap();

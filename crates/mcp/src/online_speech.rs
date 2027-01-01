@@ -230,6 +230,7 @@ pub fn recognise(
         words,
         alignment: Some(MODEL.into()),
         heard: sure.then(|| spoken.into()),
+        unwritten: Vec::new(),
     };
     check_cancel(cancel)?;
     store.put(asset, &record)?;

@@ -82,7 +82,8 @@ that preserves both size and mtime is not detected; this is not a content hash.
   filter follows the existing caption path, not a high-quality antialias resampler.
 - `align_to_sound` measures word times in the sound after recognition. With an `Aligner`
   (`align_model(language)`: Czech `wav2vec2-xls-r-300m-cs-250` quantised to 8 bits, 373 MB,
-  and English `wav2vec2-base-960h`, 207 MB, both Apache-2.0 GGUF files run on the CPU,
+  English `wav2vec2-base-960h`, 207 MB, and for every other language `omniASR-CTC-300M-v2`,
+  360 MB, all Apache-2.0 GGUF files run on the CPU,
   where each convolution of the feature encoder is one matrix product that reads its
   input in place), a wav2vec2 CTC model hears which letter is spoken in every 20 ms frame
   and a Viterbi path spells the words through those frames. Words a second apart in Whisper's

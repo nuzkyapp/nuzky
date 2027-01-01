@@ -30,6 +30,10 @@ pub struct Word {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     original: Option<String>,
+    /// It may only fill the sentence, as "also" set apart by commas in German: the app points at it and never cuts it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    maybe_filler: Option<bool>,
 }
 
 /// The timeline's speech as it is now, from the transcripts of its media files.
@@ -132,6 +136,7 @@ fn view_at(host: &Host, tightness: Tightness, speed: PauseSpeed) -> Result<Trans
                 end_us: w.end_us,
                 text: w.text.clone(),
                 original: derived.original(w).map(str::to_owned),
+                maybe_filler: found.maybe.iter().any(|f| f.from <= i && i <= f.to).then_some(true),
             })
             .collect(),
         pauses,
@@ -508,6 +513,7 @@ pub mod fixtures {
             segments: vec![],
             alignment: None,
             heard: None,
+            unwritten: Vec::new(),
         };
         store.put(asset, &record).unwrap();
     }

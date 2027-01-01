@@ -198,7 +198,7 @@
         },
         {
           "name": "speech-models download",
-          "summary": "Download one of those models. Needed once before anything that works with words. With `en` or `cs` it also downloads the model that times the words.",
+          "summary": "Download one of those models. Needed once before anything that works with words. With a language it also downloads the model that times its words.",
           "writes": "The model in Nuzky's data folder.",
           "unstable": "Added after Nuzky 0.1.21.",
           "output": "Progress on the standard error.",

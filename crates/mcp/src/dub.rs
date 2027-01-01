@@ -348,6 +348,7 @@ pub fn keep(dubbed: &Dubbed, request: &Request, transcripts: &TranscriptStore) -
                 segments,
                 alignment: Some(MADE.into()),
                 heard: None,
+                unwritten: Vec::new(),
             };
             transcripts.put(&asset, &record)?;
         }
