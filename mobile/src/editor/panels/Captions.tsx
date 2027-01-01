@@ -203,6 +203,8 @@ function Start({ project, busy, children }: { project: Project; busy: boolean; c
   const [perCaption, setPerCaption] = useState<number | null>(null);
   const [lines, setLines] = useState<number | null>(null);
   const online = useOnlineLook(clipIds);
+  const latest = useEngine(latestJob('captions'));
+  const whole = useOnlineLook();
   const model = online?.on ? choiceLabel(ELEVENLABS) : `${choiceLabel(settings.speechModel)}${settings.exactTiming ? ' · word timing' : ''}`;
   const make = () => {
     const { name, look } = style;
@@ -224,12 +226,12 @@ function Start({ project, busy, children }: { project: Project; busy: boolean; c
         />
         <Option label="Spoken language" value={languageName(settings.speechLanguage)} onPress={() => chooseLanguage()} />
         <Option label="Recognition" value={model} onPress={() => openModels('Captions')} />
-        {!busy && <OnlineOffer look={online} again={() => startSpeech({ refresh: true }).catch(fail)} />}
+        {!busy && <OnlineOffer look={whole} again={() => startSpeech({ refresh: true }).catch(fail)} />}
         <ChipRow label="Words" items={PER_CAPTION} current={perCaption} onPick={setPerCaption} />
         <ChipRow label="Lines" items={LINES} current={lines} onPick={setLines} />
         <ForRow chosen={chosen} clipIds={clipIds} />
       </View>
-      <OnlinePrice look={online} />
+      <OnlinePrice look={online} job={busy ? latest : null} />
       {!busy && (
         <>
           <Button label={clipIds ? `Generate captions for ${count(clipIds.length, 'clip')}` : 'Generate captions'} reason={lock} onPress={make} />
@@ -255,6 +257,7 @@ function Made({ project, track, busy, children }: { project: Project; track: Tra
   const [pickedLines, setPickedLines] = useState<number | null>();
   const model = recognised?.model === ELEVENLABS ? choiceLabel(ELEVENLABS) : SPEECH_CHOICES.find((c) => c.id === recognised?.model)?.label;
   const online = useOnlineLook(clipIds);
+  const latest = useEngine(latestJob('captions'));
   const words = track.clips.reduce((n, c) => n + wordCount(c), 0);
   const spoken = captionTracks(project).speech?.clips ?? [];
   const made = wordsPer(spoken);
@@ -279,7 +282,7 @@ function Made({ project, track, busy, children }: { project: Project; track: Tra
       { text: 'Regenerate', onPress: () => makeCaptions(request(clipIds)) },
     ]);
   };
-  const afresh = () => startSpeech({ captions: request(null), refresh: true }).catch(fail);
+  const afresh = () => startSpeech({ captions: request(clipIds), refresh: true }).catch(fail);
   const wordRows = (
     <>
       <ForRow chosen={chosen} clipIds={clipIds} />
@@ -290,7 +293,7 @@ function Made({ project, track, busy, children }: { project: Project; track: Tra
         value={[model, recognised && languageName(recognised.language)].filter(Boolean).join(' · ')}
         onPress={() => askAgain({ captions: request(null) }, 'Captions')}
       />
-      <OnlinePrice look={online} again={busy ? undefined : () => askAgain({ captions: request(null) }, 'Captions')} />
+      <OnlinePrice look={online} job={busy ? latest : null} again={() => askAgain({ captions: request(clipIds) }, 'Captions')} />
       {!busy && (
         <Button
           kind={same ? 'raised' : 'prominent'}
@@ -314,7 +317,7 @@ function Made({ project, track, busy, children }: { project: Project; track: Tra
     <PanelFrame>
       <PanelHead title="Captions" detail={facts.filter(Boolean).join(' · ')} />
       <Languages project={project} track={track} language={language} />
-      {!busy && !track.translation && !lock && <OnlineOffer look={online} again={afresh} remakes />}
+      {!busy && !track.translation && !lock && <OnlineOffer look={online} again={afresh} remakes clipIds={clipIds} />}
       {uncaptioned.length > 0 && !busy && !track.translation && (
         <Note
           text={`${count(uncaptioned.length, 'clip')} ${uncaptioned.length === 1 ? 'has' : 'have'} no captions`}
@@ -322,6 +325,7 @@ function Made({ project, track, busy, children }: { project: Project; track: Tra
           onAction={() => makeCaptions(request(uncaptioned))}
         />
       )}
+      {uncaptioned.length > 0 && !busy && !track.translation && !!online?.missing.durationUs && <OnlinePrice look={online} />}
       <CaptionLookTabs
         project={project}
         track={track}

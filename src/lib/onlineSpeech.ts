@@ -4,7 +4,7 @@ import { api, errorText, plainError } from "./api";
 import { useElevenLabs } from "./elevenlabs";
 import { isCharged } from "./onlineWords";
 import { setSpeechModel, useSpeech } from "./speech";
-import { useEditor } from "./store";
+import { currentEpoch, useEditor } from "./store";
 import type { OnlineSpeech } from "./types";
 
 const CLOSED_KEY = "nuzky.onlineSpeechClosed";
@@ -17,7 +17,7 @@ export const useOnlineSpeech = create<{
   /** Counts changes of it, so what it costs is read again. */
   changes: number;
   /** What the user is asked to agree to; `again` transcribes anew what this computer got wrong, once they do, and `remakes` the captions. */
-  asking: { look: OnlineSpeech; again: (() => void) | null; remakes: boolean } | null;
+  asking: { look: OnlineSpeech; again: (() => void) | null; remakes: boolean; clipIds: string[] | null; epoch: string | undefined } | null;
   saving: boolean;
   error: string | null;
   /** The languages in which Not now was chosen. */
@@ -72,18 +72,18 @@ export async function pickModel(model: string) {
 }
 
 /** Chooses ElevenLabs: at once when the user agreed to it before, else the dialog says what that means first. */
-export async function chooseElevenLabs(again: (() => void) | null = null, remakes = false) {
-  const look = await lookOnline();
+export async function chooseElevenLabs(again: (() => void) | null = null, remakes = false, clipIds: string[] | null = null) {
+  const look = await lookOnline(clipIds);
   if (!look) return;
-  if (!look.agreed) return set({ asking: { look, again, remakes }, error: null });
+  if (!look.agreed) return set({ asking: { look, again, remakes, clipIds, epoch: currentEpoch() }, error: null });
   if (await keep(true)) again?.();
 }
 
 export const closeAsking = () => set({ asking: null, error: null });
 
-/** The account was connected in the dialog, or the project changed under it. */
+/** The account was connected in the dialog. */
 export async function askAnew() {
-  const look = await lookOnline();
+  const look = await lookOnline(useOnlineSpeech.getState().asking?.clipIds ?? null);
   const { asking } = useOnlineSpeech.getState();
   if (look && asking) set({ asking: { ...asking, look } });
 }
@@ -93,7 +93,7 @@ export async function agree() {
   const { asking, saving } = useOnlineSpeech.getState();
   if (!asking || saving || !(await keep(true))) return;
   closeAsking();
-  asking.again?.();
+  if (asking.epoch === currentEpoch()) asking.again?.();
 }
 
 async function keep(on: boolean): Promise<boolean> {

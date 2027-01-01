@@ -79,8 +79,8 @@ export async function speechArgs() {
 export async function startSpeech(request: SpeechRequest) {
   const epoch = sessionEpoch();
   const { captions, refresh, anyModel } = request;
-  const args = { ...(await speechArgs()), model: await recogniser(), refresh, anyModel, epoch };
   try {
+    const args = { ...(await speechArgs()), model: await recogniser(captions?.clipIds ?? null), refresh, anyModel, epoch };
     const job = await (captions ? runJob('captions', { ...args, ...captions }) : runJob('transcribe', args));
     const { panel } = useEditor.getState();
     const seen = !!request.quiet || panel === (captions ? 'captions' : 'transcript');
@@ -120,7 +120,7 @@ export const openModels = (from: string) => router.push({ pathname: '/captions-m
 /** Asks before recognising every file again with the chosen model and language, from the panel `from`. */
 export async function askAgain(request: SpeechRequest, from: string) {
   const { speechModel, speechLanguage } = useSettings.getState();
-  const look = await lookOnline();
+  const look = await lookOnline(request.captions?.clipIds ?? null);
   const who = look?.on ? `ElevenLabs${look.again.durationUs > 0 ? `, ${about(look.again.price).toLowerCase()}` : ''}` : choiceLabel(speechModel);
   const language = speechLanguage === 'auto' ? 'language detected' : languageName(speechLanguage);
   const captions = request.captions

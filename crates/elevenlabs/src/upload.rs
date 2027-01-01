@@ -13,8 +13,6 @@ use crate::{ElevenLabs, request};
 
 /// Sending that gets no further for this long has lost its connection.
 const STALLED: Duration = Duration::from_secs(60);
-/// The longest wait for an answer once the whole recording is there.
-const MAX_ANSWER: Duration = Duration::from_secs(30 * 60);
 
 /// What hears, on the thread that sends, how the request goes on, also when nobody waits for it any more.
 pub trait Told: Send + 'static {
@@ -31,6 +29,8 @@ pub(crate) struct Upload<'a> {
     pub what: &'static str,
     pub fields: Vec<(&'static str, &'a str)>,
     pub sound: &'a Path,
+    /// The longest wait for the answer once the whole recording is there.
+    pub max_answer: Duration,
     /// How long the answer is still waited for after a stop, once the whole recording is there.
     pub last_answer: Duration,
 }
@@ -45,7 +45,7 @@ impl Upload<'_> {
         sent: &mut dyn FnMut(u8),
         told: impl Told,
     ) -> Result<Vec<u8>> {
-        let Self { path, what, fields, sound, last_answer } = self;
+        let Self { path, what, fields, sound, max_answer, last_answer } = self;
         let file = File::open(sound).context("Reading the sound to send")?;
         let length = file.metadata()?.len();
         let boundary = format!("nuzky-{}", uuid::Uuid::new_v4().simple());
@@ -67,7 +67,7 @@ impl Upload<'_> {
         let mut body = Sending { body, sent: gone.clone(), total, stop: stop.clone(), told };
         let (key, api) = (labs.key()?, labs.api.clone());
         let done = std::thread::Builder::new().name("elevenlabs-send".into()).spawn(move || {
-            let request = request::agent(&api, MAX_ANSWER)
+            let request = request::agent(&api, max_answer)
                 .post(format!("{api}{path}"))
                 .header("xi-api-key", &key)
                 .header("content-type", format!("multipart/form-data; boundary={boundary}"))
@@ -94,7 +94,7 @@ impl Upload<'_> {
                 (false, Some(_)) => true,
                 (false, None) => moved.elapsed() > STALLED,
                 (true, Some(since)) => since.elapsed() >= last_answer,
-                (true, None) => moved.elapsed() > MAX_ANSWER,
+                (true, None) => moved.elapsed() > max_answer,
             };
             if over {
                 stop.store(true, Ordering::Relaxed);

@@ -2484,7 +2484,7 @@ impl Backend {
         let project = self.media_project(&state.project);
         let mut assets = Vec::new();
         let mut skipped = Vec::new();
-        if let Some(ids) = args.asset_ids {
+        if let Some(ids) = args.asset_ids.clone() {
             for id in ids {
                 let asset = project.asset(&id).with_context(|| format!("UNKNOWN_ASSET: {id}"))?;
                 if !assets.iter().any(|a: &nuzky_engine::model::Asset| a.id == id) {
@@ -2502,7 +2502,7 @@ impl Backend {
             }
         }
         if args.model.as_deref().map_or_else(online_speech::on, |model| model == online_speech::MODEL) {
-            return self.transcribe_online(assets, skipped, args.language, args.price_agreed == Some(true), state);
+            return self.transcribe_online(assets, skipped, args, state);
         }
         let ask = args.model.is_none().then(transcript::ask_for_model).flatten();
         let speech = self.phone.as_ref().map(|phone| phone.speech);
@@ -2638,25 +2638,31 @@ impl Backend {
     fn transcribe_online(
         &self,
         mut assets: Vec<nuzky_engine::model::Asset>,
-        skipped: Vec<Value>,
-        language: Option<String>,
-        agreed: bool,
+        mut skipped: Vec<Value>,
+        args: Transcribe,
         state: &SessionState,
     ) -> Result<Value> {
         let chosen = || match &self.phone {
             Some(phone) => Some((phone.speech)().language),
             None => crate::speech_models::picked_language(),
         };
-        let language = language.or_else(chosen).unwrap_or_else(|| "auto".into());
+        let language = args.language.or_else(chosen).unwrap_or_else(|| "auto".into());
         nuzky_analysis::check_language(&language)?;
         ensure!(
             crate::elevenlabs::connected(),
             "ELEVENLABS_NOT_CONNECTED: The user connects ElevenLabs in Settings, AI, or you name a model of list_speech_models."
         );
+        assets.retain(|asset| {
+            let own = nuzky_engine::speech::speaks(asset) && asset.speech.is_none();
+            if !own {
+                skipped.push(json!({"asset_id": asset.id, "error": "NOT_A_RECORDING: library music, effects and text read aloud are never sent to be transcribed."}));
+            }
+            own
+        });
         let store = self.host.transcripts.clone();
         let mut unchanged = Vec::new();
         assets.retain(|asset| match store.get(asset) {
-            Ok(Some(record)) if online_speech::made(&record, &language) => {
+            Ok(Some(record)) if online_speech::made(&record, &language) || (args.model.is_none() && !args.again) => {
                 unchanged.push(json!({"asset_id": asset.id, "words": record.words.len(), "language": record.language}));
                 false
             }
@@ -2667,7 +2673,7 @@ impl Backend {
         }
         let cost = online_speech::cost(&store, &assets, &language);
         ensure!(
-            agreed || cost.duration_us == 0,
+            args.price_agreed == Some(true) || cost.duration_us == 0,
             "PRICE_UNCONFIRMED: ElevenLabs would get {:.1} minutes of the sound of the user's files and charge them {}. Say so, ask with suggest_options, and only when they agree call again with model \"{}\" and price_agreed true. To recognise it on this device, name a model of list_speech_models instead.",
             cost.duration_us as f64 / 60e6,
             online_speech::about(cost.price),

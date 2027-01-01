@@ -1,15 +1,15 @@
 import { X } from "lucide-react";
 import { chooseElevenLabs, notNow, useOnlineSpeech } from "../../lib/onlineSpeech";
-import { againLabel, isOld, offerText, offerTitle, priceLine } from "../../lib/onlineWords";
-import type { OnlineSpeech } from "../../lib/types";
+import { againLabel, isOld, isOnline, offerText, offerTitle, priceLine } from "../../lib/onlineWords";
+import type { JobEvent, OnlineSpeech } from "../../lib/types";
 import { ElevenLabsLogo } from "../ElevenLabsLogo";
 import { Button, IconButton } from "../ui";
 
 /** What ElevenLabs charges for the transcript that starts beside it. Words that are from this computer can be recognised
  * anew with `again`. */
-export function OnlinePrice({ look, again, busy }: { look: OnlineSpeech | null; again: () => void; busy: boolean }) {
+export function OnlinePrice({ look, again, job }: { look: OnlineSpeech | null; again: () => void; job: JobEvent | undefined }) {
   if (!look?.on) return null;
-  if (isOld(look) && !busy)
+  if (isOld(look) && !job)
     return (
       <div className="flex flex-col gap-1.5" data-online-price>
         <p className="text-[12px] leading-4 text-muted">These words are from this computer.</p>
@@ -20,14 +20,14 @@ export function OnlinePrice({ look, again, busy }: { look: OnlineSpeech | null; 
     );
   return (
     <p className="tabular flex min-w-0 items-center gap-1.5 text-[12px] leading-4 text-muted" data-online-price>
-      <ElevenLabsLogo size={11} /> {priceLine(look)}
+      <ElevenLabsLogo size={11} /> {priceLine(look, isOnline(job?.phase))}
     </p>
   );
 }
 
 /** Offers ElevenLabs where this computer gets many words wrong, until it is used or Not now is chosen. `again` recognises
  * anew what was already recognised here, and `remakes` the captions then. */
-export function OnlineOffer({ look, again, remakes = false, blocked }: { look: OnlineSpeech | null; again: () => void; remakes?: boolean; blocked?: string | null }) {
+export function OnlineOffer({ look, again, remakes = false, clipIds = null }: { look: OnlineSpeech | null; again: () => void; remakes?: boolean; clipIds?: string[] | null }) {
   const closed = useOnlineSpeech((s) => s.closed);
   const short = look?.short;
   if (!short || look.on || closed.includes(short.language)) return null;
@@ -39,8 +39,8 @@ export function OnlineOffer({ look, again, remakes = false, blocked }: { look: O
         <X size={14} />
       </IconButton>
       <span className="mt-1.5 flex">
-        <Button className="h-7 text-[12px]" disabled={!!blocked} disabledReason={blocked ?? undefined} onClick={() => void chooseElevenLabs(short.made ? again : null, remakes)}>
-          <ElevenLabsLogo size={11} /> {short.made ? "Transcribe with ElevenLabs…" : "Use ElevenLabs…"}
+        <Button className="h-7 text-[12px]" onClick={() => void chooseElevenLabs(short.made ? again : null, remakes, clipIds)}>
+          <ElevenLabsLogo size={11} /> {short.made ? (look.agreed ? againLabel(look) : "Transcribe with ElevenLabs…") : look.agreed ? "Use ElevenLabs" : "Use ElevenLabs…"}
         </Button>
       </span>
     </section>

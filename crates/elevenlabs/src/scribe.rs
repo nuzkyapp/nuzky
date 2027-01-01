@@ -24,8 +24,7 @@ pub const EXCELLENT: [&str; 36] = [
 pub struct Scribed {
     /// ISO 639-1 or 639-3.
     pub language_code: String,
-    #[serde(default)]
-    pub language_probability: f64,
+    pub language_probability: Option<f64>,
     #[serde(default)]
     pub words: Vec<Token>,
 }
@@ -37,8 +36,7 @@ pub struct Token {
     pub kind: TokenKind,
     pub start: Option<f64>,
     pub end: Option<f64>,
-    #[serde(default)]
-    pub logprob: f64,
+    pub logprob: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -56,14 +54,25 @@ impl Scribed {
     }
 }
 
+/// What to recognise.
+pub struct Recording<'a> {
+    pub sound: &'a Path,
+    /// None has ElevenLabs hear which one it is.
+    pub language: Option<&'a str>,
+    pub duration: Duration,
+}
+
+/// The wait for an answer nobody gives: far longer than ElevenLabs takes, which grows with the recording.
+fn max_answer(duration: Duration) -> Duration {
+    Duration::from_secs(5 * 60) + duration / 6
+}
+
 impl ElevenLabs {
-    /// Sends the recording at `sound` and waits for what is said in it, filler words and false starts included, in
-    /// `language` or the one ElevenLabs hears. `sent` hears the percent that is gone. ElevenLabs charges once all of it is
+    /// Sends the recording and waits for what is said in it, filler words and false starts included. `sent` hears the percent that is gone. ElevenLabs charges once all of it is
     /// there, so a stop after that leaves the request running and `told` gets the answer all the same.
     pub fn transcribe(
         &self,
-        sound: &Path,
-        language: Option<&str>,
+        recording: &Recording,
         cancel: &AtomicBool,
         sent: &mut dyn FnMut(u8),
         told: impl Told,
@@ -75,8 +84,9 @@ impl ElevenLabs {
             ("tag_audio_events", "false"),
             ("diarize", "false"),
         ];
-        fields.extend(language.map(|language| ("language_code", language)));
+        fields.extend(recording.language.map(|language| ("language_code", language)));
         let (path, what) = ("/v1/speech-to-text", "transcribe");
-        Upload { path, what, fields, sound, last_answer: Duration::ZERO }.send(self, cancel, sent, told)
+        let (sound, max_answer) = (recording.sound, max_answer(recording.duration));
+        Upload { path, what, fields, sound, max_answer, last_answer: Duration::ZERO }.send(self, cancel, sent, told)
     }
 }

@@ -17,7 +17,8 @@ const MODEL: &str = "dubbing_v2.5";
 const LOOK_AGAIN: Duration = if cfg!(test) { Duration::from_millis(20) } else { Duration::from_secs(5) };
 /// A dub that takes longer than this is stuck.
 const MAX_WAIT: Duration = Duration::from_secs(3 * 60 * 60);
-/// The longest wait for the project once the whole recording is there and the user stopped.
+/// The longest wait for the project once the whole recording is there, and the longest after a stop.
+const MAX_ANSWER: Duration = Duration::from_secs(10 * 60);
 const LAST_ANSWER: Duration = Duration::from_secs(20);
 /// How often in a row asking may fail before the wait ends, as a connection drops now and then.
 const MAX_FAILED: u32 = 24;
@@ -110,8 +111,14 @@ impl ElevenLabs {
             fields.push(("disable_voice_cloning", "true"));
         }
         // Once all of it is there, the project exists and is charged, so its id is waited for even when stopped.
-        let upload =
-            Upload { path: "/v1/dubbing/project", what: DUB, fields, sound: dub.sound, last_answer: LAST_ANSWER };
+        let upload = Upload {
+            path: "/v1/dubbing/project",
+            what: DUB,
+            fields,
+            sound: dub.sound,
+            max_answer: MAX_ANSWER,
+            last_answer: LAST_ANSWER,
+        };
         let answer = upload.send(self, cancel, &mut |percent| step(DubStep::Sending(percent)), ())?;
         Ok(request::read::<Project>(&answer)?.project_id)
     }

@@ -162,9 +162,9 @@ export function CaptionsTab() {
   const heading = translations.length > 0 && editing ? `Style · ${editing.translation ? languageName(editing.translation) : (spoken ?? "Captions")}` : "Style";
 
   const making = !translation && !running;
-  const again = () => void startSpeech(hasCaptions ? look : null, true);
+  const again = () => void startSpeech(hasCaptions || ids.length > 0 ? look : null, true, ids.length > 0 ? ids : null);
   const weak = !!online?.short?.made;
-  const offer = !busy && <OnlineOffer look={online} again={again} remakes={hasCaptions} />;
+  const offer = !busy && <OnlineOffer look={online} again={again} remakes={hasCaptions} clipIds={ids.length > 0 ? ids : null} />;
   const main = translation ? (
     <TranslateAgain language={translation.translation ?? ""} />
   ) : running ? (
@@ -268,7 +268,7 @@ export function CaptionsTab() {
             />
           </div>
         )}
-        {!translation && !blocker && <OnlinePrice look={online} again={again} busy={busy} />}
+        {!translation && !blocker && <OnlinePrice look={online} again={again} job={running} />}
         {short ? (
           <div className="flex items-center gap-2 *:first:min-w-0 *:first:flex-1">
             {main}

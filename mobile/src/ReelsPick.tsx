@@ -245,7 +245,7 @@ export function ReelsPick({ bottom, onBack, fixed }: { bottom: number; onBack?: 
                   <Text style={styles.cancel}>Cancel</Text>
                 </Pressable>
               </View>
-              {phase === 'transcribing' && <OnlinePrice look={look} />}
+              {phase === 'transcribing' && <OnlinePrice look={look} job={transcribing} />}
             </View>
           )}
         </View>

@@ -322,6 +322,7 @@ const untranscribed = (project: Project, view: TranscriptView) =>
 function Start({ project, view, running, children }: { project: Project; view: TranscriptView; running: boolean; children: ReactNode }) {
   const { speechModel, speechLanguage } = useSettings();
   const online = useOnlineLook();
+  const job = useEngine(speechJob);
   const lost = view.unavailable.filter((u) => u.kind !== 'changed');
   const stuck = view.untranscribed.length > 0 && view.untranscribed.every((id) => lost.some((u) => u.assetId === id));
   const blocker = speechBlocker(project);
@@ -334,7 +335,7 @@ function Start({ project, view, running, children }: { project: Project; view: T
       <Missing project={project} view={view} running={running} first />
       {children}
       {silent && !running && <Note text="No words were recognised." />}
-      {!blocker && <OnlinePrice look={online} />}
+      {!blocker && <OnlinePrice look={online} job={job} />}
       {!running && (
         <Button
           label={silent ? 'Transcribe again' : 'Transcribe'}

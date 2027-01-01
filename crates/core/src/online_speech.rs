@@ -148,11 +148,11 @@ pub(crate) fn recognise(
     cancel: &AtomicBool,
     report: Report,
 ) -> Result<()> {
-    online_speech::check_agreed()?;
     let total = assets.iter().map(|asset| asset.duration_us.max(1) as f64).sum::<f64>();
     let (mut done, mut recognised) = (0.0, HashSet::new());
     for asset in assets {
         check_cancelled(cancel)?;
+        online_speech::check_agreed()?;
         let weight = asset.duration_us.max(1) as f64;
         if recognised.insert(store.fingerprint(asset)?) {
             let mut stage = |stage| {

@@ -39,10 +39,11 @@ export const KEY = "Nuzky connects with an API key, a code you copy from your El
 export const REMADE = "Your captions are made again. Ones you changed by hand go back to what was said.";
 export const STANDING = (button: string, where: string) => `Once you choose ${button}, Nuzky transcribes there without asking again and always shows the price. Change it back any time under ${where}.`;
 
-/** What a transcript costs now, for the line by the button that starts it. */
-export function priceLine({ missing, awaited }: OnlineSpeech): string {
+/** What a transcript costs now, for the line by the button that starts it, or while one is `sending` its sound. */
+export function priceLine({ missing, again, awaited }: OnlineSpeech, sending = false): string {
   if (awaited.durationUs > 0) return `Sent already and charged once, ${about(awaited.price).toLowerCase()}`;
-  return missing.durationUs > 0 ? `${about(missing.price)} for ${formatDuration(missing.durationUs)} of sound` : "Already transcribed, so nothing is sent";
+  const cost = sending && missing.durationUs === 0 ? again : missing;
+  return cost.durationUs > 0 ? `${about(cost.price)} for ${formatDuration(cost.durationUs)} of sound` : "Already transcribed, so nothing is sent";
 }
 
 /** The words there are from this device, though ElevenLabs recognises speech now. */

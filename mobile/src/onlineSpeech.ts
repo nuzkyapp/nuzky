@@ -23,10 +23,12 @@ export const useOnlineSpeech = create<{
 const set = useOnlineSpeech.setState;
 
 /** Reads what ElevenLabs would get and charge now for the speech of `clipIds`, or of the whole open video. */
-export async function lookOnline(clipIds: string[] | null = null): Promise<OnlineSpeech | null> {
+export const lookOnline = (clipIds: string[] | null = null): Promise<OnlineSpeech | null> => read(clipIds).catch(() => null);
+
+async function read(clipIds: string[] | null) {
   const { speechModel: model, speechLanguage: language } = useSettings.getState();
-  const look = await result<OnlineSpeech>('onlineSpeech', { model, language, clipIds }).catch(() => null);
-  if (look) set({ on: look.on });
+  const look = await result<OnlineSpeech>('onlineSpeech', { model, language, clipIds });
+  set({ on: look.on });
   return look;
 }
 
@@ -52,10 +54,10 @@ export function useOnlineLook(clipIds: string[] | null = null): OnlineSpeech | n
 }
 
 /** Who recognises speech the user asks for: ElevenLabs once they chose it, else the model on this phone. */
-export async function recogniser() {
-  const look = await lookOnline();
-  if (!look?.on) return useSettings.getState().speechModel;
-  set({ price: about(look.missing.price).toLowerCase() });
+export async function recogniser(clipIds: string[] | null = null) {
+  const look = await read(clipIds);
+  if (!look.on) return useSettings.getState().speechModel;
+  set({ price: about(look.missing.price || look.again.price).toLowerCase() });
   return ELEVENLABS;
 }
 
@@ -71,14 +73,18 @@ export async function pickModel(speechModel: string) {
 }
 
 /** Chooses ElevenLabs: at once when the user agreed to it before, else a sheet says what that means first. */
-export async function chooseElevenLabs(again: (() => void) | null = null, remakes = false) {
-  const look = await lookOnline();
+export async function chooseElevenLabs(again: (() => void) | null = null, remakes = false, clipIds: string[] | null = null) {
+  const look = await lookOnline(clipIds);
   if (!look) return;
   if (!look.agreed) {
     set({ asking: { look, again, remakes } });
     return router.push('/online-speech');
   }
-  await keep(true).catch(fail);
+  try {
+    await keep(true);
+  } catch (e) {
+    return fail(e);
+  }
   again?.();
 }
 

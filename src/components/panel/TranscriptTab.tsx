@@ -368,7 +368,7 @@ export function TranscriptTab() {
         <div className={`flex flex-col gap-3.5 overflow-y-auto p-3.5 ${reading ? "shrink-0 [@media(max-height:820px)]:shrink" : ""} ${reading || chaptersOpen ? "above-another" : ""}`}>
           <p className="text-[12px] text-muted">Transcribe the timeline, then cut the video by deleting words.</p>
           <SpeechFields disabled={busy} online={online} />
-          <OnlinePrice look={online} again={again} busy={busy} />
+          <OnlinePrice look={online} again={again} job={running} />
           {!busy && <OnlineOffer look={online} again={again} />}
           {running ? (
             <SpeechJobCard job={running} />
@@ -424,7 +424,7 @@ export function TranscriptTab() {
             </Button>
           </div>
         )}
-        {!!price && <OnlinePrice look={online} again={again} busy={busy} />}
+        {!!price && <OnlinePrice look={online} again={again} job={running} />}
         {!busy && <OnlineOffer look={online} again={again} />}
         {running && <SpeechJobCard job={running} />}
         <CutSettings

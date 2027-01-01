@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 pub use nuzky_elevenlabs::about;
-use nuzky_elevenlabs::{EXCELLENT, PRICES, Scribed, TokenKind, Told};
+use nuzky_elevenlabs::{EXCELLENT, PRICES, Recording, Scribed, TokenKind, Told};
 use nuzky_engine::edit::new_id;
 use nuzky_engine::model::Asset;
 use nuzky_engine::speech::Word;
@@ -123,7 +123,7 @@ fn sum<'a>(
 
 /// Whether all of the sound this answer is for was sent in a request that still runs.
 fn has_it(answer: &Path) -> bool {
-    let underway = UNDERWAY.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|path| path == answer);
+    let underway = UNDERWAY.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|path| **path == answer);
     underway && answer.with_extension("sent").exists()
 }
 
@@ -169,25 +169,30 @@ fn kept(store: &TranscriptStore, file: &str, language: &str) -> Option<Scribed> 
 }
 
 /// The files on their way, by where their answer goes, so a second request waits for the first instead of paying too.
-static UNDERWAY: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+static UNDERWAY: Mutex<Vec<Arc<PathBuf>>> = Mutex::new(Vec::new());
 
-struct Underway(PathBuf);
+struct Underway(Arc<PathBuf>);
 
 impl Underway {
     fn begin(answer: &Path) -> Option<Self> {
         let mut underway = UNDERWAY.lock().unwrap_or_else(PoisonError::into_inner);
-        if underway.iter().any(|path| path == answer) {
+        if underway.iter().any(|path| **path == answer) {
             return None;
         }
-        underway.push(answer.to_owned());
-        Some(Self(answer.to_owned()))
+        let claim = Arc::new(answer.to_owned());
+        underway.push(claim.clone());
+        Some(Self(claim))
     }
 }
 
 impl Drop for Underway {
     fn drop(&mut self) {
-        UNDERWAY.lock().unwrap_or_else(PoisonError::into_inner).retain(|path| *path != self.0);
+        let_go(&self.0);
     }
+}
+
+fn let_go(claim: &Arc<PathBuf>) {
+    UNDERWAY.lock().unwrap_or_else(PoisonError::into_inner).retain(|path| !Arc::ptr_eq(path, claim));
 }
 
 const LOST: &str = "ANSWER_LOST: ElevenLabs got the sound, but its answer never came. It may have charged for it. Trying again sends the sound again and may charge again.";
@@ -210,7 +215,7 @@ pub fn recognise(
     };
     let spoken = whisper_code(&said.language_code);
     let asked = if language == "auto" { spoken } else { language };
-    let sure = said.language_probability >= SURE && spoken != "auto";
+    let sure = said.language_probability.unwrap_or_default() >= SURE && spoken != "auto";
     let mut words = words(&said, asset.duration_us);
     if !words.is_empty() {
         let stopped = || cancel.load(Ordering::Relaxed);
@@ -264,6 +269,7 @@ fn ask(
     let sound = folder.join(format!("{}.flac", new_id()));
     let asked = (language != "auto").then_some(language);
     let all_sent = Arc::new(AtomicBool::new(false));
+    let claim = underway.0.clone();
     let sent = nuzky_engine::speech_file::write(cache, asset, &sound, |part| {
         stage(Stage::Preparing(part));
         check_cancel(cancel)
@@ -274,7 +280,8 @@ fn ask(
         let progress = &mut |percent: u8| {
             stage(if percent < 100 { Stage::Sending(f32::from(percent) / 100.0) } else { Stage::Waiting });
         };
-        labs.transcribe(&sound, asked, cancel, progress, keeper)
+        let duration = Duration::from_micros(asset.duration_us.max(0) as u64);
+        labs.transcribe(&Recording { sound: &sound, language: asked, duration }, cancel, progress, keeper)
     });
     std::fs::remove_file(&sound).ok();
     match sent {
@@ -282,7 +289,14 @@ fn ask(
             remove_if_there(&answer.with_extension("sent")).ok();
             bail!(LOST)
         }
-        sent => Scribed::read(&sent?),
+        Err(error) => {
+            // A connection that died half way can hold the thread that sends for minutes, though nothing comes of it.
+            if !all_sent.load(Ordering::Relaxed) {
+                let_go(&claim);
+            }
+            Err(error)
+        }
+        Ok(bytes) => Scribed::read(&bytes),
     }
 }
 
@@ -336,7 +350,7 @@ fn words(said: &Scribed, duration_us: i64) -> Vec<Word> {
         let us = |seconds: Option<f64>| seconds.filter(|s| s.is_finite()).map(|s| (s * 1e6).round() as i64);
         let start_us = us(token.start).unwrap_or(before).clamp(before.min(duration_us), duration_us);
         let end_us = us(token.end).unwrap_or(start_us).clamp(start_us, duration_us);
-        let probability = token.logprob.exp().clamp(0.0, 1.0) as f32;
+        let probability = token.logprob.unwrap_or_default().exp().clamp(0.0, 1.0) as f32;
         words.push(Word { start_us, end_us, text: text.to_owned(), probability });
     }
     words

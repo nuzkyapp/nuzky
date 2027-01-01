@@ -342,11 +342,11 @@ export async function startSpeech(captions: CaptionLook | null, refresh = false,
   const epoch = currentEpoch();
   await followModel();
   const { model: here, language, captionWords } = useSpeech.getState();
-  const model = (await api.onlineSpeech(here, language, clipIds).catch(() => null))?.on ? ELEVENLABS : here;
   // The backend transcribes the project as it is when the job starts; wait for queued edits.
   await whenIdle();
   forgetHeard();
   try {
+    const model = (await api.onlineSpeech(here, language, clipIds)).on ? ELEVENLABS : here;
     const job = captions
       ? await api.startCaptions(model, language, captions, maxCaptionWords(captionWords), clipIds, refresh, anyModel, epoch)
       : await api.startTranscript(model, language, refresh, anyModel, epoch);

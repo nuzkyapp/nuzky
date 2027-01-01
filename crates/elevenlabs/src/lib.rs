@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 pub use dub::{Dub, DubStep, Dubbed};
-pub use scribe::{EXCELLENT, Scribed, Token, TokenKind};
+pub use scribe::{EXCELLENT, Recording, Scribed, Token, TokenKind};
 pub use speech::{Parts, Spoken, SpokenWord, VoiceInfo};
 pub use upload::Told;
 

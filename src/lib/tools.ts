@@ -138,7 +138,7 @@ function cleanup(x: ToolInputs): ToolState {
     const download = onlinePrice(x) ?? (x.speechMissingMb ? ` · needs ${x.speechMissingMb}\u00a0MB` : "");
     return { line: muted((view.words.length ? "Partly transcribed" : "Not transcribed") + download), job: null, action: transcribe(job ? BUSY : null, view) };
   }
-  if (view.words.length === 0) return { line: muted("No words recognised"), job: null, action: transcribe(job ? BUSY : null, view) };
+  if (view.words.length === 0) return { line: muted(`No words recognised${x.online?.on && x.online.again.durationUs > 0 ? ` · ElevenLabs, ${about(x.online.again.price).toLowerCase()}` : ""}`), job: null, action: transcribe(job ? BUSY : null, view) };
   const found = cleanupSummary(view, view.pauses.length);
   return found ? { line: muted(`${found[0].toUpperCase()}${found.slice(1)} found`), job: null, action: review } : { line: { text: "Nothing left to cut", tone: "ok" }, job: null, action: review };
 }
