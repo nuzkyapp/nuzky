@@ -79,11 +79,14 @@ export function Switch({
   on,
   detail,
   warn,
+  within,
   onChange,
 }: {
   label: string;
   on: boolean[];
   detail?: string;
+  /** It stands among controls that are dimmed together while the AI edits. */
+  within?: boolean;
   /** The detail tells of a problem the switch solves. */
   warn?: boolean;
   onChange: (on: boolean) => void;
@@ -91,7 +94,7 @@ export function Switch({
   const lock = useLock();
   const all = on.every(Boolean);
   return (
-    <View style={[styles.row, !!lock && styles.off]}>
+    <View style={[styles.row, !!lock && !within && styles.off]}>
       <Text style={styles.label}>{label}</Text>
       {warn && <TriangleAlert size={14} color={color.warn} />}
       {detail && <Text style={styles.mixed}>{detail}</Text>}

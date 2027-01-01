@@ -6,6 +6,7 @@ import { useShallow } from 'zustand/react/shallow';
 
 import { isKeyed } from '../../../../src/lib/screenKey';
 import { cutoutOf } from '../../../../src/lib/cutout';
+import { ROOM_LIGHT } from '../../../../src/lib/presets';
 import type { Background } from '../../../../src/lib/types';
 import { call, edit, fail, latestJob, sessionEpoch, useEngine } from '../../engine';
 import { getVision, refreshVision, useModels } from '../../models';
@@ -31,6 +32,7 @@ const cutsItself = (clip: Clip) => isKeyed(clip) || !!cutoutOf(clip);
 const BLUR = 0.5;
 const COLOR = '#1c1c1e';
 const COLORS = [COLOR, '#000000', '#ffffff', '#ffd400', '#ff453a', '#2997ff', '#30d158'];
+const LIGHTS = [ROOM_LIGHT, '#ffffff', '#ffd400', '#ff9f0a', '#ff453a', '#bf5af2', '#30d158'];
 
 export const backgroundOf = (clip: Clip): Background => (clip.content.type === 'media' && clip.content.background) || NONE;
 export const looksAtLens = (clip: Clip) => clip.content.type === 'media' && !!clip.content.eyeContact;
@@ -40,13 +42,13 @@ const setMedia =
   ({ clip }) =>
     clip.content.type === 'media' ? { type: 'updateClip', clipId: clip.id, ...change } : null;
 
-/** Changes how strongly the room is blurred and leaves its light as it is. */
-const setStrength =
-  (strength: number): Change =>
+/** Changes the blurred room, which keeps what `patch` leaves out. */
+const setRoom =
+  (patch: Partial<Omit<Extract<Background, { type: 'blur' }>, 'type'>>): Change =>
   ({ clip }) => {
     if (clip.content.type !== 'media') return null;
     const own = clip.content.background;
-    const background: Background = { ...(own?.type === 'blur' ? own : { type: 'blur' }), strength };
+    const background: Background = { ...(own?.type === 'blur' ? own : { type: 'blur', strength: BLUR }), ...patch };
     return { type: 'updateClip', clipId: clip.id, background };
   };
 
@@ -196,6 +198,9 @@ export function BackgroundPanel({ project, items }: Props) {
   const all = clips.map(backgroundOf);
   const [first] = all;
   const kind: Kind | 'mixed' = all.every((b) => b.type === first.type) ? first.type : 'mixed';
+  const rooms = all.flatMap((b) => (b.type === 'blur' ? [b] : []));
+  const dims = rooms.map((r) => r.dim ?? 0);
+  const lights = rooms.map((r) => r.tint ?? ROOM_LIGHT);
   const paths = assetsOf(
     project,
     clips.filter((c) => backgroundOf(c).type !== 'none' && !cutsItself(c)),
@@ -252,14 +257,20 @@ export function BackgroundPanel({ project, items }: Props) {
         />
       </Dimmed>
       {kind === 'blur' && (
-        <Slide
-          ids={ids}
-          label="Strength"
-          values={all.map((b) => (b.type === 'blur' ? b.strength : 0))}
-          min={5}
-          max={100}
-          change={setStrength}
-        />
+        <>
+          <Slide ids={ids} label="Strength" values={rooms.map((r) => r.strength)} min={5} max={100} change={(strength) => setRoom({ strength })} />
+          <Slide ids={ids} label="Dim the room" values={dims} min={0} max={100} change={(dim) => setRoom({ dim })} />
+          {dims.every((dim) => dim > 0) && (
+            <ColorRow
+              label="Room light"
+              colors={LIGHTS}
+              value={lights.every((l) => l === lights[0]) ? lights[0] : null}
+              disabled={!!lock}
+              onMove={(tint) => showChange(ids, setRoom({ tint }))}
+              onPick={(tint, key) => changeClips(ids, setRoom({ tint }), key).catch(fail).finally(endEdits)}
+            />
+          )}
+        </>
       )}
       {kind === 'color' && first.type === 'color' && (
         <ColorRow

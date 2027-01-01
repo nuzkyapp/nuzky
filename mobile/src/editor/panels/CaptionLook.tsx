@@ -7,12 +7,14 @@ import { captionKeys, keyAsText, keyWordEdits } from '../../../../src/lib/keywor
 import { CAPTION_STYLES, KEYWORD_COLOR, KEYWORD_PICKS, isLook } from '../../../../src/lib/presets';
 import { captionPlace, findClip } from '../../../../src/lib/project';
 import {
+  KEY_LINE,
   across,
   builtInStyles,
   captionLookCmds,
   captionLookEdits,
   forTrack,
   keyColorPatch,
+  keyLinePatch,
   keyPickPatch,
   markedByHand,
   presetOver,
@@ -29,7 +31,8 @@ import { say } from '../../Messages';
 import { FIXED_TEXT, color, font, liquidGlass } from '../../theme';
 import type { Clip, Project, Track } from '../../types';
 import { deleteOwnStyle, loadOwnStyles, renameOwnStyle, saveOwnStyle, sharedLook, useOwnStyles } from '../captions';
-import { ChipRow, ColorRow, LockNote, PanelBody, PanelTabs, SideRow, usePanelEdge } from '../parts';
+import { Switch } from '../controls';
+import { ChipRow, ColorRow, LockNote, PanelBody, PanelTabs, SideRow, SliderRow, usePanelEdge } from '../parts';
 import { useEditorWidth, useLock } from '../state';
 import { addOwnThing } from '../../team/items';
 import { useTeamStyles } from '../../team/looks';
@@ -195,13 +198,34 @@ export function CaptionLookTabs({
                 onPick={(pick) => restyle.onChange(keyPickPatch(pick === 'off' ? null : pick))}
               />
               {(all((s) => !!s.keywords?.pick) || markedByHand(clips)) && (
-                <ColorRow
-                  label="Key word color"
-                  colors={keyColors(style.keywords?.color ?? KEYWORD_COLOR)}
-                  value={differ((s) => s.keywords?.color ?? KEYWORD_COLOR) ? null : (style.keywords?.color ?? KEYWORD_COLOR)}
-                  onMove={(c) => restyle.onMove(keyColorPatch(c))}
-                  onPick={(c, key) => restyle.onChange(keyColorPatch(c), key)}
-                />
+                <>
+                  <ColorRow
+                    label="Key word color"
+                    colors={keyColors(style.keywords?.color ?? KEYWORD_COLOR)}
+                    value={differ((s) => s.keywords?.color ?? KEYWORD_COLOR) ? null : (style.keywords?.color ?? KEYWORD_COLOR)}
+                    onMove={(c) => restyle.onMove(keyColorPatch(c))}
+                    onPick={(c, key) => restyle.onChange(keyColorPatch(c), key)}
+                  />
+                  <Switch
+                    within
+                    label="On a line of their own"
+                    on={texts.map((t) => !!t.style.keywords?.line)}
+                    onChange={(on) => restyle.onChange(keyLinePatch(on ? {} : null))}
+                  />
+                  {all((s) => !!s.keywords?.line) && (
+                    <SliderRow
+                      label="Key word size"
+                      value={Math.round((style.keywords?.line?.size ?? KEY_LINE.size) * 100)}
+                      min={100}
+                      max={400}
+                      step={5}
+                      mixed={differ((s) => s.keywords?.line?.size)}
+                      format={(v) => `${v}%`}
+                      onMove={(v) => restyle.onMove(keyLinePatch({ size: v / 100 }))}
+                      onDone={(v, key) => restyle.onChange(keyLinePatch({ size: v / 100 }), key)}
+                    />
+                  )}
+                </>
               )}
               {wordRows}
             </>
