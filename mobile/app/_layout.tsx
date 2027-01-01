@@ -17,7 +17,7 @@ import { call, message, startEngine, useEngine } from '../src/engine';
 import { ModelQuestionHost } from '../src/editor/ai/Questions';
 import { greet } from '../src/greet';
 import { useIntro } from '../src/intro';
-import { followHinge, useLayout } from '../src/layout';
+import { OwnWindow, followHinge, useLayout } from '../src/layout';
 import { Screen } from '../src/Screen';
 import { loadTeams, useShownTeam } from '../src/teams';
 import { MessageHost, screensOpen } from '../src/Messages';
@@ -93,13 +93,11 @@ export default function Root() {
       <StatusBar style="light" />
       <Stack
         screenOptions={{ headerShown: false, orientation: turns ? 'default' : 'portrait', contentStyle: { backgroundColor: color.bg } }}
-        screenLayout={({ route, options, children }) =>
-          LAID_OUT.includes(route.name) || options.presentation === 'formSheet' ? (
-            children
-          ) : (
-            <Screen uses={USES[route.name]}>{children}</Screen>
-          )
-        }
+        screenLayout={({ route, options, children }) => {
+          if (LAID_OUT.includes(route.name) || options.presentation === 'formSheet') return children;
+          const screen = <Screen uses={USES[route.name]}>{children}</Screen>;
+          return options.presentation === 'fullScreenModal' ? <OwnWindow>{screen}</OwnWindow> : screen;
+        }}
         screenListeners={{ state: ({ data }) => screensOpen(data.state.routes.length) }}>
         <Stack.Screen name="(tabs)" />
         <Stack.Screen

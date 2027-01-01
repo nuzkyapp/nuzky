@@ -1,7 +1,7 @@
-import { createContext, useContext, useMemo, type ReactNode } from 'react';
+import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
 import { Platform, View, useWindowDimensions, type StyleProp, type ViewStyle } from 'react-native';
 import { create } from 'zustand';
-import { SafeAreaInsetsContext, useSafeAreaFrame, useSafeAreaInsets, type EdgeInsets } from 'react-native-safe-area-context';
+import { SafeAreaInsetsContext, SafeAreaProvider, useSafeAreaFrame, useSafeAreaInsets, type EdgeInsets } from 'react-native-safe-area-context';
 
 import { listen, watchHinge } from '../modules/nuzky-engine';
 
@@ -47,6 +47,15 @@ export function useWhole(): Whole {
     () => around ?? { width, height, insets, layout: layoutOf({ width, height }, insets), side: insets.left > insets.right ? 'left' : 'right' },
     [around, width, height, insets],
   );
+}
+
+/** Measures the window again for what iOS shows over the app's own view, which hears of no new size while a full-screen
+ * modal hides it. */
+export function OwnWindow({ children }: { children: ReactNode }) {
+  const frame = useSafeAreaFrame();
+  const insets = useSafeAreaInsets();
+  const [initialMetrics] = useState({ frame, insets });
+  return <SafeAreaProvider initialMetrics={initialMetrics}>{children}</SafeAreaProvider>;
 }
 
 export const useLayout = () => useWhole().layout;
