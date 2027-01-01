@@ -109,8 +109,8 @@ A team shares a library: rules and settings of its style, caption styles, logos,
 | Invite, or renew the invitation of the same address (admin) | `POST /teams/<id>/invites` with `{"email"}` |
 | Withdraw an invitation (admin) | `DELETE /teams/<id>/invites/<invite>` |
 | What changed | `GET /teams/<id>/items?since=<seq>` |
-| Create or change an item | `PUT /teams/<id>/items/<item>` with `{"revision", "changedAt", "kind", "name", "meta", "sha256"}` |
-| To the trash, back, and for good (admin) | `DELETE /teams/<id>/items/<item>`, `POST …/restore`, `DELETE …?forever=1` |
+| Create or change an item | `PUT /teams/<id>/items/<item>` with `{"id", "revision", "changedAt", "kind", "name", "meta", "sha256"}` |
+| To the trash, back, and for good (admin) | `DELETE /teams/<id>/items/<item>?id=…&revision=…&changedAt=…`, `POST …/restore` with `{"id", "revision", "changedAt"}`, `DELETE …?forever=1` |
 | History of an item, return to a revision | `GET /teams/<id>/items/<item>/history`, `POST …/revert` with `{"revision"}` |
 | Empty the trash (admin) | `DELETE /teams/<id>/trash` |
 | Upload, download a file | `PUT` and `GET /teams/<id>/files/<sha256>` |
@@ -124,7 +124,7 @@ An item is `{"id", "kind", "name", "meta", "sha256", "size", "revision", "seq", 
 
 Every change raises the team's `seq`. The list answers `{"seq", "reset", "items", "gone"}`: what changed after `since`, the trash included, and the ids deleted for good. `reset` true means that this is the whole list and the app forgets what it had: without `since`, or when the server can no longer tell what changed.
 
-A write names the revision the app has, 0 for a new item, and answers `{"item", "won"}`. When somebody changed the item meanwhile, the later `changedAt` wins, where a time ahead of the server's counts as now. The history keeps both and marks the beaten one `"won": false`. A repeated write changes nothing and answers as the first did. Moving to the trash and back is a change too, so an edit made offline before that does not undo it, and a later one takes the item out of the trash. An item deleted for good answers `410 GONE`.
+A write names the revision the app has, 0 for a new item, and answers `{"item", "won"}`. When somebody changed the item meanwhile, the later `changedAt` wins, where a time ahead of the server's counts as now. The history keeps both and marks the beaten one `"won": false`. `id` is a UUID of the change itself: a repeated write changes nothing and answers as the first did. Moving to the trash and back is a change too, so an edit made offline before that does not undo it, and a later one takes the item out of the trash; nor does a move made offline undo what somebody did with the item later. Only what is in the trash can be deleted for good (`409 NOT_IN_TRASH`). An item deleted for good answers `410 GONE`.
 
 History answers `{"revisions": [{"revision", "name", "meta", "sha256", "author", "at", "won", "fileGone"}]}`, newest first. It keeps 90 days, 500 revisions an item and 64 MB of `meta` a team, and always what an item is now. Reverting to a revision whose file is gone answers `409 FILE_GONE`.
 

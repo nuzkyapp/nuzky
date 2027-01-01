@@ -87,6 +87,7 @@ pub fn explain(code: &str) -> &'static str {
         "BLOCKED" => "TEAM_BLOCKED: The team can't be used now. Write to support to find out why.",
         "FILES_UNAVAILABLE" => "FILES_UNAVAILABLE: The team's files can't be reached now. Nuzky tries again by itself.",
         "NOT_FOUND" => "TEAM_GONE: It's no longer there, or you're no longer in the team.",
+        "NOT_IN_TRASH" => "NOT_IN_TRASH: Somebody took it out of the Trash again, so it stays.",
         "GONE" => "ITEM_GONE: An admin deleted it for good.",
         "TOO_LARGE" => "TEAM_TOO_LARGE: It's too long for a team to keep. Shorten it.",
         "HASH_MISMATCH" => "FILE_CHANGED: The file changed while it was sent. Add it again.",
@@ -124,12 +125,22 @@ fn here(error: impl fmt::Display) -> TeamError {
     TeamError::Here(format!("{error:#}"))
 }
 
-/// An item as this device wants it to be, over the revision it last had.
+/// A change of an item over the revision this device last had. `id` stays when it is sent again, so the account takes it
+/// once.
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Over<'a> {
+    pub id: &'a str,
+    pub revision: u64,
+    pub changed_at: &'a str,
+}
+
+/// An item as this device wants it to be.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ItemChange<'a, K: Serialize> {
-    pub revision: u64,
-    pub changed_at: &'a str,
+    #[serde(flatten)]
+    pub over: Over<'a>,
     pub kind: K,
     pub name: &'a str,
     pub meta: &'a Value,
@@ -347,21 +358,31 @@ impl Account {
         parsed(self.write(subject, "PUT", &self.team_url(&[team, "items", item]), Some(&change))?)
     }
 
-    /// Deletes an item with its history for good, which only an admin may.
+    /// Deletes an item in the trash with its history for good, which only an admin may.
     pub fn purge_team_item(&self, subject: &str, team: &str, item: &str) -> Result<()> {
         let url = nuzky_oauth::with_query(&self.team_url(&[team, "items", item]), &[("forever", "1")]);
         self.write(subject, "DELETE", &url, None).map(drop)
     }
 
     /// Puts an item into the team's trash: `{"item"}`.
-    pub fn trash_team_item<T: DeserializeOwned>(&self, subject: &str, team: &str, item: &str) -> Result<T> {
-        parsed(self.write(subject, "DELETE", &self.team_url(&[team, "items", item]), None)?)
+    pub fn trash_team_item<T: DeserializeOwned>(&self, subject: &str, team: &str, item: &str, over: Over) -> Result<T> {
+        let revision = over.revision.to_string();
+        let over = [("id", over.id), ("revision", &revision), ("changedAt", over.changed_at)];
+        let url = nuzky_oauth::with_query(&self.team_url(&[team, "items", item]), &over);
+        parsed(self.write(subject, "DELETE", &url, None)?)
     }
 
     /// Takes an item back out of the trash: `{"item"}`.
-    pub fn restore_team_item<T: DeserializeOwned>(&self, subject: &str, team: &str, item: &str) -> Result<T> {
+    pub fn restore_team_item<T: DeserializeOwned>(
+        &self,
+        subject: &str,
+        team: &str,
+        item: &str,
+        over: Over,
+    ) -> Result<T> {
         let url = self.team_url(&[team, "items", item, "restore"]);
-        parsed(self.write(subject, "POST", &url, Some(&json!({})))?)
+        let over = serde_json::to_value(over).map_err(here)?;
+        parsed(self.write(subject, "POST", &url, Some(&over))?)
     }
 
     pub fn empty_team_trash(&self, subject: &str, team: &str) -> Result<()> {

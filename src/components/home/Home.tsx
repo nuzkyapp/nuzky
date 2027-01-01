@@ -106,6 +106,7 @@ import { HomeTeamSwitcher } from "../TeamSwitcher";
 import { ItemPane, closeItem } from "../team/ItemPane";
 import { TeamHome, TeamTemplates, useTeamTemplates } from "../team/TeamHome";
 import { TeamMark } from "../team/TeamMark";
+import { talkBlocked, useTalkBlocked } from "../../lib/teamVideo";
 
 type MenuState = { items: MenuEntry[]; at: { x: number; y: number; align?: "start" | "end"; above?: boolean }; label: string; keyboard: boolean; back: HTMLElement | null; /** The card it acts on. */ target?: string };
 
@@ -130,14 +131,17 @@ function toggleStyleChat() {
 
 function AiButton() {
   const working = useAgent((s) => s.status !== "idle");
-  const open = useStyle((s) => s.chatOpen);
-  const title = `${open ? "Close the AI" : "Talk about your style with the AI"} (${systemKey("Ctrl+J")})`;
+  const blocked = useTalkBlocked();
+  const open = useStyle((s) => s.chatOpen) && !blocked;
+  const title = blocked ?? `${open ? "Close the AI" : "Talk about your style with the AI"} (${systemKey("Ctrl+J")})`;
   return (
     <Button
       variant={open ? "accent" : "ghost"}
       pill
       aria-pressed={open}
-      title={working ? `${title}. It is still working.` : title}
+      disabled={!!blocked}
+      disabledReason={blocked ?? undefined}
+      title={working && !blocked ? `${title}. It is still working.` : title}
       onClick={toggleStyleChat}
       className={`h-[34px] gap-[7px] font-medium! ${open ? "px-3.5" : "w-[94px] px-0 text-fg/[.87]! shadow-[inset_0_0_0_1px_rgb(255_255_255/.08)] hover:text-fg!"}`}
     >
@@ -163,7 +167,8 @@ export function Home() {
   const filter = useLibrary((s) => s.filter);
   const page = useLibrary((s) => s.page);
   usePageOfTeam(team?.id ?? null);
-  const chatOpen = useStyle((s) => s.chatOpen);
+  const talk = useTalkBlocked();
+  const chatOpen = useStyle((s) => s.chatOpen) && !talk;
   const sort = useLibrary((s) => s.sort);
   const selection = useLibrary((s) => s.selection);
   const loadError = useLibrary((s) => s.loadError);
@@ -414,7 +419,7 @@ export function Home() {
       } else if (mod && key === "z" && !e.shiftKey && !typing) {
         // Undo here takes back the last Trash, move or deleted collection, while its toast still offers it.
         if (undoLastToast()) e.preventDefault();
-      } else if (mod && key === "j" && (style || talksOfTeam())) {
+      } else if (mod && key === "j" && (style || talksOfTeam()) && !talkBlocked()) {
         e.preventDefault();
         toggleStyleChat();
       } else if (mod && key === "o") {
@@ -660,8 +665,8 @@ export function Home() {
   );
 }
 
-/** Whether the AI can talk about the team's style now: its Style is shown and the open video is the team's. */
-const talksOfTeam = () => useLibrary.getState().page === "team" && useTeams.getState().tab === "style" && (useStyle.getState().chatOpen || useEditor.getState().snap?.project.team?.id === useTeams.getState().shown);
+/** Whether a team's Style is shown, which the AI can talk about beside it. */
+const talksOfTeam = () => useLibrary.getState().page === "team" && useTeams.getState().tab === "style";
 
 /**
  * Keeps the page right for whose things show: in a team, Team home stands in for Templates and Your style, and a

@@ -12,6 +12,7 @@ import type { StyleConfidence, StyleRule, StyleView, Suggestion } from "../../li
 import { Bars, Button, IconButton, Menu, trapTab, type MenuEntry } from "../ui";
 import { RewrittenCard } from "./RewrittenCard";
 import { SignInCard } from "./SignInCard";
+import { useTalkBlocked } from "../../lib/teamVideo";
 
 function Confidence({ c }: { c: StyleConfidence }) {
   const [label, lit] = LEVEL[c.level];
@@ -127,6 +128,7 @@ function OwnRules({ view, changed }: { view: StyleView; changed: Set<string> }) 
   const [editing, setEditing] = useState<number | null>(null);
   const [edit, setEdit] = useState("");
   const editingWas = useRef<string | null>(null);
+  const talk = useTalkBlocked();
   const add = async () => {
     const text = draft.trim();
     if (text && (await changeStyle({ type: "setOwn", index: null, text, was: null }))) setDraft("");
@@ -142,7 +144,7 @@ function OwnRules({ view, changed }: { view: StyleView; changed: Set<string> }) 
   return (
     <section aria-label="Your rules">
       <SectionTitle title="Your rules" count={view.own.length}>
-        <Button variant="ghost" className="h-7 px-2 text-[12px] text-accent! hover:text-accent!" onClick={() => useStyle.setState({ chatOpen: true })}>
+        <Button variant="ghost" disabled={!!talk} disabledReason={talk ?? undefined} className="h-7 px-2 text-[12px] text-accent! hover:text-accent!" onClick={() => useStyle.setState({ chatOpen: true })}>
           <Sparkles size={13} /> Talk it through with AI
         </Button>
       </SectionTitle>

@@ -254,7 +254,6 @@ fn generate() -> String {
     types.visit::<nuzky_core::teams::Suggestion>();
     types.visit::<nuzky_core::teams::Storage>();
     types.visit::<nuzky_core::teams::StyleStep>();
-    types.visit::<nuzky_mcp::team_style::OwnStyle>();
     let mut out = HEADER.to_string();
     for declaration in types.by_name.values() {
         out.push('\n');

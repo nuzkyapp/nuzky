@@ -54,6 +54,15 @@ export function useFonts() {
   return fonts;
 }
 
+/** Those of `fonts` that only a team gave this phone, for its own videos alone. */
+export function useTeamsFonts(fonts: string[] | null): string[] {
+  const [some, setSome] = useState<string[]>([]);
+  useEffect(() => {
+    if (fonts) call<string[]>('teamsFonts').then(setSome, () => {});
+  }, [fonts]);
+  return some;
+}
+
 /** The weights a text in `family` can pick, every one while they are not known; null draws Nuzky's own font. */
 export function useFontWeights(family: string | null | undefined): number[] {
   const key = family ?? '';

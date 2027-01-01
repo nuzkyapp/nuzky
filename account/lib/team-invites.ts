@@ -36,6 +36,16 @@ export function createInvites(database: DatabaseSync, config: Config, mail: Mail
     codesOfAddress: requestCounter(5, HOUR_MS),
   };
 
+  /** Who used which link up in the last hour, for the same request sent again after its answer got lost. */
+  const used = new Map<string, { team: string; at: number }>();
+  const joinKey = (token: string, userId: string) => `${hash(token)}:${userId}`;
+
+  /** The team the person joined with the link a moment ago, while they are in it. */
+  function joined(token: string | undefined, userId: string): string | null {
+    const team = token && used.get(joinKey(token, userId))?.team;
+    return team && isIn(team, userId) ? team : null;
+  }
+
   function refuseWhenOver(code: string, ...seconds: number[]) {
     const wait = Math.max(...seconds);
     if (wait) throw new Refused(429, code, {}, wait);
@@ -90,6 +100,7 @@ export function createInvites(database: DatabaseSync, config: Config, mail: Mail
   return {
     open,
     isIn,
+    joined,
 
     /** Those of the team that still wait, for its admins. */
     list(teamId: string): Invite[] {
@@ -146,6 +157,8 @@ export function createInvites(database: DatabaseSync, config: Config, mail: Mail
 
     /** Uses the invitation up and lets the person in: the one with the invited address, or who has the code sent to it. */
     accept(person: Person & { emailVerified: boolean }, token: string | undefined, id: unknown, code: unknown): { team: string } {
+      const already = joined(token, person.id);
+      if (already) return { team: already };
       const invite = shown(token, id);
       if (isAccountBlocked(database, person.email)) throw new Refused(403, "BLOCKED");
       const invited = person.emailVerified && person.email.toLowerCase() === invite.email;
@@ -161,11 +174,13 @@ export function createInvites(database: DatabaseSync, config: Config, mail: Mail
       return inTransaction(database, () => {
         if (!database.prepare("DELETE FROM team_invite WHERE id = ?").run(invite.id).changes) throw new Refused(404, "INVITE_GONE");
         addMember(database, invite.teamId, person.id, "member");
+        if (token) used.set(joinKey(token, person.id), { team: invite.teamId, at: Date.now() });
         return { team: invite.teamId };
       });
     },
 
     tidy() {
+      for (const [key, { at }] of used) if (at < Date.now() - HOUR_MS) used.delete(key);
       const now = new Date().toISOString();
       database.prepare("DELETE FROM team_invite WHERE expires_at < ?").run(now);
       database.prepare("DELETE FROM team_invite_code WHERE expires_at < ?").run(now);

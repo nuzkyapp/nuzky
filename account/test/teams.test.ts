@@ -51,7 +51,10 @@ const accept = async (browser: Browser, invite: string, code?: string) => {
   return { status: response.status, body: await json(response) };
 };
 
-const logo = (sha256: string) => ({ revision: 0, changedAt: new Date().toISOString(), kind: "image", name: "Logo", meta: { fileName: "logo.png" }, sha256 });
+const moved = (revision: number, changedAt = new Date().toISOString()) => ({ id: randomUUID(), revision, changedAt });
+const moving = (revision: number, changedAt?: string) => new URLSearchParams({ ...moved(revision, changedAt), revision: String(revision) });
+
+const logo = (sha256: string) => ({ id: randomUUID(), revision: 0, changedAt: new Date().toISOString(), kind: "image", name: "Logo", meta: { fileName: "logo.png" }, sha256 });
 
 describe("teams", () => {
   test("someone outside a team, or removed from it, gets the answer of a team that does not exist", async () => {
@@ -108,6 +111,23 @@ describe("teams", () => {
     assert.equal(await used(), 800_000);
   });
 
+  test("nothing sent late or twice undoes what a colleague did meanwhile", async () => {
+    const { accessToken, team } = await founded();
+    const item = `/${team}/items/${randomUUID()}`;
+    const offline = new Date().toISOString();
+    const rule = (text: string, revision: number, changedAt = new Date().toISOString()) => ({ id: randomUUID(), revision, changedAt, kind: "rule", name: "Cuts", meta: { text } });
+    const ahead = rule("Mine", 0, new Date(Date.now() + 700).toISOString());
+    assert.equal((await api(accessToken, "PUT", item, ahead)).body.item.revision, 1);
+    assert.equal((await api(accessToken, "PUT", item, rule("A colleague's", 1))).body.item.meta.text, "A colleague's");
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    assert.equal((await api(accessToken, "PUT", item, ahead)).body.item.meta.text, "A colleague's");
+
+    assert.deepEqual(await api(accessToken, "DELETE", `${item}?forever=1`), { status: 409, body: { code: "NOT_IN_TRASH" } });
+    assert.ok((await api(accessToken, "DELETE", `${item}?${moving(2)}`)).body.item.deletedAt);
+    assert.equal((await api(accessToken, "POST", `${item}/restore`, moved(3))).body.item.deletedAt, null);
+    assert.equal((await api(accessToken, "DELETE", `${item}?${moving(1, offline)}`)).body.item.deletedAt, null);
+  });
+
   test("a file two items share outlives the one deleted for good and goes with the other", async () => {
     const { accessToken, team } = await founded();
     const file = randomBytes(5000);
@@ -116,8 +136,8 @@ describe("teams", () => {
     const items = [randomUUID(), randomUUID()];
     for (const item of items) assert.equal((await api(accessToken, "PUT", `/${team}/items/${item}`, logo(hash(file)))).status, 200);
 
+    for (const item of items) assert.equal((await api(accessToken, "DELETE", `/${team}/items/${item}?${moving(1)}`)).status, 200);
     assert.equal((await api(accessToken, "DELETE", `/${team}/items/${items[0]}?forever=1`)).status, 200);
-    assert.equal((await api(accessToken, "DELETE", `/${team}/items/${items[1]}`)).status, 200);
     const part = await fetch(`${stack.url}/api/auth/teams/${team}/files/${hash(file)}`, { headers: { authorization: `Bearer ${accessToken}`, range: "bytes=4000-" } });
     assert.equal(part.status, 206);
     assert.deepEqual(Buffer.from(await part.arrayBuffer()), file.subarray(4000));

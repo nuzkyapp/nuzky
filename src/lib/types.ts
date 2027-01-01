@@ -1798,6 +1798,10 @@ export type Following = {
 export type FontFamilies = {
   bundled: Array<string>,
   system: Array<string>,
+  /**
+   * Those of `system` that only a team gave this computer.
+   */
+  teams: Array<string>,
 };
 
 /**
@@ -4311,7 +4315,8 @@ export type TeamsView = {
    */
   maxTeams: number,
   /**
-   * Whether the account answered since Nuzky started; until then the teams are those of the last time.
+   * Whether the account answered since Nuzky started; until then the teams are those of the last time. An account
+   * server that has no teams yet does not count, so New team is offered once it has them.
    */
   asked: boolean,
   offline: boolean,

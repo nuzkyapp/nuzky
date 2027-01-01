@@ -79,7 +79,7 @@ export default function Privacy() {
           />
           <Row
             label="Reports you send"
-            detail="account.nuzky.app gets a crash report, an AI answer or something in a team you report, when you send it. A problem report goes where you share it."
+            detail={`account.nuzky.app gets a crash report${offered ? ', an AI answer or something in a team' : ' or an AI answer'} you report, when you send it. A problem report goes where you share it.`}
           />
         </Group>
         <Group title="Stays on this phone">

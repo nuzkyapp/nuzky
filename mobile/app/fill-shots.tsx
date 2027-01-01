@@ -173,10 +173,9 @@ export default function FillShots() {
   /** Makes the project of the template and opens it, once. */
   const make = async () => {
     if (ready || !template) return;
-    await startFrom(template);
-    const path = useEngine.getState().snapshot!.path;
+    const path = await startFrom(template, () => !files.closed);
+    if (!path) return;
     files.made = path;
-    if (files.closed) return;
     await joinShownCollection(path).catch(fail);
     setReady(true);
   };
@@ -211,6 +210,7 @@ export default function FillShots() {
       const paths = picks.map((p) => p && (p.path ?? copies[copied.indexOf(p)]));
       const chosen = paths.flatMap((path) => path ?? []);
       const assets = chosen.length > 0 ? await probe(chosen) : [];
+      if (files.closed) return;
       const now = useEngine.getState().snapshot!.project;
       const places = emptyShots(now);
       const cmds: object[] = [];

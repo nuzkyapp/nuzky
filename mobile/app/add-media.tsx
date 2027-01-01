@@ -29,7 +29,7 @@ import {
   useThumbs,
   type Asset,
 } from '../src/editor/panels/Media';
-import { clipKind, select, useEditor, useLock } from '../src/editor/state';
+import { clipKind, select, useEditor, useLock, projectDuration } from '../src/editor/state';
 import { putInVideo } from '../src/teams';
 import { addPicture } from '../src/team/items';
 import { useVideoTeam } from '../src/team/looks';
@@ -115,7 +115,7 @@ export default function AddMedia() {
     const why = lock ?? unusable(entry);
     if (why || !team) return sayWhy(why ?? '');
     return place(async () => {
-      const after = await putInVideo(team.id, entry.item.id, asReplace && canReplace ? { clipId: selection!.clipId } : {});
+      const after = await putInVideo(team.id, entry.item.id, asReplace && canReplace ? { clipId: selection!.clipId } : at === 'end' ? { startUs: projectDuration(project) } : {});
       return after ? selections(after.project, after.select) : [];
     }, !asReplace);
   };

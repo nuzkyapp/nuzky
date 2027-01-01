@@ -87,6 +87,8 @@ docker compose start account litestream
 
 `litestream restore -timestamp 2026-11-14T12:00:00Z …` restores the database as it was at that moment instead. `litestream ltx -config /etc/litestream.yml /data/account.db` lists what the bucket holds.
 
+An older copy also brings back people who were removed from a team since, and roles and invitations as they were: tell the admins of the teams to look through People.
+
 The files of teams are not in the database. After going back to an older copy, files added since then stay in the bucket without a team naming them, and an item whose file was deleted since then answers `503` for it until someone adds the file again as another one.
 
 ## What runs where

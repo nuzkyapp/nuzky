@@ -1,14 +1,19 @@
-import { headers } from "next/headers";
+import { cookies, headers } from "next/headers";
+import { redirect } from "next/navigation";
 import { AcceptInvite, UseAnotherAccount } from "@/components/team-actions";
 import { Note, PrimaryLink, Sheet, TextLink } from "@/components/ui";
 import { nextPage } from "@/lib/oauth-query";
 import { getServer } from "@/lib/server";
-import { openedInvite } from "@/lib/team-web";
+import { INVITE_COOKIE, openedInvite } from "@/lib/team-web";
 import { isAccountBlocked } from "@/lib/teams";
 
 export default async function InvitePage() {
   const invite = await openedInvite();
-  if (!invite)
+  const { auth, teams } = await getServer();
+  const session = await auth.api.getSession({ headers: await headers() });
+  if (!invite) {
+    const joined = session && teams.invites.joined((await cookies()).get(INVITE_COOKIE)?.value, session.user.id);
+    if (joined) redirect(`/invite/joined?team=${joined}`);
     return (
       <Sheet title="This invitation no longer works">
         <Note>It was used already, it is older than 7 days, or a newer one was sent. Ask whoever sent it for a new one.</Note>
@@ -17,9 +22,8 @@ export default async function InvitePage() {
         </p>
       </Sheet>
     );
+  }
 
-  const { auth, teams } = await getServer();
-  const session = await auth.api.getSession({ headers: await headers() });
   const title = `Join ${invite.team}`;
   const from = `${invite.inviter} invited ${invite.email} to this team. You'll share its logos, music, caption styles and templates.`;
   if (!session)

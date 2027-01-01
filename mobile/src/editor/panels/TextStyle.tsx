@@ -24,7 +24,7 @@ import { color, font } from '../../theme';
 import { useFontOwners } from '../../team/looks';
 import { TeamMark } from '../../team/parts';
 import { Chip, ChipRow, ColorRow, SideRow, SliderChoice, SliderRow } from '../parts';
-import { addFont, useFontWeights, useFonts, useSamples, type DrawnText, type Restyle, type TextStyle } from '../styles';
+import { addFont, useFontWeights, useFonts, useSamples, useTeamsFonts, type DrawnText, type Restyle, type TextStyle } from '../styles';
 
 export const COLORS = ['#ffffff', '#000000', '#ffe14d', '#ff9f0a', '#ff453a', '#ff4fd8', '#2997ff', '#30d158'];
 
@@ -299,6 +299,7 @@ const shortName = (family: string) => family.split(' ')[0];
 /** The fonts the engine draws in, that of the text first, and Add font. */
 function Fonts({ style, mixed, onPick }: { style: TextStyle; mixed?: boolean; onPick: (family: string) => void }) {
   const all = useFonts();
+  const ofTeams = useTeamsFonts(all);
   const opened = useRef(style.fontFamily ?? DEFAULT_FONT).current;
   const { team, shared, own, others } = useFontOwners();
   const [ownShown, setOwnShown] = useState(false);
@@ -306,8 +307,9 @@ function Fonts({ style, mixed, onPick }: { style: TextStyle; mixed?: boolean; on
   const folded = mine.length > 0 && !ownShown;
   const fonts = useMemo(() => {
     const rank = (f: string) => (f === opened ? 0 : shared.includes(f) ? 1 : mine.includes(f) ? 2 : 3);
-    return all && all.filter((f) => !folded || !mine.includes(f)).sort((a, b) => rank(a) - rank(b));
-  }, [all, opened, shared, mine, folded]);
+    const offered = (f: string) => f === opened || shared.includes(f) || !ofTeams.includes(f);
+    return all && all.filter((f) => offered(f) && (!folded || !mine.includes(f))).sort((a, b) => rank(a) - rank(b));
+  }, [all, opened, shared, mine, folded, ofTeams]);
   /** Where one's own stand while they are folded: after the text's own font and the team's. */
   const ownAt = folded && fonts ? fonts.findIndex((f) => f !== opened && !shared.includes(f)) : -1;
   const samples = useSamples(

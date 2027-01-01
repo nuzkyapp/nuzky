@@ -34,7 +34,17 @@ async function noRoom(team: Team, ids: string[]) {
   return waiting.some(({ item }) => ids.includes(item.id)) && usedBytes + size > limitBytes;
 }
 
-/** Says what adding came to: each thing that could not be added with its reason, and Undo for the rest. */
+/** Adds with `add`, and says what came of it: each thing that could not be added with its reason, what the team had
+ * already, and Undo for the rest. */
+async function bringTo(team: Team, name: string, add: () => Promise<TeamAdded>, replaces = false): Promise<TeamAdded> {
+  const had = new Set((await teams.items(team.id, null, false)).map(({ item }) => item.id));
+  const added = await add();
+  const fresh = added.items.filter((id) => !had.has(id));
+  if (fresh.length === 0 && added.items.length > 0) say(replaces ? `${team.name} has your version of ${name} now.` : `${team.name} already has ${added.items.length === 1 ? closed(name) : 'them.'}`);
+  await told(team, { ...added, items: fresh }, name);
+  return added;
+}
+
 async function told(team: Team, { items, failed }: TeamAdded, name?: string) {
   if (failed.length > 0) useEngine.setState({ error: failed.join(' ') });
   if (items.length === 0) return;
@@ -77,8 +87,7 @@ export async function addPicked(team: Team, kind: TeamItemKind, from: 'photos' |
     const needs = NEEDS_RIGHTS.includes(kind);
     if (needs && !(await askRights(team, paths.length === 1 ? name : `${paths.length} files`))) return false;
     useBringing.setState({ progress: null });
-    const added = await teams.addFiles(team.id, kind, paths, needs, role);
-    await told(team, added, name);
+    const added = await bringTo(team, name, () => teams.addFiles(team.id, kind, paths, needs, role));
     return added.items.length > 0;
   } catch (e) {
     if (!(e instanceof Stopped)) fail(e);
@@ -94,11 +103,11 @@ export async function addPicked(team: Team, kind: TeamItemKind, from: 'photos' |
 export async function addOwnThing(team: Team, id: string, name: string, needsRights: boolean) {
   try {
     if (needsRights && !(await askRights(team, name))) return;
-    const added = await teams.addOwn(team.id, [id], needsRights);
-    if (added.exists.length === 0) return told(team, added, name);
+    const added = await bringTo(team, name, () => teams.addOwn(team.id, [id], needsRights));
+    if (added.exists.length === 0) return;
     Alert.alert(`${team.name} already has ${name}`, 'Yours can take its place. The one there now stays in its earlier versions.', [
       { text: 'Cancel', style: 'cancel' },
-      { text: 'Replace', isPreferred: true, onPress: () => void teams.addOwn(team.id, [id], needsRights, true).then((now) => told(team, now, name)).catch(fail) },
+      { text: 'Replace', isPreferred: true, onPress: () => void bringTo(team, name, () => teams.addOwn(team.id, [id], needsRights, true), true).catch(fail) },
     ]);
   } catch (e) {
     fail(e);
@@ -108,7 +117,7 @@ export async function addOwnThing(team: Team, id: string, name: string, needsRig
 /** Shares a picture of the open project as a file, which needs no question about rights. */
 export async function addPicture(team: Team, path: string, name: string) {
   try {
-    await told(team, await teams.addFiles(team.id, 'image', [path], false), name);
+    await bringTo(team, name, () => teams.addFiles(team.id, 'image', [path], false));
   } catch (e) {
     fail(e);
   }

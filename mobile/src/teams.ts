@@ -232,10 +232,12 @@ export const teams = {
   discardChange: (team: string, item: string) => ask('teamDiscardChange', { team, item }),
   /** The font families the person put on this phone themselves. */
   fontChoices: () => result<TeamFontChoice[]>('teamFontChoices'),
-  /** The team's templates with ids `team:<item>`; `newFromTeamTemplate` takes the bare item. */
+  /** The team's templates with ids `team:<item>`; `newProject` takes the bare item. */
   templates: (team: string) => ask<TemplateInfo[]>('teamTemplates', { team }),
   sharePlan: (team: string, id: string, choices: ShareChoices) => ask<SharePlan>('teamSharePlan', { team, id, choices }),
   shareTemplate: (team: string, id: string, choices: ShareChoices, rights: boolean, replace = false) => ask<string>('teamShareTemplate', { team, id, choices, rights, replace }),
+  /** Makes a project from a template of the team, its shots empty; resolves with its path. */
+  newProject: (team: string, item: string) => ask<string>('teamNewProject', { team, item }),
   readyItem: (team: string, item: string) => ask<TeamReady>('teamReadyItem', { team, item }),
 };
 
@@ -244,11 +246,6 @@ export const teams = {
 export async function putInVideo(team: string, item: string, { clipId, startUs = playhead() }: { clipId?: string; startUs?: number } = {}) {
   const after = await ask<Snapshot>('teamUseItem', { team, item, startUs, clipId, epoch: sessionEpoch() });
   return acceptLate(after) ? after : null;
-}
-
-/** Makes a project from a template of the team and opens it, its shots empty. */
-export async function newFromTeamTemplate(team: string, item: string) {
-  await openProject(await ask<string>('teamNewProject', { team, item }));
 }
 
 /**

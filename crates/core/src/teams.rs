@@ -18,7 +18,7 @@ use nuzky_engine::model::{Asset, AssetKind, Credit, ProjectTeam};
 use nuzky_engine::speech::OWN_ID_CHARS;
 use nuzky_engine::{Project, color, text};
 use nuzky_mcp::sounds::{self, Kind as SoundKind};
-use nuzky_mcp::team_library::{self, Item, Kind, Role, Team};
+use nuzky_mcp::team_library::{self, Action, Change, Item, Kind, Role, Team};
 use nuzky_mcp::team_style::{self, OwnRule, OwnStyle, TeamStyle};
 use nuzky_mcp::templates::{ShareChoices, SharePlan, TemplateInfo};
 use nuzky_mcp::{caption_styles, songs, team_looks, templates};
@@ -431,7 +431,7 @@ pub fn storage(expected: &str, team: &str) -> Result<Storage> {
     let going = library.pending.iter().filter(|change| !team_sync::parked(&library, change));
     let files: HashSet<&str> = going
         .filter_map(|change| match &change.action {
-            team_library::Action::Put { sha256, .. } => sha256.as_deref(),
+            Action::Put { sha256, .. } => sha256.as_deref(),
             _ => None,
         })
         .collect();
@@ -930,8 +930,12 @@ pub fn trash_items(expected: &str, team: &str, items: &[String], away: bool) -> 
 /// Deletes an item for good, for everyone. Only an admin may, and only online.
 pub fn purge_item(expected: &str, team: &str, item: &str) -> Result<()> {
     on(expected, team, |_| {
-        let sent = team_library::library(team)?.items.iter().any(|known| known.id == item);
-        if sent {
+        let library = team_library::library(team)?;
+        if library.items.iter().any(|known| known.id == item) {
+            let thrown_away = |change: &&Change| change.item_id == item && change.action == Action::Trash;
+            if let Some(change) = library.pending.iter().rfind(thrown_away) {
+                let _: Value = account().trash_team_item(expected, team, item, team_sync::over(change))?;
+            }
             account().purge_team_item(expected, team, item)?;
         }
         forget(team, |id| id == item)
@@ -940,6 +944,14 @@ pub fn purge_item(expected: &str, team: &str, item: &str) -> Result<()> {
 
 pub fn empty_trash(expected: &str, team: &str) -> Result<()> {
     on(expected, team, |_| {
+        // What was put back here and not sent yet is out of the trash there first.
+        let library = team_library::library(team)?;
+        for item in &library.items {
+            let last = library.pending.iter().rfind(|change| change.item_id == item.id);
+            if let Some(change) = last.filter(|change| change.action == Action::Restore) {
+                let _: Value = account().restore_team_item(expected, team, &item.id, team_sync::over(change))?;
+            }
+        }
         account().empty_team_trash(expected, team)?;
         let trashed: HashSet<String> = {
             let items = team_library::library(team)?.seen().into_iter();

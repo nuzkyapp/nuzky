@@ -3,7 +3,8 @@ import { create } from 'zustand';
 
 import type { TeamEntry, TemplateInfo } from '../../../src/lib/types';
 import { fail, openProject, result } from '../engine';
-import { inShownTeam, newFromTeamTemplate, teams } from '../teams';
+import { discardProject } from '../library';
+import { inShownTeam, teams } from '../teams';
 
 type Templates = {
   /** The person's own templates, then those made by Nuzky; null until read. */
@@ -72,8 +73,14 @@ export function usePoster(template: TemplateInfo) {
 export const lacking = ({ missing }: TemplateInfo) =>
   missing.filter((line) => !line.startsWith('The song “')).map((line) => line.replace('this computer', 'this phone').replace('in Filters', 'in Adjust, LUTs'));
 
-/** Makes a project from the template and opens it, its shots empty: one of the template's team, else of the one shown. */
-export async function startFrom(template: TemplateInfo) {
-  if (template.team) return newFromTeamTemplate(template.team, itemOf(template));
-  await openProject(await result<string>('templateNewProject', { id: template.id, ...inShownTeam() }));
+/**
+ * Makes a project from the template and opens it, its shots empty: one of the template's team, else of the one shown.
+ * Resolves with its path, or null when it was no longer `wanted` once it was there.
+ */
+export async function startFrom(template: TemplateInfo, wanted: () => boolean): Promise<string | null> {
+  const path = template.team ? await teams.newProject(template.team, itemOf(template)) : await result<string>('templateNewProject', { id: template.id, ...inShownTeam() });
+  if (wanted()) await openProject(path);
+  if (wanted()) return path;
+  await discardProject(path);
+  return null;
 }

@@ -70,9 +70,12 @@ export async function answerShare(agree: boolean) {
 async function send(what: ToShare, rights: boolean, replace: boolean) {
   const { team } = what;
   const asked = useTeamShare.getState().asked;
-  const done = () => useTeamShare.getState().asked === asked && useTeamShare.setState({ asked: null, busy: false });
+  /** Cancel closes the question while its things are on their way. */
+  const wanted = () => useTeamShare.getState().asked === asked;
+  const done = () => wanted() && useTeamShare.setState({ asked: null, busy: false });
   try {
     const had = new Set((await asAccount((account) => api.teamItems(account, team, null, false))).map(({ item }) => item.id));
+    if (!wanted()) return;
     const added: TeamAdded = await asAccount(async (account) =>
       "ids" in what
         ? api.teamAddOwn(account, team, what.ids, rights, replace)
@@ -80,8 +83,10 @@ async function send(what: ToShare, rights: boolean, replace: boolean) {
           ? { items: [await api.teamAddSong(account, team, what.link, rights)], failed: [], exists: [] }
           : api.teamAddFiles(account, team, what.kind, what.paths, rights, what.role ?? null),
     );
+    const still = wanted();
     done();
     void loadTeamItems(team);
+    if (added.exists.length > 0 && !still) return;
     if (added.exists.length > 0) return useTeamShare.setState({ asked: { what: { ...what, names: added.exists.map((id) => id.split(":").slice(1).join(":")) }, question: "replace", exists: added.exists }, busy: false });
     await tell(what, added, had, replace);
   } catch (e) {

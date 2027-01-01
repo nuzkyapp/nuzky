@@ -214,22 +214,19 @@ impl Library {
         items.chain(changes).collect()
     }
 
-    /// Adds a change made here to those that wait. One that only takes back the last one leaves with it.
+    /// Adds a change made here to those that wait. One that takes back the last one goes after it, as the account may have
+    /// that one already though its answer got lost.
     pub(crate) fn queue(&mut self, item_id: &str, action: Action) -> Result<()> {
         let known = self.items.iter().find(|item| item.id == item_id);
         let revision = known.map_or(0, |item| item.revision);
-        let last = self.pending.iter().rposition(|change| change.item_id == item_id);
+        let last = self.pending.iter().rfind(|change| change.item_id == item_id);
         ensure!(
             known.is_some() || last.is_some() || matches!(action, Action::Put { .. }),
             "ITEM_GONE: The team no longer has it."
         );
-        match (&action, last.map(|at| (at, &self.pending[at].action))) {
+        match (&action, last.map(|last| &last.action)) {
             (Action::Put { .. }, _) => self.pending.retain(|change| change.item_id != item_id),
-            (Action::Restore, Some((at, Action::Trash))) | (Action::Trash, Some((at, Action::Restore))) => {
-                self.pending.remove(at);
-                return Ok(());
-            }
-            (Action::Trash, Some((_, Action::Trash))) | (Action::Restore, Some((_, Action::Restore))) => return Ok(()),
+            (Action::Trash, Some(Action::Trash)) | (Action::Restore, Some(Action::Restore)) => return Ok(()),
             _ => {}
         }
         self.pending.push(Change {

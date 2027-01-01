@@ -3,7 +3,7 @@ import { answer, fields, unauthorized, unknown } from "./app-endpoints";
 import { bodyWithin } from "./body";
 import { invalid, isRefused, notFound, Refused, refusedHeaders } from "./refused";
 import { getServer } from "./server";
-import { emptyTrash, itemHistory, listItems, purgeItem, readChange, restoreItem, revertItem, trashItem, writeItem } from "./team-items";
+import { emptyTrash, itemHistory, listItems, purgeItem, readChange, readOver, restoreItem, revertItem, trashItem, writeItem } from "./team-items";
 import { filesUnavailable } from "./team-files";
 import type { TeamService } from "./team-service";
 import {
@@ -110,12 +110,18 @@ const ROUTES: Record<string, Handler> = {
   "DELETE /teams/:team/items/:one": ({ teams, userId, team, one, search }) => {
     const forever = search.get("forever") === "1";
     enter(teams.database, userId, team, forever ? "admin" : "member");
-    if (!forever) return { item: trashItem(teams.database, team, one) };
+    if (!forever) {
+      const [id, revision, changedAt] = ["id", "revision", "changedAt"].map((name) => search.get(name));
+      return { item: trashItem(teams.database, team, one, readOver({ id, revision: Number(revision ?? NaN), changedAt })) };
+    }
     purgeItem(teams.database, team, one);
     teams.files.release();
     return {};
   },
-  "POST /teams/:team/items/:one/restore": inTeam("member", ({ teams, team, one }) => ({ item: restoreItem(teams.database, team, one) })),
+  "POST /teams/:team/items/:one/restore": inTeam("member", async (asked) => {
+    const { given } = await bodyInTeam(asked);
+    return { item: restoreItem(asked.teams.database, asked.team, asked.one, readOver(given)) };
+  }),
   "GET /teams/:team/items/:one/history": inTeam("member", ({ teams, team, one }) => ({ revisions: itemHistory(teams.database, team, one) })),
   "POST /teams/:team/items/:one/revert": inTeam("member", async (asked) => {
     const { given, person } = await bodyInTeam(asked);

@@ -29,6 +29,7 @@ import { prompt } from './ActionSheet';
 import { RewrittenCard } from './components/RewrittenCard';
 import { SignInCard } from './components/SignIn';
 import { useEngine } from './engine';
+import { projectTeam, useTeams } from './teams';
 import { hourCycle } from './phone';
 import { changeStyle, learningRuns, loadStyle, openLearning, useStyle } from './style';
 import { useTemplate } from './template';
@@ -51,6 +52,9 @@ export function YourStyle({ bottom, onTalk, onBack }: { bottom: number; onTalk?:
   const router = useRouter();
   const view = useStyle((s) => s.view);
   const error = useStyle((s) => s.error);
+  const project = useEngine((s) => s.snapshot?.project);
+  const team = useTeams((s) => projectTeam(s.view, project)?.team.name);
+  const talk = team ? `The open video is for ${team}, so the AI works on that team's style. Open a personal video first.` : null;
   const reviews = useStyle((s) => s.reviews);
   const shown = useRef(reviews);
   const list = useRef<ComponentRef<typeof ScrollView>>(null);
@@ -99,7 +103,7 @@ export function YourStyle({ bottom, onTalk, onBack }: { bottom: number; onTalk?:
             <NotLearned view={view} />
             <LearnedFrom view={view} />
             <Group>
-              {onTalk && <Row Icon={Sparkles} label="Talk it through with AI" onPress={onTalk} />}
+              {onTalk && <Row Icon={Sparkles} label="Talk it through with AI" reason={talk} onPress={onTalk} />}
               <Row Icon={FileText} label="Edit as text" onPress={() => router.push('/style-text')} />
             </Group>
           </>

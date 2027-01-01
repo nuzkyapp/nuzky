@@ -4,8 +4,9 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail, ensure};
 use nuzky_engine::edit::{EditCmd, new_id};
-use nuzky_mcp::songs;
+use nuzky_engine::model::ProjectTeam;
 use nuzky_mcp::templates::{self, EmptyClip, ShareChoices, SharePlan, SoundOrigin};
+use nuzky_mcp::{songs, team_library};
 
 pub const USAGE: &str =
     "  nuzky template list [--team <id>]       the user's templates and those made by Nuzky, or those the team shares, with
@@ -124,12 +125,17 @@ fn bring_songs(path: &Path, cache: &Path) -> Result<()> {
 }
 
 fn make(which: &str, out: &Path, files: &[&str], beat: bool, cache: &Path) -> Result<()> {
-    let timeline = if which.ends_with(&format!(".{}", templates::EXTENSION)) {
-        templates::timeline_in(Path::new(which))?
+    let (timeline, team) = if which.ends_with(&format!(".{}", templates::EXTENSION)) {
+        (templates::timeline_in(Path::new(which))?, None)
     } else {
-        templates::timeline(&templates::find(which)?.id)?
+        let found = templates::find(which)?;
+        (templates::timeline(&found.id)?, found.team)
     };
     let mut project = templates::project(timeline)?;
+    if let Some(team) = team.map(|team| team_library::team(&team)).transpose()?.flatten() {
+        project.team = Some(ProjectTeam { id: team.id, name: team.name });
+        project.version = project.format();
+    }
     templates::download_songs(&mut project, cache, || false)?;
     for line in templates::missing(&project) {
         eprintln!("{line}");

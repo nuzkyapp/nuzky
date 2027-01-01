@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use nuzky_account::Account;
-use nuzky_account::teams::{ItemChange, TeamError, explain};
+use nuzky_account::teams::{ItemChange, Over, TeamError, explain};
 use nuzky_mcp::team_library::{self, Action, Change, Item, Kind, Library, Team};
 use nuzky_mcp::{team_looks, team_style};
 use serde::{Deserialize, Serialize};
@@ -422,7 +422,17 @@ struct ListedTeam {
 
 /// Asks which teams the account `subject` is in and takes it over. Answers those not blocked.
 pub(crate) fn look(account: &Account, subject: &str) -> Result<Vec<Team>, TeamError> {
+    /// The number of the newest question whose answer was taken over.
+    static TAKEN: Mutex<u64> = Mutex::new(0);
+    static ASKED: AtomicU64 = AtomicU64::new(0);
+    let asked = ASKED.fetch_add(1, Ordering::Relaxed) + 1;
     let listed: Listed = account.teams(subject)?;
+    let mut taken = TAKEN.lock().unwrap();
+    // An answer to a later question was faster: this one may not know a team made since.
+    if *taken > asked {
+        nudge();
+        return Err(TeamError::Cancelled);
+    }
     let blocked: Vec<String> = listed.teams.iter().filter(|t| t.blocked).map(|t| t.team.id.clone()).collect();
     let teams: Vec<Team> = listed.teams.into_iter().map(|listed| listed.team).collect();
     // Signed out or into another account while the answer was on its way: it is not for the one there now.
@@ -430,6 +440,8 @@ pub(crate) fn look(account: &Account, subject: &str) -> Result<Vec<Team>, TeamEr
         return Err(TeamError::SignedOut);
     }
     let left = team_library::set_teams(Some(subject), teams.clone()).map_err(here)?;
+    *taken = asked;
+    drop(taken);
     live(|live| {
         live.max_teams = listed.max_teams.unwrap_or(MAX_TEAMS);
         live.asked = true;
@@ -649,20 +661,14 @@ impl Round<'_> {
         used: &mut u64,
     ) -> Result<Option<Item>, TeamError> {
         let known = library.items.iter().any(|item| item.id == change.item_id);
+        let over = over(change);
         match &change.action {
             Action::Put { kind, name, meta, sha256 } => {
                 let shared = |hash: &str| library.items.iter().any(|item| item.sha256.as_deref() == Some(hash));
                 if let Some(hash) = sha256.as_deref().filter(|hash| !shared(hash)) {
                     self.upload(subject, team, hash, used)?;
                 }
-                let written = ItemChange {
-                    revision: change.revision,
-                    changed_at: &change.changed_at,
-                    kind: *kind,
-                    name,
-                    meta,
-                    sha256: sha256.as_deref(),
-                };
+                let written = ItemChange { over, kind: *kind, name, meta, sha256: sha256.as_deref() };
                 let put = |item: &str, written: &ItemChange<Kind>| {
                     self.account.put_team_item::<Written>(subject, &team.id, item, written)
                 };
@@ -675,23 +681,15 @@ impl Round<'_> {
                 }
                 if answer.as_ref().is_err_and(|error| error.refusal() == Some("GONE")) {
                     // Deleted for good there while somebody worked on it here, whose work stays as a new item.
-                    let again = ItemChange { revision: 0, ..written };
-                    return self.put_anew(&again, put);
+                    let again = ItemChange { over: Over { revision: 0, ..over }, ..written };
+                    return put(&change.id, &again).map(|_| None);
                 }
                 Ok(Some(answer?.item))
             }
             Action::Trash | Action::Restore if !known => Ok(None),
-            Action::Trash => gone_is_fine(self.account.trash_team_item(subject, &team.id, &change.item_id)),
-            Action::Restore => gone_is_fine(self.account.restore_team_item(subject, &team.id, &change.item_id)),
+            Action::Trash => gone_is_fine(self.account.trash_team_item(subject, &team.id, &change.item_id, over)),
+            Action::Restore => gone_is_fine(self.account.restore_team_item(subject, &team.id, &change.item_id, over)),
         }
-    }
-
-    fn put_anew<W>(
-        &self,
-        change: &ItemChange<Kind>,
-        put: impl Fn(&str, &ItemChange<Kind>) -> Result<W, TeamError>,
-    ) -> Result<Option<Item>, TeamError> {
-        put(&uuid::Uuid::new_v4().to_string(), change).map(|_| None)
     }
 
     fn upload(&self, subject: &str, team: &Team, hash: &str, used: &mut u64) -> Result<(), TeamError> {
@@ -751,7 +749,8 @@ impl Round<'_> {
         let hash = item.sha256.as_deref().unwrap_or_default();
         let part = team_library::part_of(&team.id, item).map_err(here)?;
         let room = part.parent().and_then(crate::speech::free_bytes);
-        if room.is_some_and(|free| free < item.size.unwrap_or(0).saturating_add(SPARE)) {
+        let have = std::fs::metadata(&part).map_or(0, |meta| meta.len());
+        if room.is_some_and(|free| free < item.size.unwrap_or(0).saturating_sub(have).saturating_add(SPARE)) {
             return Err(TeamError::Here("NO_SPACE: This device is out of space for the team's files.".into()));
         }
         let mut arrived = Err(TeamError::Damaged);
@@ -792,6 +791,11 @@ impl Round<'_> {
 /// The device that shares a file checks what it is, and so does every one that takes it.
 fn check(kind: Kind, path: &Path) -> Result<()> {
     crate::teams::check_file(kind, path).map(drop)
+}
+
+/// What a change is over, as the account hears it.
+pub(crate) fn over(change: &Change) -> Over<'_> {
+    Over { id: &change.id, revision: change.revision, changed_at: &change.changed_at }
 }
 
 fn gone_is_fine(ended: Result<Written, TeamError>) -> Result<Option<Item>, TeamError> {

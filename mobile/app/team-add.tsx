@@ -1,4 +1,4 @@
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import { Check, Folder, Images, X, type LucideIcon } from 'lucide-react-native';
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
@@ -49,6 +49,7 @@ const ruleKey = (rule: OwnStyleRule) => `${rule.kind}:${rule.name}`;
 export default function TeamAdd() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  const navigation = useNavigation();
   const params = useLocalSearchParams<{ team: string; kind?: TeamItemKind; role?: SoundKind; first?: string }>();
   const { team: id, kind, role, first } = params;
   const view = useTeam(id);
@@ -110,7 +111,7 @@ export default function TeamAdd() {
       const failed = [...(added?.failed ?? []), ...(names.length > 0 ? [`${team.name} already has ${names.join(', ')}.`] : [])];
       if (failed.length > 0) useEngine.setState({ error: failed.join(' ') });
       const went = (added?.items.length ?? 0) + said.length;
-      finish();
+      if (navigation.isFocused()) finish();
       if (went > 0) say(`${counted(went, 'thing')} ${went === 1 ? 'is' : 'are'} in ${closed(team.name)}`);
     } catch (e) {
       fail(e);
@@ -119,7 +120,7 @@ export default function TeamAdd() {
   };
   const bring = async (from: 'photos' | 'files') => {
     // What was added stands in the list this screen was opened from.
-    if (kind && (await addPicked(team, kind, from, role ?? null))) router.back();
+    if (kind && (await addPicked(team, kind, from, role ?? null)) && navigation.isFocused()) router.back();
   };
 
   const loading = !found || !rules;

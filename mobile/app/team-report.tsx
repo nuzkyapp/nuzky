@@ -1,4 +1,4 @@
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import { useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
@@ -16,6 +16,7 @@ const MAX_CHARS = 1000;
 /** Report of something a team shares, or of the team itself, to Nuzky's author, who can take it away or block the team. */
 export default function TeamReport() {
   const router = useRouter();
+  const navigation = useNavigation();
   const { online } = useOnline();
   const { team: id, item: itemId } = useLocalSearchParams<{ team: string; item?: string }>();
   const team = useTeam(id);
@@ -32,7 +33,7 @@ export default function TeamReport() {
     setError(null);
     try {
       await teams.report(id, itemId ?? null, [reason, text.trim()].filter(Boolean).join(': '));
-      router.back();
+      if (navigation.isFocused()) router.back();
       say('Report sent. Thank you!');
     } catch (e) {
       setError(message(e));

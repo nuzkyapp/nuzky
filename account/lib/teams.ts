@@ -82,6 +82,7 @@ export function createTeamTables(database: DatabaseSync) {
     changed_at TEXT NOT NULL,
     stored_at TEXT NOT NULL,
     won INTEGER NOT NULL,
+    change_id TEXT,
     PRIMARY KEY (team_id, item_id, revision),
     FOREIGN KEY (team_id, item_id) REFERENCES team_item(team_id, id) ON DELETE CASCADE
   ) STRICT;
@@ -155,6 +156,9 @@ function teamName(value: unknown): string {
 export function isAccountBlocked(database: DatabaseSync, email: string): boolean {
   return database.prepare("SELECT 1 FROM team_blocked_account WHERE email = ?").get(email.toLowerCase()) !== undefined;
 }
+
+/** Of a member `o` whose account is not blocked, which can run a team. */
+const UNBLOCKED = `NOT EXISTS (SELECT 1 FROM team_blocked_account b JOIN "user" u ON lower(u.email) = b.email WHERE u.id = o.user_id)`;
 
 export function requireUnblocked(database: DatabaseSync, userId: string): Person {
   const person = readPerson(database, userId);
@@ -274,7 +278,7 @@ function roleOf(database: DatabaseSync, teamId: string, userId: string): Role {
 }
 
 function keepAnAdmin(database: DatabaseSync, teamId: string, leaving: string) {
-  const other = database.prepare("SELECT 1 FROM team_member WHERE team_id = ? AND role = 'admin' AND user_id <> ?").get(teamId, leaving);
+  const other = database.prepare(`SELECT 1 FROM team_member o WHERE o.team_id = ? AND o.role = 'admin' AND o.user_id <> ? AND ${UNBLOCKED}`).get(teamId, leaving);
   if (!other) throw new Refused(409, "LAST_ADMIN");
 }
 
@@ -298,8 +302,8 @@ export function onlyAdminOf(database: DatabaseSync, userId: string): { id: strin
   return database
     .prepare(
       `SELECT t.id, t.name FROM team_member m JOIN team t ON t.id = m.team_id WHERE m.user_id = ?1 AND m.role = 'admin'
-         AND NOT EXISTS (SELECT 1 FROM team_member o WHERE o.team_id = t.id AND o.user_id <> ?1 AND o.role = 'admin')
-         AND EXISTS (SELECT 1 FROM team_member o WHERE o.team_id = t.id AND o.user_id <> ?1)
+         AND NOT EXISTS (SELECT 1 FROM team_member o WHERE o.team_id = t.id AND o.user_id <> ?1 AND o.role = 'admin' AND ${UNBLOCKED})
+         AND EXISTS (SELECT 1 FROM team_member o WHERE o.team_id = t.id AND o.user_id <> ?1 AND ${UNBLOCKED})
        ORDER BY t.name`,
     )
     .all(userId) as { id: string; name: string }[];

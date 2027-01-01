@@ -21,7 +21,7 @@ import { loadPlugins, openPlugin, plainDetail, usePlugins } from "../../lib/plug
 import { FORMATS, formatLabel } from "../../lib/presets";
 import { findClip, useEditor } from "../../lib/store";
 import { formatLength, whenLabel } from "../../lib/time";
-import { listedIn, useTeams } from "../../lib/teams";
+import { listedIn, teamsOffered, useTeams } from "../../lib/teams";
 import type { LibraryProject, Project, SaidHit } from "../../lib/types";
 import { PluginMark } from "../panel/PluginsTab";
 import { Button, trapTab } from "../ui";
@@ -351,7 +351,8 @@ export function Launcher() {
     };
   };
   const keysAsked = /\b(keys?|shortcuts?|hotkeys?|zkratk|klaves)/.test(fold(query));
-  const settings = searching ? findSettings(query).filter((r) => keysAsked || !r.target.startsWith("key:")).slice(0, SETTINGS_SHOWN) : [];
+  const teams = useTeams(teamsOffered);
+  const settings = searching ? findSettings(query).filter((r) => (keysAsked || !r.target.startsWith("key:")) && (teams || r.target !== "teams")).slice(0, SETTINGS_SHOWN) : [];
 
   const named = anyAgent();
   const name = named ? agentName(agent).replace(/ Code$/, "") : "AI";

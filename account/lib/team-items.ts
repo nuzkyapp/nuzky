@@ -15,6 +15,7 @@ const MAX_TEXT = 16 * 1024 * 1024;
 const MAX_HISTORY_TEXT = 64 * 1024 * 1024;
 const MAX_NAME = 120;
 const HASH = /^[0-9a-f]{64}$/;
+const CHANGE_ID = /^[0-9a-f-]{36}$/;
 const UTC_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|\+00:00)$/;
 
 const KINDS: Record<string, { file: boolean; meta: number }> = {
@@ -45,7 +46,9 @@ export type Item = {
 
 type Content = { name: string; meta: string; sha256: string | null };
 type Stored = Content & { kind: string; revision: number; lastRevision: number; changedAt: string; deletedAt: string | null };
-type Change = Content & { kind: string; revision: number; changedAt: string };
+/** What a change is over, and when it was made. `id` is the same when the app sends it again. */
+type Over = { id: string; revision: number; changedAt: string };
+type Change = Content & Over & { kind: string };
 
 const ITEMS = `SELECT i.id, i.kind, i.name, i.meta, i.sha256, f.size, i.revision, i.seq, i.author, i.changed_at AS updatedAt, i.deleted_at AS deletedAt
   FROM team_item i LEFT JOIN team_file f ON f.team_id = i.team_id AND f.sha256 = i.sha256`;
@@ -87,32 +90,39 @@ export function listItems(database: DatabaseSync, teamId: string, since: number)
   return { seq, reset, items: items.map(read), gone: gone.map(({ id }) => id) };
 }
 
-/** Reads what the app wants an item to be. A time ahead of the server's counts as now. */
-export function readChange(body: Record<string, unknown>, now = Date.now()): Change {
-  const { revision, changedAt, kind, name, meta, sha256 = null } = body;
-  const rules = typeof kind === "string" && Object.hasOwn(KINDS, kind) ? KINDS[kind] : null;
+/** Reads which change the app made over which revision. A time ahead of the server's counts as now. */
+export function readOver({ id, revision, changedAt }: Record<string, unknown>, now = Date.now()): Over {
   const at = typeof changedAt === "string" && UTC_TIME.test(changedAt) ? Date.parse(changedAt) : NaN;
-  if (!rules || typeof kind !== "string" || Number.isNaN(at)) throw invalid();
+  if (typeof id !== "string" || !CHANGE_ID.test(id) || Number.isNaN(at)) throw invalid();
   if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0) throw invalid();
+  return { id, revision, changedAt: new Date(Math.min(at, now)).toISOString() };
+}
+
+/** Reads what the app wants an item to be. */
+export function readChange(body: Record<string, unknown>): Change {
+  const over = readOver(body);
+  const { kind, name, meta, sha256 = null } = body;
+  const rules = typeof kind === "string" && Object.hasOwn(KINDS, kind) ? KINDS[kind] : null;
+  if (!rules || typeof kind !== "string") throw invalid();
   if (!isLine(name, MAX_NAME) && !(kind === "rule" && name === "")) throw invalid();
   if (typeof meta !== "object" || meta === null || Array.isArray(meta)) throw invalid();
   if (rules.file ? typeof sha256 !== "string" || !HASH.test(sha256) : sha256 !== null) throw invalid();
   const text = JSON.stringify(meta);
   if (Buffer.byteLength(text) > rules.meta) throw new Refused(413, "TOO_LARGE");
-  return { revision, changedAt: new Date(Math.min(at, now)).toISOString(), kind, name: name as string, meta: text, sha256: sha256 as string | null };
+  return { ...over, kind, name: name as string, meta: text, sha256: sha256 as string | null };
 }
 
 function hasFile(database: DatabaseSync, teamId: string, sha256: string): boolean {
   return database.prepare("SELECT 1 FROM team_file WHERE team_id = ? AND sha256 = ?").get(teamId, sha256) !== undefined;
 }
 
-function keepRevision(database: DatabaseSync, teamId: string, itemId: string, revision: number, content: Content, author: string, changedAt: string, won: boolean) {
+function keepRevision(database: DatabaseSync, teamId: string, itemId: string, revision: number, content: Content, author: string, change: { id: string | null; changedAt: string }, won: boolean) {
   database
     .prepare(
-      `INSERT INTO team_revision (team_id, item_id, revision, name, meta, sha256, author, changed_at, stored_at, won)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO team_revision (team_id, item_id, revision, name, meta, sha256, author, changed_at, stored_at, won, change_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
-    .run(teamId, itemId, revision, content.name, content.meta, content.sha256, author, changedAt, new Date().toISOString(), won ? 1 : 0);
+    .run(teamId, itemId, revision, content.name, content.meta, content.sha256, author, change.changedAt, new Date().toISOString(), won ? 1 : 0, change.id);
 }
 
 /** Keeps the file an item no longer has as long as the trash. */
@@ -121,7 +131,7 @@ function trashFile(database: DatabaseSync, teamId: string, itemId: string, sha25
 }
 
 /** Makes `content` what the item is now, out of the trash if it was there. */
-function put(database: DatabaseSync, teamId: string, itemId: string, kind: string, content: Content, author: string, changedAt: string) {
+function put(database: DatabaseSync, teamId: string, itemId: string, kind: string, content: Content, author: string, change: { id: string | null; changedAt: string }) {
   const before = find(database, teamId, itemId);
   const revision = (before?.lastRevision ?? 0) + 1;
   database
@@ -130,8 +140,8 @@ function put(database: DatabaseSync, teamId: string, itemId: string, kind: strin
        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10)
        ON CONFLICT DO UPDATE SET name = ?4, meta = ?5, sha256 = ?6, revision = ?7, last_revision = ?7, seq = ?8, author = ?9, changed_at = ?10, deleted_at = NULL`,
     )
-    .run(teamId, itemId, kind, content.name, content.meta, content.sha256, revision, nextSeq(database, teamId), author, changedAt);
-  keepRevision(database, teamId, itemId, revision, content, author, changedAt, true);
+    .run(teamId, itemId, kind, content.name, content.meta, content.sha256, revision, nextSeq(database, teamId), author, change.changedAt);
+  keepRevision(database, teamId, itemId, revision, content, author, change, true);
   if (before?.sha256 && before.sha256 !== content.sha256) trashFile(database, teamId, itemId, before.sha256);
   if (content.sha256) database.prepare("DELETE FROM team_replaced WHERE team_id = ? AND item_id = ? AND sha256 = ?").run(teamId, itemId, content.sha256);
 }
@@ -154,19 +164,17 @@ export function writeItem(database: DatabaseSync, teamId: string, userId: string
     if (!current && database.prepare("SELECT 1 FROM team_gone WHERE team_id = ? AND item_id = ?").get(teamId, itemId)) throw new Refused(410, "GONE");
     if (change.sha256 && !hasFile(database, teamId, change.sha256)) throw new Refused(409, "NO_FILE");
 
-    const stale = current !== undefined && current.revision !== change.revision;
-    const repeated =
-      stale &&
-      (database
-        .prepare("SELECT revision, won FROM team_revision WHERE team_id = ? AND item_id = ? AND changed_at = ? AND author = ? AND name = ? AND meta = ? AND sha256 IS ?")
-        .get(teamId, itemId, change.changedAt, author, change.name, change.meta, change.sha256) as { won: number } | undefined);
+    const repeated = database.prepare("SELECT won FROM team_revision WHERE team_id = ? AND item_id = ? AND change_id = ?").get(teamId, itemId, change.id) as
+      | { won: number }
+      | undefined;
     if (repeated) return { item: readItem(database, teamId, itemId), won: repeated.won === 1 };
 
+    const stale = current !== undefined && current.revision !== change.revision;
     makeRoom(database, teamId, itemId, change.meta);
     if (change.sha256) database.prepare("DELETE FROM team_upload WHERE team_id = ? AND user_id = ? AND sha256 = ? AND stored = 1").run(teamId, userId, change.sha256);
     if (current && stale && change.changedAt <= current.changedAt) {
       const revision = current.lastRevision + 1;
-      keepRevision(database, teamId, itemId, revision, change, author, change.changedAt, false);
+      keepRevision(database, teamId, itemId, revision, change, author, change, false);
       database.prepare("UPDATE team_item SET last_revision = ? WHERE team_id = ? AND id = ?").run(revision, teamId, itemId);
       if (change.sha256 && change.sha256 !== current.sha256) trashFile(database, teamId, itemId, change.sha256);
       return { item: readItem(database, teamId, itemId), won: false };
@@ -178,29 +186,33 @@ export function writeItem(database: DatabaseSync, teamId: string, userId: string
            AND revision = (SELECT max(revision) FROM team_revision WHERE team_id = ?1 AND item_id = ?2 AND won = 1)`,
         )
         .run(teamId, itemId);
-    put(database, teamId, itemId, change.kind, change, author, change.changedAt);
+    put(database, teamId, itemId, change.kind, change, author, change);
     return { item: readItem(database, teamId, itemId), won: true };
   });
 }
 
-/** Moves the item to the trash or back, as a new revision, so a change made offline before that does not undo it. */
-function setDeleted(database: DatabaseSync, teamId: string, itemId: string, deleted: boolean): Item {
+/**
+ * Moves the item to the trash or back, as a new revision, so a change made offline before that does not undo it. Nor does
+ * a move made offline undo what somebody did with the item later.
+ */
+function setDeleted(database: DatabaseSync, teamId: string, itemId: string, over: Over, deleted: boolean): Item {
   return inTransaction(database, () => {
-    if ((existing(database, teamId, itemId).deletedAt !== null) !== deleted) {
-      const now = new Date().toISOString();
+    const current = existing(database, teamId, itemId);
+    const beaten = current.revision !== over.revision && over.changedAt <= current.changedAt;
+    if (!beaten && (current.deletedAt !== null) !== deleted) {
       database
         .prepare(
           `UPDATE team_item SET deleted_at = ?, changed_at = ?, seq = ?, revision = last_revision + 1, last_revision = last_revision + 1
            WHERE team_id = ? AND id = ?`,
         )
-        .run(deleted ? now : null, now, nextSeq(database, teamId), teamId, itemId);
+        .run(deleted ? new Date().toISOString() : null, over.changedAt, nextSeq(database, teamId), teamId, itemId);
     }
     return readItem(database, teamId, itemId);
   });
 }
 
-export const trashItem = (database: DatabaseSync, teamId: string, itemId: string) => setDeleted(database, teamId, itemId, true);
-export const restoreItem = (database: DatabaseSync, teamId: string, itemId: string) => setDeleted(database, teamId, itemId, false);
+export const trashItem = (database: DatabaseSync, teamId: string, itemId: string, over: Over) => setDeleted(database, teamId, itemId, over, true);
+export const restoreItem = (database: DatabaseSync, teamId: string, itemId: string, over: Over) => setDeleted(database, teamId, itemId, over, false);
 
 function purge(database: DatabaseSync, teamId: string, itemId: string) {
   database.prepare("DELETE FROM team_item WHERE team_id = ? AND id = ?").run(teamId, itemId);
@@ -209,10 +221,10 @@ function purge(database: DatabaseSync, teamId: string, itemId: string) {
     .run(teamId, itemId, nextSeq(database, teamId), new Date().toISOString());
 }
 
-/** Deletes the item with its history for good. Its files wait for `releaseFiles`. */
+/** Deletes an item in the trash with its history for good. Its files wait for `releaseFiles`. */
 export function purgeItem(database: DatabaseSync, teamId: string, itemId: string) {
   inTransaction(database, () => {
-    existing(database, teamId, itemId);
+    if (!existing(database, teamId, itemId).deletedAt) throw new Refused(409, "NOT_IN_TRASH");
     purge(database, teamId, itemId);
   });
 }
@@ -252,7 +264,7 @@ export function revertItem(database: DatabaseSync, teamId: string, author: strin
     if (!content) throw notFound();
     if (content.sha256 && !hasFile(database, teamId, content.sha256)) throw new Refused(409, "FILE_GONE");
     makeRoom(database, teamId, itemId, content.meta);
-    put(database, teamId, itemId, kind, content, author, new Date().toISOString());
+    put(database, teamId, itemId, kind, content, author, { id: null, changedAt: new Date().toISOString() });
     return readItem(database, teamId, itemId);
   });
 }

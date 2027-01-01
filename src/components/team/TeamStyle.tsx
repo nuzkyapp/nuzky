@@ -1,16 +1,17 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { ArrowDown, ArrowUp, ChevronLeft, Ellipsis, FileText, History, Pencil, Plus, Sparkles, Trash2 } from "lucide-react";
 import { api } from "../../lib/api";
-import { toast, useEditor } from "../../lib/store";
+import { toast } from "../../lib/store";
 import { useStyle } from "../../lib/style";
 import { restyle, ruleWords, teamBlocked, useAnswer, useTeamHome } from "../../lib/teamHome";
-import { ended, projectTeam, useTeams } from "../../lib/teams";
+import { ended, useTeams } from "../../lib/teams";
 import { addToTeam } from "../../lib/teamShare";
 import type { TeamEntry, TeamRule, TeamStyle, TeamStyleChange, TeamStyleWaiting, TeamValue, TeamView } from "../../lib/types";
 import { Button, Menu, NumberInput, gridKeys, lockedProps, type MenuEntry } from "../ui";
 import { CaptionTile, Items, openItem } from "./items";
 import { Fold, PersonMark, SectionTitle, TextAction, dayOf } from "./parts";
 import { CAPTION_STYLE, VALUES, valueName, valueText } from "../../lib/teamValues";
+import { useTalkBlocked } from "../../lib/teamVideo";
 
 /** "Captions: two lines at most" is a rule about captions; without a short start before a colon it is about nothing in particular. */
 export function ruleOf(typed: string): { heading: string; text: string } {
@@ -116,10 +117,8 @@ function Proposal({ view: { team, sync }, waiting: { proposal, outdated }, first
 
 // --- Rules --------------------------------------------------------------------------------------
 
-function TalkAction({ team }: { team: string }) {
-  const fits = useTeams(projectTeam(useEditor((s) => s.snap?.project)))?.team.id === team;
-  // The panel's agent goes by the style of the open video.
-  const why = fits ? null : "Open a video of the team first. The AI works on the style of the video that is open.";
+function TalkAction() {
+  const why = useTalkBlocked();
   return (
     <button type="button" title={why ?? undefined} onClick={() => {
         openItem(null);
@@ -188,7 +187,7 @@ function Rules({ view: { team }, style, blocked, onRead }: { view: TeamView; sty
           </TextAction>
         )}
         <span className="w-2" />
-        <TalkAction team={team.id} />
+        <TalkAction />
       </SectionTitle>
       <div className="flex h-9 items-center gap-2 rounded-lg bg-white/[.06] px-3 shadow-[inset_0_0_0_1px_rgb(255_255_255/.08)] focus-within:shadow-[inset_0_0_0_1px_var(--color-accent)]">
         <Plus size={15} className="shrink-0 text-muted" />

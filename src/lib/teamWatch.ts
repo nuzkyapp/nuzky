@@ -6,7 +6,7 @@ import { currentEpoch, showError, toast, useEditor } from "./store";
 import { stored } from "./stored";
 import { switchVideo, videoTeam } from "./teamVideo";
 import { changeTeamStyle, confirmProposal, ended, loadTeamItems, loadTeamStyle, openTeamHome, refuseProposal, useTeams } from "./teams";
-import type { TeamStyleProposal } from "./types";
+import type { TeamStyleAction, TeamStyleProposal } from "./types";
 
 type ProposalItem = Extract<ChatItem, { kind: "teamStyle" }>;
 
@@ -64,16 +64,18 @@ export async function decideProposal(proposal: TeamStyleProposal, accept: boolea
 export async function undoProposal(proposal: TeamStyleProposal) {
   const { team } = proposal;
   try {
-    for (const { kind, itemId, before, after } of proposal.changes) {
-      const style = useTeams.getState().styles[team];
-      const now = after && (kind === "rule" ? style?.rules.find((rule) => (itemId ? rule.id === itemId : rule.heading === after.name && rule.text === after.text)) : style?.values.find((value) => value.name === after.name));
-      if (!after) {
-        if (itemId) await changeTeamStyle(team, { type: "restore", id: itemId });
-      } else if (!now) throw new Error("STYLE_CHANGED: The team's style changed since. Change it in Team home.");
-      else if (!before) await changeTeamStyle(team, { type: "delete", id: now.id });
-      else if (kind === "rule") await changeTeamStyle(team, { type: "changeRule", id: now.id, was: after.text, heading: before.name, text: before.text });
-      else await changeTeamStyle(team, { type: "setValue", name: before.name, value: before.text });
-    }
+    await loadTeamStyle(team);
+    const style = useTeams.getState().styles[team];
+    const steps = proposal.changes.map(({ kind, itemId, before, after }): TeamStyleAction | null => {
+      if (!after) return itemId ? { type: "restore", id: itemId } : null;
+      const rule = style?.rules.find((rule) => (!itemId || rule.id === itemId) && rule.heading === after.name && rule.text === after.text);
+      const value = style?.values.find((value) => value.name === after.name && value.value === after.text);
+      const now = kind === "rule" ? rule : value;
+      if (!now) throw new Error("STYLE_CHANGED: The team's style changed since. Change it in Team home.");
+      if (!before) return { type: "delete", id: now.id };
+      return kind === "rule" ? { type: "changeRule", id: now.id, was: after.text, heading: before.name, text: before.text } : { type: "setValue", name: before.name, value: before.text };
+    });
+    for (const step of steps) if (step) await changeTeamStyle(team, step);
     setItem(proposal.id, { undone: true });
   } catch (e) {
     showError(e);

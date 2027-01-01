@@ -10,7 +10,7 @@ use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
-use nuzky_engine::text::{MEASURE, added_fonts_dir, families_in, fonts_changed};
+use nuzky_engine::text::{MEASURE, TextRenderer, added_fonts_dir, families_in, fonts_changed};
 use nuzky_engine::{Project, color};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -106,7 +106,7 @@ pub fn place(team: &str) -> Result<Vec<String>> {
             let before = fonts.placed.insert(item.id.clone(), hash.clone()).filter(|before| *before != hash);
             let still_used = |old: &String| items.iter().any(|item| item.sha256.as_ref() == Some(old));
             if let Some(old) = before.filter(|old| !still_used(old)) {
-                changed |= remove(&old)?;
+                changed |= remove(&old, &families_in(fs::read(&file)?))?;
             }
         }
         if changed {
@@ -161,6 +161,16 @@ pub(crate) fn other_version_for(team: &str, project: &Project) -> Vec<String> {
     let Some(fonts) = record.fonts.get(team) else { return Vec::new() };
     let used: BTreeSet<&str> = crate::fonts::families(project).collect();
     fonts.kept.iter().filter(|family| used.contains(family.as_str())).cloned().collect()
+}
+
+/// Those of `families` this device draws only from files a team gave it, which the person's own videos do not offer.
+pub fn only_of_teams(renderer: &TextRenderer, families: &[String]) -> Vec<String> {
+    let Some(dir) = added_fonts_dir() else { return Vec::new() };
+    let of_team = |file: &Option<PathBuf>| {
+        let file = file.as_deref().filter(|file| file.starts_with(&dir));
+        file.and_then(|file| file.file_name()?.to_str()).is_some_and(|name| name.starts_with("team-"))
+    };
+    families.iter().filter(|family| renderer.files_of(family).iter().all(of_team)).cloned().collect()
 }
 
 /// The hashes of the files that are the team's.
@@ -220,12 +230,13 @@ fn add(file: &Path, hash: &str) -> Result<()> {
     })
 }
 
-/// Deletes the font with this hash that Nuzky keeps, none of those installed in the system.
-fn remove(hash: &str) -> Result<bool> {
+/// Deletes the team's font with this hash once `newer` families take its place. A family the team no longer has stays
+/// for the projects made with it, as does the same file the person added themselves.
+fn remove(hash: &str, newer: &[String]) -> Result<bool> {
+    let Some(dir) = added_fonts_dir() else { return Ok(false) };
     let mut removed = false;
-    let files = added_fonts_dir().and_then(|dir| fs::read_dir(dir).ok()).into_iter().flatten().flatten();
-    for path in files.map(|entry| entry.path()).filter(|path| path.is_file()) {
-        if hash_of(&path)? == hash {
+    for path in ["ttf", "otf"].map(|kind| dir.join(format!("team-{}.{kind}", &hash[..32]))) {
+        if path.is_file() && families_in(fs::read(&path)?).iter().all(|family| newer.contains(family)) {
             fs::remove_file(&path)?;
             removed = true;
         }

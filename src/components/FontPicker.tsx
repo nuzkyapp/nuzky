@@ -138,7 +138,8 @@ function FontMenu({
     const ofTeam = sharedKey ? sharedKey.split("\n") : [];
     const mine = forTeam ? installed.filter((f) => !ofTeam.includes(f)) : [];
     const group = (list: string[], group: Group, bundled: boolean) => list.filter(match).map((f) => ({ family: f, bundled, group }));
-    const rest = (f: string) => !ofTeam.includes(f) && !mine.includes(f);
+    // A team's font is for its own videos.
+    const rest = (f: string) => !ofTeam.includes(f) && !mine.includes(f) && (f === family || !fonts.teams.includes(f));
     return {
       items: [...own, ...group(ofTeam, "team", true), ...(ownShown || q ? group(mine, "own", false) : []), ...group(fonts.bundled.filter(rest), "bundled", true), ...group(fonts.system.filter(rest), "system", false)],
       ownCount: mine.length,

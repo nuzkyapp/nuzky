@@ -62,7 +62,7 @@ export function SilentSong({ song }: { song: MissingSong }) {
       </Text>
       <View style={styles.buttons}>
         {song.here && <Button Icon={Undo2} label="Put it back" height={44} reason={lock} onPress={() => void bringBack(song)} style={styles.button} />}
-        <Button Icon={Music2} kind="raised" label="Choose other music" height={44} reason={lock} onPress={() => void changeSong(router).catch(fail)} style={styles.button} />
+        <Button Icon={Music2} kind="raised" label="Choose other music" height={44} reason={lock} onPress={() => void changeSong(router, song).catch(fail)} style={styles.button} />
       </View>
     </PanelFrame>
   );

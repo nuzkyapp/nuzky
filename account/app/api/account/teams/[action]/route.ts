@@ -6,7 +6,7 @@ import { invalid, isRefused, notFound, refusedHeaders } from "@/lib/refused";
 import { getServer } from "@/lib/server";
 import type { TeamService } from "@/lib/team-service";
 import { INVITE_COOKIE } from "@/lib/team-web";
-import { readTeam, removeMember, setRole, type Person } from "@/lib/teams";
+import { readTeam, removeMember, requireUnblocked, setRole, type Person } from "@/lib/teams";
 
 type Asked = { teams: TeamService; user: Person & { emailVerified: boolean }; token: string | undefined; body: Record<string, unknown> };
 
@@ -38,7 +38,9 @@ const ACTIONS: Record<string, (asked: Asked) => unknown> = {
     return {};
   },
   delete: (asked) => {
-    asked.teams.deleteTeam(adminTeam(asked).id);
+    const team = adminTeam(asked);
+    if (team.members > 1) requireUnblocked(asked.teams.database, asked.user.id);
+    asked.teams.deleteTeam(team.id);
     return {};
   },
 };

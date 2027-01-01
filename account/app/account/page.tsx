@@ -6,7 +6,7 @@ import { Logo, Panel } from "@/components/ui";
 import { fromPhone, nextPage, readSearch, type SearchParams } from "@/lib/oauth-query";
 import { getServer } from "@/lib/server";
 import { signInMethods } from "@/lib/sign-in-methods";
-import { listMembers, listTeams } from "@/lib/teams";
+import { isAccountBlocked, listMembers, listTeams } from "@/lib/teams";
 
 export default async function AccountPage({ searchParams }: { searchParams: SearchParams }) {
   const phone = fromPhone(await readSearch(searchParams));
@@ -18,7 +18,7 @@ export default async function AccountPage({ searchParams }: { searchParams: Sear
   const { hasPassword, methods } = signInMethods(accounts);
   const { user } = session;
   const ownTeams = listTeams(teams.database, user.id).map(({ id, name, role }): OwnTeam => {
-    const others = listMembers(teams.database, user.id, id).filter((member) => !member.me);
+    const others = listMembers(teams.database, user.id, id).filter((member) => !member.me && !isAccountBlocked(teams.database, member.email));
     const onlyAdmin = role === "admin" && !others.some((member) => member.role === "admin");
     return { id, name, role, heirs: onlyAdmin ? others.map((other) => ({ id: other.id, name: other.name, email: other.email })) : null };
   });
