@@ -103,7 +103,7 @@ export function SpeechFields({ disabled, online }: { disabled: boolean; online: 
                 {modelText(m)}
               </option>
             ))}
-            <option value={ELEVENLABS}>{ONLINE_TEXT}</option>
+            {(on || models.length > 0) && <option value={ELEVENLABS}>{ONLINE_TEXT}</option>}
           </Select>
         )}
       </Field>
