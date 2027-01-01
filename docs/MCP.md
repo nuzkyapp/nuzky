@@ -2702,7 +2702,7 @@ Have a voice on this computer read a text aloud, with captions if you want them.
 **Input**
 
 - `run_id` (string; required)
-- `text` (string; required): In English or Czech, at most 60000 characters.
+- `text` (string; required): In the language of the voice, at most 60000 characters.
 - `captions` (boolean; optional): Also make captions of its words.
 - `clip_id` (string; optional)
 - `price_agreed` (boolean; optional): true once the user agreed to the price in PRICE_UNCONFIRMED.

@@ -178,6 +178,36 @@ impl Voice {
             "cs" => {
                 "Stříhat tohle video trvalo tři týdny. A upřímně? Málem skončilo v koši. Pak stačilo změnit jednu věc."
             }
+            "de" => {
+                "Dieses Video zu schneiden hat drei Wochen gedauert. Und ehrlich? Es wäre fast im Müll gelandet. Dann habe ich eine Sache geändert."
+            }
+            "es" => {
+                "Editar este vídeo me llevó tres semanas. ¿Y sinceramente? Casi acaba en la basura. Luego cambié una sola cosa."
+            }
+            "fr" => {
+                "Monter cette vidéo m'a pris trois semaines. Et franchement ? Elle a failli finir à la poubelle. Puis j'ai changé une seule chose."
+            }
+            "it" => {
+                "Montare questo video ha richiesto tre settimane. E sinceramente? Stava per finire nel cestino. Poi ho cambiato una cosa sola."
+            }
+            "nl" => {
+                "Het monteren van deze video duurde drie weken. En eerlijk? Hij was bijna in de prullenbak beland. Toen veranderde ik één ding."
+            }
+            "pl" => {
+                "Montaż tego filmu zajął trzy tygodnie. A szczerze? Prawie wylądował w koszu. Potem wystarczyło zmienić jedną rzecz."
+            }
+            "pt" => {
+                "Editar este vídeo levou três semanas. E sinceramente? Ele quase foi parar no lixo. Depois mudei só uma coisa."
+            }
+            "ro" => {
+                "Editarea acestui videoclip a durat trei săptămâni. Și sincer? Era cât pe ce să ajungă la gunoi. Apoi am schimbat un singur lucru."
+            }
+            "ru" => {
+                "Монтаж этого видео занял три недели. И честно? Оно чуть не оказалось в корзине. Потом хватило изменить одну вещь."
+            }
+            "tr" => {
+                "Bu videoyu düzenlemek üç hafta sürdü. Dürüst olmak gerekirse? Neredeyse çöpe gidiyordu. Sonra tek bir şeyi değiştirdim."
+            }
             _ => {
                 "Editing this video took three weeks. And honestly? It almost ended up in the trash. Then I changed one thing."
             }
@@ -293,11 +323,19 @@ pub const SUPERTONIC_TERMS: Terms = Terms {
     ],
 };
 
+/// What the voices of a language say that nobody who speaks it has listened to (docs/research/2027-01-01-more-voices.md).
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+const UNTRIED: &str =
+    "Experimental: nobody has properly tried this voice yet. Listen to the speech before you publish.";
+
 /// A natural voice, its codes and sample in files called as its id. Phones have neither the memory nor the program for
 /// them.
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 macro_rules! natural {
     ($id:literal, $name:literal, $language:literal, $speaks:literal, $sounds:literal) => {
+        natural!($id, $name, $language, $speaks, $sounds, None)
+    };
+    ($id:literal, $name:literal, $language:literal, $speaks:literal, $sounds:literal, $caution:expr) => {
         Voice {
             id: Cow::Borrowed($id),
             name: Cow::Borrowed($name),
@@ -309,7 +347,7 @@ macro_rules! natural {
                 codes: include_str!(concat!("../../../../assets/voices/", $id, ".codes")),
             },
             optional: true,
-            caution: None,
+            caution: $caution,
             terms: None,
             sample: include_bytes!(concat!("../../../../assets/voices/", $id, ".ogg")),
         }
@@ -335,6 +373,46 @@ pub const VOICES: &[Voice] = &[
     natural!("cs-ondrej", "Ondřej", "cs", "Czech", "Man"),
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     natural!("cs-tereza", "Tereza", "cs", "Czech", "Woman"),
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    natural!("de-jonas", "Jonas", "de", "German", "Man", Some(UNTRIED)),
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    natural!("de-lena", "Lena", "de", "German", "Woman", Some(UNTRIED)),
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    natural!("fr-hugo", "Hugo", "fr", "French", "Man", Some(UNTRIED)),
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    natural!("fr-camille", "Camille", "fr", "French", "Woman", Some(UNTRIED)),
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    natural!("es-mateo", "Mateo", "es", "Spanish", "Man", Some(UNTRIED)),
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    natural!("es-lucia", "Lucía", "es", "Spanish", "Woman", Some(UNTRIED)),
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    natural!("it-marco", "Marco", "it", "Italian", "Man", Some(UNTRIED)),
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    natural!("it-giulia", "Giulia", "it", "Italian", "Woman", Some(UNTRIED)),
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    natural!("nl-daan", "Daan", "nl", "Dutch", "Man", Some(UNTRIED)),
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    natural!("nl-sanne", "Sanne", "nl", "Dutch", "Woman", Some(UNTRIED)),
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    natural!("pl-jan", "Jan", "pl", "Polish", "Man", Some(UNTRIED)),
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    natural!("pl-zofia", "Zofia", "pl", "Polish", "Woman", Some(UNTRIED)),
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    natural!("pt-rafael", "Rafael", "pt", "Portuguese", "Man", Some(UNTRIED)),
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    natural!("pt-beatriz", "Beatriz", "pt", "Portuguese", "Woman", Some(UNTRIED)),
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    natural!("ro-andrei", "Andrei", "ro", "Romanian", "Man", Some(UNTRIED)),
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    natural!("ro-ioana", "Ioana", "ro", "Romanian", "Woman", Some(UNTRIED)),
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    natural!("ru-ivan", "Ivan", "ru", "Russian", "Man", Some(UNTRIED)),
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    natural!("ru-olga", "Olga", "ru", "Russian", "Woman", Some(UNTRIED)),
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    natural!("tr-emre", "Emre", "tr", "Turkish", "Man", Some(UNTRIED)),
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    natural!("tr-elif", "Elif", "tr", "Turkish", "Woman", Some(UNTRIED)),
     Voice {
         id: Cow::Borrowed("en-heart"),
         name: Cow::Borrowed("Heart"),

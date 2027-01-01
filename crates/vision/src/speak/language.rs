@@ -23,27 +23,38 @@ const LIKELY: f64 = 0.1;
 const ACCENTED_IN: usize = 3;
 /// The detector is never sure of Czech without its accents, but a text this long without enough of them is not English.
 const LONG: usize = 12;
+/// Names alone have fewer letters than this.
+const LONGEST_NAMES: usize = 40;
 
 /// The language of `text` when a voice that speaks `language` cannot read it, or "" when only that much is sure. Whoever
-/// picked a Czech voice said that the text is Czech, so only one in other letters is refused. The other languages, which
-/// only ElevenLabs reads, are taken at their word.
+/// picked a Czech voice said that the text is Czech, so only one in other letters is refused. The other languages are
+/// taken at their word too, but one of a voice on this computer has its own letters.
 pub fn unspoken(text: &str, language: &str) -> Option<&'static str> {
     match language {
         "en" => not_english(text),
-        "cs" => in_other_letters(text),
+        "cs" | "de" | "es" | "fr" | "it" | "nl" | "pl" | "pt" | "ro" | "tr" => in_other_letters(text, Script::Latin),
+        "ru" if !only_names(text) => in_other_letters(text, Script::Cyrillic),
         _ => None,
     }
 }
 
-fn in_other_letters(text: &str) -> Option<&'static str> {
-    let found = detect(text).filter(|found| found.script() != Script::Latin)?;
+/// Whether the Latin letters of a Russian text may be names: iPhone 17 Pro and its like are often most of a sentence, or
+/// all of a short one.
+fn only_names(text: &str) -> bool {
+    let mut letters = text.chars().filter(|c| c.is_alphabetic());
+    let latin = |c: char| c < '\u{250}';
+    letters.clone().any(|c| ('Ѐ'..='ӿ').contains(&c)) || letters.clone().count() < LONGEST_NAMES && letters.all(latin)
+}
+
+fn in_other_letters(text: &str, own: Script) -> Option<&'static str> {
+    let found = detect(text).filter(|found| found.script() != own)?;
     Some(if found.confidence() >= LIKELY { found.lang().eng_name() } else { "" })
 }
 
 /// A text too short to tell is let through: with these numbers, of 3,000 Tatoeba sentences a language, 0.4 % of single English ones are taken
 /// for another language, and 12 % of single Czech ones, 3 % of two together and none of four pass as English.
 fn not_english(text: &str) -> Option<&'static str> {
-    if let Some(other) = in_other_letters(text) {
+    if let Some(other) = in_other_letters(text, Script::Latin) {
         return Some(other);
     }
     let found = detect(text)?;
@@ -110,6 +121,13 @@ mod tests {
             [("Subscribe now!", None), ("Dobrý den.", None), ("Сегодня мы идём на обед.", Some("Russian"))]
         {
             assert_eq!(unspoken(text, "cs"), language, "{text}");
+        }
+        for (text, language) in [
+            ("Привет! Сегодня тестируем ChatGPT, Claude Code и GitHub Copilot.", None),
+            ("iPhone 17 Pro Max", None),
+            ("Heute zeige ich euch einen Ort, den fast niemand kennt.", Some("German")),
+        ] {
+            assert_eq!(unspoken(text, "ru"), language, "{text}");
         }
     }
 }
