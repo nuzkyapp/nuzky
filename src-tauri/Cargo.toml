@@ -94,6 +94,8 @@ libc = "0.2.190"
 [target.'cfg(target_os = "linux")'.dependencies]
 dbus = "0.9.12"
 glib-sys = "0.18.1"
+# Recording the screen on X11 (src/screen/x11.rs). Speaks to the X server itself, so it needs no library of the system's.
+x11rb = { version = "0.14.0", features = ["composite", "damage", "randr", "shm", "xfixes", "xinput"] }
 
 # Memory, which std does not tell, when a WebView2 process ends and keeping the computer awake
 # (src/awake.rs). Already in the build through wry.

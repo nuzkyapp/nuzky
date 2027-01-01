@@ -238,7 +238,7 @@ const windowLabel = (w: ScreenWindow) => (w.title && w.title !== w.app ? `${w.ap
 
 /**
  * Record screen: a menu of the whole screen and the other apps' windows; the recording then runs until Stop in the top
- * bar, and lands in Media. On Linux the desktop's own question takes the menu's place. Beside Import media and From YouTube it is an icon.
+ * bar, and lands in Media. On Wayland the desktop's own question takes the menu's place. Beside Import media and From YouTube it is an icon.
  */
 function RecordTile({ compact = false, className = "" }: { compact?: boolean; className?: string }) {
   const lock = useLockReason();
@@ -246,14 +246,14 @@ function RecordTile({ compact = false, className = "" }: { compact?: boolean; cl
   const [menu, setMenu] = useState<{ x: number; y: number; keyboard: boolean; windows: ScreenWindow[]; opener: HTMLElement } | null>(null);
   const reason = lock ?? (recording ? "Stop the recording in the top bar first" : null);
   const open = async (opener: HTMLElement, keyboard: boolean) => {
-    if (LINUX) return startRecording(null);
-    let windows: ScreenWindow[] = [];
+    let windows: ScreenWindow[] | null;
     try {
       windows = await api.screenWindows();
     } catch (e) {
       useEditor.getState().toast({ kind: "error", text: errorText(e) });
       return;
     }
+    if (!windows) return startRecording(null);
     const r = opener.getBoundingClientRect();
     setMenu({ x: r.left, y: r.bottom + 4, keyboard, windows, opener });
   };

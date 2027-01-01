@@ -6,7 +6,7 @@ On Windows a real window is recorded and clicked (click_target)."""
 import json, subprocess, sys, time
 from pathlib import Path
 
-from e2e.harness import CLI, LINUX, MACOS, WINDOWS, Bridge, export, flow, wait, webdriver
+from e2e.harness import CLI, MACOS, WINDOWS, Bridge, export, flow, wait, webdriver
 
 MENU = "document.querySelector('[role=menu][aria-label=\"Record screen\"]')"
 INDICATOR = "document.querySelector('[data-screen-recording]')"
@@ -50,17 +50,12 @@ def canvas(r):
 
 
 def open_menu(r):
-    if LINUX:
-        return None  # the desktop asks what to record, once the button is pressed
     r.s.run("document.querySelector('[data-record-screen]').click()")
     return wait(lambda: r.s.run(f"const m = {MENU}; return m && [...m.querySelectorAll('[role=menuitem]')].map((i) => i.textContent)"), 10)
 
 
 def choose(r, index):
-    if LINUX:
-        r.s.run("document.querySelector('[data-record-screen]').click()")
-    else:
-        r.s.run(f"{MENU}.querySelectorAll('[role=menuitem]')[arguments[0]].click()", index)
+    r.s.run(f"{MENU}.querySelectorAll('[role=menuitem]')[arguments[0]].click()", index)
     return wait(lambda: r.s.run(f'return {INDICATOR}?.textContent ?? null'), 10)
 
 

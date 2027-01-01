@@ -1,8 +1,9 @@
 //! Record screen in Media: the whole screen or one window, recorded by macOS's own `screencapture` or by Nuzky through
 //! Windows' capture (`windows`) into Nuzky's folder while the user works in another app, and added to the project's
-//! media when they stop. Only the user's click starts it, and the system shows that the screen is being recorded.
-//! Where the pointer was and where it clicked is kept beside the recording (`nuzky_engine::pointer`), for zooms on the
-//! clicks. On Linux the desktop's own question gives Nuzky a screen or a window, without its clicks (`linux`).
+//! media when they stop. Only the user's click starts it, and the system, except X11, shows that the screen is being
+//! recorded. Where the pointer was and where it clicked is kept beside the recording (`nuzky_engine::pointer`), for
+//! zooms on the clicks. On Linux desktops on X11 Nuzky records the same way (`x11`); on Wayland the desktop's own question gives it a
+//! screen or a window, without its clicks (`linux`).
 use std::collections::HashMap;
 use std::path::PathBuf;
 #[cfg(not(windows))]
@@ -20,12 +21,14 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::{AppState, CmdResult, Snapshot};
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod film;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(windows)]
 mod windows;
+#[cfg(target_os = "linux")]
+mod x11;
 
 /// A window the user can record, as the system lists it, frontmost first.
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -56,6 +59,8 @@ pub struct ScreenRecording {
     pub started_ms: f64,
     /// The window recorded, or null for the whole screen.
     pub window: Option<ScreenWindow>,
+    /// Whether its clicks are kept for zooms, which Wayland does not let an app see.
+    pub clicks: bool,
     /// It stopped but could not be added to the project, such as while the AI edits; Stop adds it again.
     pub ended: bool,
 }
@@ -64,7 +69,7 @@ pub struct ScreenRecording {
 enum Recorder {
     #[cfg(not(windows))]
     Program(Child),
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     Film(film::Film),
 }
 
@@ -73,7 +78,7 @@ impl Recorder {
         match self {
             #[cfg(not(windows))]
             Recorder::Program(child) => matches!(child.try_wait(), Ok(Some(_))),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             Recorder::Film(film) => film.ended(),
         }
     }
@@ -83,7 +88,7 @@ impl Recorder {
         match self {
             #[cfg(not(windows))]
             Recorder::Program(_) => None,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             Recorder::Film(film) => film.why(),
         }
     }
@@ -109,7 +114,7 @@ impl Recorder {
                     std::thread::sleep(Duration::from_millis(50));
                 }
             }
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             Recorder::Film(film) => film.finish(),
         }
     }
@@ -191,10 +196,19 @@ fn may_record() -> CmdResult<()> {
 
 /// The windows of other apps, frontmost first. Asking for them is where macOS first asks the user to allow
 /// recording, before they pick what to record.
+/// None where the desktop itself asks what to record, as on Wayland.
 #[tauri::command]
-pub fn screen_windows() -> CmdResult<Vec<ScreenWindow>> {
+pub fn screen_windows() -> CmdResult<Option<Vec<ScreenWindow>>> {
     may_record()?;
-    Ok(windows())
+    Ok((!asks()).then(windows))
+}
+
+/// Whether the desktop asks the user what to record and keeps the other windows and the clicks to itself.
+fn asks() -> bool {
+    #[cfg(target_os = "linux")]
+    return program().1 && !x11::here();
+    #[cfg(not(target_os = "linux"))]
+    false
 }
 
 #[cfg(target_os = "macos")]
@@ -209,7 +223,7 @@ fn windows() -> Vec<ScreenWindow> {
 
 #[cfg(target_os = "linux")]
 fn windows() -> Vec<ScreenWindow> {
-    Vec::new()
+    if x11::here() { x11::windows() } else { Vec::new() }
 }
 
 #[tauri::command]
@@ -246,30 +260,33 @@ fn start(app: &AppHandle, window: Option<ScreenWindow>) -> CmdResult<ScreenRecor
     let dir = crate::store::data_dir().join("recordings");
     std::fs::create_dir_all(&dir).map_err(crate::err)?;
     let path = dir.join(format!("screen-{}.mov", new_id()));
+    let id = window.as_ref().map(|w| w.id);
+    // A program would record on if Nuzky quit before it is kept here.
+    let keep = || state.screen.current.lock().unwrap();
     // The desktop's question waits for the user, so nothing is locked while it does.
     #[cfg(target_os = "linux")]
-    let cast = if program().1 { Some(linux::ask()?) } else { None };
-    #[cfg(target_os = "linux")]
-    let command =
-        cast.as_ref().map_or_else(|| screencapture(window.as_ref(), &path), |cast| linux::recorder(cast, &path));
+    let cast = if asks() { Some(linux::ask()?) } else { None };
     #[cfg(target_os = "macos")]
-    let command = screencapture(window.as_ref(), &path);
-    #[cfg(not(windows))]
-    let mut current = state.screen.current.lock().unwrap();
-    #[cfg(not(windows))]
-    let (recorder, first_frame) = launch(command, &path)?;
+    let (mut current, (recorder, first_frame), target) =
+        (keep(), launch(screencapture(window.as_ref(), &path), &path)?, id);
     #[cfg(windows)]
-    let (recorder, first_frame, target) = {
-        let (film, target) = windows::record(window.as_ref().map(|w| w.id), &path)?;
+    let (recorder, first_frame, target, mut current) = {
+        let (film, target) = windows::record(id, &path)?;
         let first_frame = film.first_frame;
-        (Recorder::Film(film), first_frame, target)
+        (Recorder::Film(film), first_frame, target, keep())
     };
-    #[cfg(windows)]
-    let mut current = state.screen.current.lock().unwrap();
-    #[cfg(not(windows))]
-    let target = window.as_ref().map(|w| w.id);
+    #[cfg(target_os = "linux")]
+    let (mut current, (recorder, first_frame), target) = if let Some(cast) = &cast {
+        (keep(), launch(linux::recorder(cast, &path), &path)?, None)
+    } else if program().1 {
+        let (film, target) = x11::record(id, &path)?;
+        let first_frame = film.first_frame;
+        (keep(), (Recorder::Film(film), first_frame), Some(target))
+    } else {
+        (keep(), launch(screencapture(window.as_ref(), &path), &path)?, None)
+    };
     let started_ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs_f64() * 1000.0;
-    let shown = ScreenRecording { started_ms, window, ended: false };
+    let shown = ScreenRecording { started_ms, window, clicks: !asks(), ended: false };
     let (seen, done) = (Arc::new(Mutex::new(HashMap::new())), Arc::new(AtomicBool::new(false)));
     let pointer = {
         let (app, done) = (app.clone(), done.clone());
@@ -366,8 +383,10 @@ fn watch(app: AppHandle, seen: Arc<Mutex<HashMap<(String, String), u32>>>, done:
 
 #[cfg(windows)]
 type Target = windows::Target;
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 type Target = Option<u32>;
+#[cfg(target_os = "linux")]
+type Target = Option<x11::Target>;
 
 /// Where the pointer was and clicked until `done`, in the time of the recording that starts at `first_frame`, on the
 /// whole screen or on the window recorded. In debug builds `NUZKY_FAKE_POINTER` names a file that stands in for it.
@@ -388,8 +407,8 @@ fn follow_pointer(app: &AppHandle, first_frame: Instant, target: Target, done: &
     }
     #[cfg(target_os = "linux")]
     {
-        let _ = (app, first_frame, target, done);
-        Pointer::default()
+        let _ = app;
+        target.map(|target| x11::follow_pointer(first_frame, target, done)).unwrap_or_default()
     }
 }
 

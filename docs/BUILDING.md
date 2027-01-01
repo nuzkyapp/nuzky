@@ -114,14 +114,14 @@ The Flatpak keeps projects, models and settings in `~/.var/app/app.nuzky.Nuzky`,
 
 | Permission | What for |
 |---|---|
-| `--socket=wayland`, `--socket=fallback-x11`, `--share=ipc` | The window; X11 only where there is no Wayland. X11 needs shared memory for a picture that keeps up. |
+| `--socket=wayland`, `--socket=fallback-x11`, `--share=ipc` | The window; X11 only where there is no Wayland, and there also recording the screen. X11 needs shared memory for a picture that keeps up. |
 | `--device=dri` | The preview, speech recognition and hardware encoding on the graphics card. |
 | `--socket=pulseaudio` | Sound, and the microphone for a voiceover. |
 | `--share=network` | Model downloads, sound search, YouTube, ChatGPT and the Nuzky account, all on request, and Edit in the phone's browser. |
 | `--filesystem=xdg-videos` | Exports start in Videos, and captions, chapters and credits go beside the video: through the system's dialog Flatpak lets Nuzky write only the one file the user named. |
 | `--talk-name=org.freedesktop.secrets` | The ChatGPT and Nuzky account sign-ins, kept in the system's keyring. |
 
-Everything else goes through the desktop's portals, which need no permission: opening and saving files anywhere, recording the screen, opening web pages, the Trash and keeping the computer awake.
+Everything else goes through the desktop's portals, which need no permission: opening and saving files anywhere, recording the screen on Wayland, opening web pages, the Trash and keeping the computer awake.
 
 What the sandbox keeps from Nuzky, the app says where the user meets it:
 
