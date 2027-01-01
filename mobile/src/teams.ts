@@ -57,6 +57,9 @@ export const teamOf = (view: TeamsView | null, id: string | null | undefined): T
 /** The team a video is for while the account is in it; a video of a team one left counts as personal. */
 export const projectTeam = (view: TeamsView | null, project: { team?: { id: string } | null } | null | undefined) => teamOf(view, project?.team?.id);
 
+/** Whether the account has teams at all: an account server from before them offers none. */
+export const useTeamsOffered = () => useTeams((s) => !!s.view?.account && (s.view.asked || s.view.teams.length > 0));
+
 /** Nobody without a team sees anything of teams but New team under Account. */
 export const useHasTeams = () => useTeams((s) => !!s.view && s.view.teams.length > 0);
 

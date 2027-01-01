@@ -53,6 +53,9 @@ export const isPersonal = (project: { team: ProjectTeam | null; teamLeft: boolea
 /** Whether the home screen lists the project while it shows `shown`. */
 export const listedIn = (project: { team: ProjectTeam | null; teamLeft: boolean }, shown: string | null) => (shown ? project.team?.id === shown && !project.teamLeft : isPersonal(project));
 
+/** Whether the account has teams at all: an account server from before them offers none. */
+export const teamsOffered = (s: Teams) => !!s.view?.account && (s.view.asked || s.view.teams.length > 0);
+
 /** Nobody without a team sees anything of teams but New team in Settings. */
 export const hasTeams = (s: Teams) => !!s.view && s.view.teams.length > 0;
 

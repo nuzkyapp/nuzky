@@ -11,7 +11,7 @@ import { when } from "../../lib/time";
 import { plural } from "../../lib/beatText";
 import { closeSettings } from "../../lib/settings";
 import { openNewTeam, teamSize } from "../../lib/teamHome";
-import { openTeamHome, useTeams } from "../../lib/teams";
+import { openTeamHome, teamsOffered, useTeams } from "../../lib/teams";
 import { AppleLogo } from "../AppleLogo";
 import { GoogleLogo } from "../GoogleLogo";
 import { Avatar } from "../Avatar";
@@ -200,7 +200,8 @@ function Devices() {
 /** The teams one is in, each leading to its Team home, and New team. */
 function Teams() {
   const view = useTeams((s) => s.view);
-  if (!view?.account) return null;
+  const offered = useTeams(teamsOffered);
+  if (!view || !offered) return null;
   const add = (
     <Button pill onClick={openNewTeam}>
       New team…
@@ -209,7 +210,7 @@ function Teams() {
   if (view.teams.length === 0)
     return (
       <Group title="Teams" id="teams">
-        <Item icon={<Users size={15} />} title="Share with the people you work with" detail={view.asked ? "One place for your logos, music, templates and style. 1 GB free." : "Looking for your teams…"}>
+        <Item icon={<Users size={15} />} title="Share with the people you work with" detail="One place for your logos, music, templates and style. 1 GB free.">
           {add}
         </Item>
       </Group>

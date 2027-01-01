@@ -8,7 +8,7 @@ import { checkAccount, useAccount } from '../src/account';
 import { loadStatus, planReady, useAi } from '../src/ai';
 import { message, useEngine } from '../src/engine';
 import { SHARED, deleteTelemetry, refreshTelemetry, setTelemetry, useTelemetry } from '../src/telemetry';
-import { useHasTeams } from '../src/teams';
+import { useHasTeams, useTeamsOffered } from '../src/teams';
 import { color } from '../src/theme';
 import { GlassButton, Group, NavBar, Row } from '../src/ui';
 
@@ -32,6 +32,7 @@ export default function Privacy() {
   const ai = () => router.push('/ai-picker');
   const signedIn = account?.state === 'signedIn';
   const inTeams = useHasTeams();
+  const offered = useTeamsOffered();
   return (
     <View style={[styles.screen, { paddingTop: insets.top }]}>
       <NavBar left={<GlassButton Icon={ChevronLeft} label="Back to Settings" onPress={() => router.back()} />} title="Privacy" />
@@ -62,12 +63,14 @@ export default function Privacy() {
             value={signedIn ? 'On' : 'Off'}
             onPress={() => router.push('/account')}
           />
-          <Row
-            label="Teams"
-            detail="account.nuzky.app keeps what you add to a team, with your name: images, music and sounds, fonts, filters, caption styles, templates and the rules of its style. The people in the team get it, and see your name and email. Somebody you invite gets an email. Videos and projects never go to a team."
-            value={inTeams ? 'On' : 'Off'}
-            onPress={() => router.push('/account')}
-          />
+          {offered && (
+            <Row
+              label="Teams"
+              detail="account.nuzky.app keeps what you add to a team, with your name: images, music and sounds, fonts, filters, caption styles, templates and the rules of its style. The people in the team get it, and see your name and email. Somebody you invite gets an email. Videos and projects never go to a team."
+              value={inTeams ? 'On' : 'Off'}
+              onPress={() => router.push('/account')}
+            />
+          )}
           <Row label="Pictures from the web" detail="When AI adds one, the site it names gets a request for it." />
           <Row label="Model downloads" detail="Hugging Face or GitHub, when a feature needs a model." />
           <Row

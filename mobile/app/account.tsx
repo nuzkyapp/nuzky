@@ -12,7 +12,7 @@ import { SignInButtons } from '../src/components/SignIn';
 import { message, useEngine } from '../src/engine';
 import { computers, setLimit, useNearbyStatus } from '../src/nearby';
 import { useOnline } from '../src/settings';
-import { teams, useTeams } from '../src/teams';
+import { teams, useTeams, useTeamsOffered } from '../src/teams';
 import { counted } from '../src/team/words';
 import { color, font } from '../src/theme';
 import { Button, GlassButton, Group, NavBar, Row } from '../src/ui';
@@ -184,6 +184,7 @@ const NO_TEAMS: TeamView[] = [];
 function Teams() {
   const router = useRouter();
   const all = useTeams((s) => s.view?.teams ?? NO_TEAMS);
+  if (!useTeamsOffered()) return null;
   return (
     <Group title="Teams">
       {all.map(({ team }) => (

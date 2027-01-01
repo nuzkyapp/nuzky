@@ -109,7 +109,8 @@ pub struct TeamsView {
     pub teams: Vec<TeamView>,
     /// How many teams one account can make.
     pub max_teams: u32,
-    /// Whether the account answered since Nuzky started; until then the teams are those of the last time.
+    /// Whether the account answered since Nuzky started; until then the teams are those of the last time. An account
+    /// server that has no teams yet does not count, so New team is offered once it has them.
     pub asked: bool,
     pub offline: bool,
 }
@@ -377,7 +378,7 @@ pub fn round(account: &Account) -> bool {
     live(|live| {
         live.teams.values_mut().for_each(|team| (team.syncing, team.downloading) = (false, false));
         live.offline = matches!(ended, Err(TeamError::Offline(_)));
-        if ended.is_ok() || ended.as_ref().is_err_and(|error| error.refusal().is_some()) {
+        if ended.is_ok() || ended.as_ref().is_err_and(|error| error.refusal() == Some("BLOCKED")) {
             live.asked = true;
         }
         if ended.as_ref().is_err_and(|error| error.refusal() == Some("BLOCKED")) {
@@ -389,6 +390,7 @@ pub fn round(account: &Account) -> bool {
         Ok(()) | Err(TeamError::Cancelled) => {}
         // Whoever is signed in now gets a round of their own.
         Err(TeamError::SignedOut) => nudge(),
+        Err(error) if error.refusal() == Some("NOT_FOUND") => log::info!("The account has no teams yet"),
         Err(error) => log::warn!("Syncing teams failed: {error}"),
     }
     tell();
