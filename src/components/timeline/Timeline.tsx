@@ -524,8 +524,8 @@ function Playhead({ zoom, scroller, tail, follow, atUs, fraction, glides }: { /*
       const x = (us / US) * zoom;
       if (line.current) line.current.style.transform = `translateX(${x}px)`;
       const text = formatTime(us, fraction);
-      if (text !== label && time.current) {
-        time.current.textContent = label = text;
+      if (time.current) {
+        if (text !== label) time.current.textContent = label = text;
         keepHeadIn(time.current, x);
       }
       headX.current = x;
@@ -554,7 +554,7 @@ function Playhead({ zoom, scroller, tail, follow, atUs, fraction, glides }: { /*
     >
       <div className="absolute -left-px bottom-0 w-[2px] bg-playhead shadow-[0_0_2px_rgb(0_0_0/.7)]" style={{ top: RULER_H - TICKS_BOTTOM }} />
       <div className="sticky top-[3px] flex w-0 flex-col items-center">
-        <span ref={time} className="timecode flex h-5 min-w-[54px] shrink-0 items-center justify-center rounded-[5px] bg-[#ff694d] px-1.5 text-[12px] leading-none font-bold whitespace-nowrap text-[#21120f]" />
+        <span ref={time} className="timecode flex h-5 min-w-[54px] shrink-0 items-center justify-center rounded-[5px] bg-[#ff694d] px-1.5 text-[12px] leading-none font-bold whitespace-nowrap text-[#21120f] will-change-[translate]" />
         <svg aria-hidden width="14" height="12" viewBox="0 0 14 12" className="-mt-px shrink-0 fill-[#ff694d]">
           <path d="M14 0V4Q14 6 12 7L7 12L2 7Q0 6 0 4V0Z" />
         </svg>
