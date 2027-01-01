@@ -10,7 +10,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, ensure};
 use nuzky_engine::audio::waveform_peaks;
 use nuzky_engine::edit::{EditCmd, new_id};
-use nuzky_engine::model::{Asset, AssetKind, Project};
+use nuzky_engine::model::{Asset, AssetKind, Project, Stem};
 use nuzky_mcp::sounds::{self, Kind};
 use nuzky_preview::AudioOut;
 use nuzky_session::Expect;
@@ -164,9 +164,10 @@ pub fn thumb(asset: Asset, cache: &Path) -> Result<Value> {
     Ok(json!(path))
 }
 
-/// The waveform of an asset's sound, 50 peaks a second from 0 to 255, and whether all of it is there yet.
-pub fn peaks(project: &Project, asset_id: &str, cache: &Path) -> Result<Value> {
+/// The waveform of an asset's sound, or of its voice or background alone, 50 peaks a second from 0 to 255, and whether
+/// all of it is there yet.
+pub fn peaks(project: &Project, asset_id: &str, stem: Option<Stem>, cache: &Path) -> Result<Value> {
     let asset = project.asset(asset_id).context("Unknown media")?;
-    let (peaks, complete) = waveform_peaks(cache, asset, nuzky_engine::model::Stem::Full, 0, usize::MAX)?;
+    let (peaks, complete) = waveform_peaks(cache, asset, stem.unwrap_or_default(), 0, usize::MAX)?;
     Ok(json!({ "peaks": peaks, "complete": complete, "perSecond": nuzky_engine::audio::PEAKS_PER_SECOND }))
 }
