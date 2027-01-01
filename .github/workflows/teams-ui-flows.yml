@@ -1,0 +1,59 @@
+name: UI flows of teams (temporary)
+on:
+  push:
+    branches: [test/teams-ui-flows]
+permissions:
+  contents: read
+jobs:
+  flows:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: '0'
+      NEXT_TELEMETRY_DISABLED: '1'
+      NUZKY_REPRO_JOBS: '1'
+      FLOWS: teams templates account account-sync sounds style home export small-window
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with: { node-version: '26' }
+      - name: Account server
+        working-directory: account
+        run: npm ci --no-audit --no-fund && npm run build
+        shell: bash
+      - if: runner.os == 'Linux'
+        uses: ./.github/actions/linux-rust
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y webkit2gtk-driver xvfb python3-xlib python3-pil python3-numpy x11-utils
+          printf '#!/bin/bash\nwhile [[ $1 != -- ]]; do shift; done; shift\nexec xvfb-run -a -s "-screen 0 1440x900x24" "$@"\n' | sudo tee /usr/local/bin/gamescope
+          sudo chmod +x /usr/local/bin/gamescope
+      - if: runner.os == 'Windows'
+        shell: bash
+        run: rustup toolchain install 1.101.0 --profile minimal --no-self-update && rustup default 1.101.0
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./scripts/setup-windows-deps.ps1
+          python -m pip install pillow numpy
+      - run: npm ci
+      - shell: bash
+        run: |
+          mkdir -p tmp-test
+          ffmpeg -v error -y -f lavfi -i color=c=gray:s=640x360:d=2 -f lavfi -i sine=d=2 -c:v libx264 -c:a aac -pix_fmt yuv420p tmp-test/talk.mp4
+      - name: Flows
+        shell: bash
+        run: |
+          if [[ $RUNNER_OS == Windows ]]; then python -X utf8 scripts/repro.py $FLOWS; else python3 scripts/repro.py $FLOWS; fi
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: flows-${{ matrix.os }}
+          path: |
+            tmp-test/repro/*/result.json
+            tmp-test/repro/*/*.png
+            tmp-test/repro/*/*.log
