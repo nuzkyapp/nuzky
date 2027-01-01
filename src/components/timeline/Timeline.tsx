@@ -69,6 +69,7 @@ import { MAC } from "../../lib/system";
 const LANE_PAD = 7;
 const HEADER_W = HEADER_COL + LANE_PAD;
 const TICKS_BOTTOM = 4;
+const HEAD_TOP = 3;
 /** How far into each end of a clip dropped media still goes in beside it instead of replacing it, in px. */
 const REPLACE_END = 24;
 const END_TIP = "The video ends here. Sound after this point is not exported.";
@@ -549,11 +550,11 @@ function Playhead({ zoom, scroller, tail, follow, atUs, fraction, glides }: { /*
     <div
       ref={line}
       data-playhead
-      className="pointer-events-none absolute inset-y-0 z-[45] will-change-transform"
+      className="pointer-events-none absolute inset-y-0 z-[45] overflow-y-clip will-change-transform"
       style={{ left: HEADER_W, transform: playing ? undefined : `translateX(${(timeUs / US) * zoom}px)` }}
     >
-      <div className="absolute -left-px bottom-0 w-[2px] bg-playhead shadow-[0_0_2px_rgb(0_0_0/.7)]" style={{ top: RULER_H - TICKS_BOTTOM }} />
-      <div className="sticky top-[3px] flex w-0 flex-col items-center">
+      <div className="sticky flex w-0 flex-col items-center" style={{ top: HEAD_TOP }}>
+        <div className="absolute -left-px -z-10 h-screen w-[2px] bg-playhead shadow-[0_0_2px_rgb(0_0_0/.7)]" style={{ top: RULER_H - TICKS_BOTTOM - HEAD_TOP }} />
         <span ref={time} className="timecode flex h-5 min-w-[54px] shrink-0 items-center justify-center rounded-[5px] bg-[#ff694d] px-1.5 text-[12px] leading-none font-bold whitespace-nowrap text-[#21120f] will-change-[translate]" />
         <svg aria-hidden width="14" height="12" viewBox="0 0 14 12" className="-mt-px shrink-0 fill-[#ff694d]">
           <path d="M14 0V4Q14 6 12 7L7 12L2 7Q0 6 0 4V0Z" />
