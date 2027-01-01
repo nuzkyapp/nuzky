@@ -88,7 +88,10 @@ def choose_language(r, root, language):
 
 def show_voices(r, language):
     if not voices(r):
-        click(r, '[data-voices-toggle]')
+        # Listed once Nuzky knows what this computer can run.
+        wait(lambda: r.s.run("return !!document.querySelector('[data-voices-toggle], #read-aloud-voices')"), 30)
+        if not voices(r):
+            click(r, '[data-voices-toggle]')
         wait(lambda: voices(r), 5)
     choose_language(r, '#read-aloud-voices', language)
 

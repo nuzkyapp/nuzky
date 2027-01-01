@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -32,6 +33,7 @@
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
+#define NOMINMAX
 #include <windows.h>
 #else
 #include <thread>
@@ -116,6 +118,10 @@ bool say(audiocpp_session * session, const std::string & line) {
     }
     if (status != AUDIOCPP_OK) {
         fail(audiocpp_last_error());
+        return true;
+    }
+    if (!std::all_of(samples, samples + frames * static_cast<size_t>(channels), [](float sample) { return std::isfinite(sample); })) {
+        fail("what it computed is no sound");
         return true;
     }
     Json json(cJSON_CreateObject(), cJSON_Delete);

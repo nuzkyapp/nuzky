@@ -9,7 +9,7 @@ use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context, Result, ensure};
 
-use super::natural::{Sound, Speaker};
+use super::natural::{self, Sound, Speaker};
 use super::voices::{MING, Person};
 use crate::nets::check_cancel;
 
@@ -104,6 +104,10 @@ pub struct Made {
 
 /// Makes the voice of whoever is heard in `recording`; `models` is the folder with `MING`.
 pub fn make(recording: &Recording, models: &Path, cancel: &AtomicBool, progress: &mut dyn FnMut(f32)) -> Result<Made> {
+    natural::own_or_again(|| made(recording, models, cancel, progress))
+}
+
+fn made(recording: &Recording, models: &Path, cancel: &AtomicBool, progress: &mut dyn FnMut(f32)) -> Result<Made> {
     let part = |range: &Range<usize>| Sound { samples: recording.sound[range.clone()].to_vec(), rate: recording.rate };
     let read = part(&recording.reads);
     let mut speaker = Speaker::start(FAMILY, &MING.path(models), TASK, cancel)?;

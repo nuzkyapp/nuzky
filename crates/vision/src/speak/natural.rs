@@ -78,16 +78,24 @@ mod here {
     pub(super) fn runs_on(_own: bool) -> Vec<String> {
         Vec::new()
     }
+
+    /// There is nothing else to try.
+    pub(super) fn failed() {}
+
+    pub(super) fn failures() -> u32 {
+        0
+    }
 }
 
-/// Windows and Linux: the natural voices on the graphics, through Vulkan, and a person's own voice on the processor. How
-/// fast either reads hangs on how fast it goes through the model, so nuzky-speaker measures that on this very computer
-/// (docs/research/2027-01-01-voices-on-pcs.md).
+/// Windows and Linux: the voices read on the graphics, through Vulkan, and a person's own one on the processor where there
+/// are none fit for it. How fast they read hangs on how fast the graphics go through the model, so nuzky-speaker measures
+/// that on this very computer (docs/research/2027-01-01-voices-on-pcs.md).
 #[cfg(not(target_os = "macos"))]
 mod here {
     use std::io::Read;
     use std::process::Stdio;
     use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::{Duration, Instant};
 
     use anyhow::{Context, Result, bail};
@@ -95,14 +103,15 @@ mod here {
 
     use super::{hidden, missing, program};
 
-    /// What the natural voices need, in bytes: they take 6.8 GB of a card's memory, so one sold with 8 GB. Graphics
-    /// that share the computer's memory leave the rest of it to everything else, so there it is a computer sold with 16.
-    const CARD_NEEDS: f64 = 8e9;
+    /// The memory of a card for the natural voices, which take 6.5 GB of it, and for a person's own, which takes 1.8, in
+    /// bytes: cards sold with 8 and with 4 GB.
+    const CARD_NEEDS: [f64; 2] = [8e9, 4e9];
+    /// Graphics that share the computer's memory leave the rest of it to everything else: a computer sold with 16 GB.
     const SHARED_NEEDS: f64 = 15e9;
-    /// A computer sold with 8 GB, for a person's own voice, which takes 2 GB.
+    /// A computer sold with 8 GB, for a person's own voice.
     const OWN_NEEDS: f64 = 7e9;
     /// Graphics that go through the model this fast, in bytes a second, take about two minutes for a minute of speech.
-    const NATURAL_READS: f64 = 90e9;
+    const READS: f64 = 90e9;
     /// With fewer threads than these, making a voice and reading with it takes minutes.
     const OWN_THREADS: usize = 4;
     /// A driver that answers later than this does not work.
@@ -168,8 +177,8 @@ mod here {
         std::thread::available_parallelism().map_or(4, |threads| threads.get() / 2).clamp(4, 8)
     }
 
-    fn memory_fits(device: &Device) -> bool {
-        device.bytes >= CARD_NEEDS || device.kind == "igpu" && shared() >= SHARED_NEEDS
+    fn memory_fits(device: &Device, own: bool) -> bool {
+        if device.kind == "igpu" { shared() >= SHARED_NEEDS } else { device.bytes >= CARD_NEEDS[usize::from(own)] }
     }
 
     /// The computer's own memory.
@@ -178,10 +187,11 @@ mod here {
     }
 
     /// The graphics that read fastest of those whose memory holds the model, or else the one nearest to it.
-    fn graphics() -> Option<&'static Device> {
+    fn graphics(own: bool) -> Option<&'static Device> {
         let graphics = devices().ok()?.iter().filter(|device| device.kind != "cpu");
         graphics.max_by(|a, b| {
-            (memory_fits(a), a.reads).partial_cmp(&(memory_fits(b), b.reads)).unwrap_or(std::cmp::Ordering::Equal)
+            let fits = |device| (memory_fits(device, own), device.reads);
+            fits(a).partial_cmp(&fits(b)).unwrap_or(std::cmp::Ordering::Equal)
         })
     }
 
@@ -219,24 +229,49 @@ mod here {
             };
         }
         let card = "a graphics card with 8 GB of its own memory";
-        match graphics() {
+        match graphics(false) {
             None => Some(format!("{what} {card} and a current driver. Nuzky found no card here.")),
-            Some(found) if !memory_fits(found) && found.kind == "gpu" => {
+            Some(found) if !memory_fits(found, false) && found.kind == "gpu" => {
                 Some(format!("{what} {card}. The {} has {} GB.", found.name, gb(found.bytes)))
             }
-            Some(found) if !memory_fits(found) || found.reads < NATURAL_READS => {
+            Some(found) if !memory_fits(found, false) || found.reads < READS => {
                 Some(format!("{what} {card}. On the {} a minute of speech would take many to read.", found.name))
             }
             Some(_) => None,
         }
     }
 
-    /// The backend, the device and the threads for nuzky-speaker.
+    static FAILURES: AtomicU32 = AtomicU32::new(0);
+
+    /// nuzky-speaker ended or computed no sound.
+    pub(super) fn failed() {
+        FAILURES.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(super) fn failures() -> u32 {
+        FAILURES.load(Ordering::Relaxed)
+    }
+
+    /// The backend, the device and the threads for nuzky-speaker. A person's own voice leaves the graphics once anything
+    /// failed there, until Nuzky starts again.
     pub(super) fn runs_on(own: bool) -> Vec<String> {
-        let (backend, index) =
-            graphics().filter(|_| !own).map_or(("cpu", 0), |found| (found.backend.as_str(), found.index));
+        let fit =
+            graphics(own).filter(|found| !own || memory_fits(found, true) && found.reads >= READS && failures() == 0);
+        let (backend, index) = fit.map_or(("cpu", 0), |found| (found.backend.as_str(), found.index));
         vec![backend.into(), index.to_string(), threads().to_string()]
     }
+}
+
+/// Does `work` with a person's own voice, and once more when nuzky-speaker failed, as it then runs on the processor.
+pub(super) fn own_or_again<T>(mut work: impl FnMut() -> Result<T>) -> Result<T> {
+    let before = here::failures();
+    work().or_else(|error| {
+        if before > 0 || here::failures() == before {
+            return Err(error);
+        }
+        log::warn!("A voice of one's own failed on the graphics and goes on on the processor: {error:#}");
+        work()
+    })
 }
 
 fn missing(error: &anyhow::Error) -> String {
@@ -356,9 +391,12 @@ impl Speaker {
         loop {
             check_cancel(cancel)?;
             match self.answers.recv_timeout(Duration::from_millis(100)) {
-                Ok(answer) => return answer,
+                Ok(answer) => return answer.inspect_err(|_| here::failed()),
                 Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => bail!(STOPPED),
+                Err(RecvTimeoutError::Disconnected) => {
+                    here::failed();
+                    bail!(STOPPED)
+                }
             }
         }
     }
