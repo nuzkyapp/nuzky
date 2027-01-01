@@ -61,7 +61,9 @@ export default function Root() {
   const error = useEngine((s) => s.error);
   const decided = useWelcome((s) => s.due !== null);
   const teamShown = !!useShownTeam();
-  const turns = useLayout() !== 'phone';
+  const layout = useLayout();
+  const turns = layout !== 'phone';
+  const sheet = (height: number) => sheetOf(layout === 'page' ? Math.min(height, UNDER_STATUS) : layout === 'sideways' ? LYING : height);
 
   useEffect(() => {
     watchErrors();
@@ -185,4 +187,8 @@ const sheetSurface: NativeStackNavigationOptions = {
 
 const fitted: NativeStackNavigationOptions = { ...sheetSurface, sheetAllowedDetents: 'fitToContents' };
 
-const sheet = (height: number): NativeStackNavigationOptions => ({ ...sheetSurface, sheetAllowedDetents: [height] });
+/** The tallest sheet that starts under a status bar at the side, and the one of a window lying down, which has little room. */
+const UNDER_STATUS = 0.72;
+const LYING = 0.96;
+
+const sheetOf = (height: number): NativeStackNavigationOptions => ({ ...sheetSurface, sheetAllowedDetents: [height] });
