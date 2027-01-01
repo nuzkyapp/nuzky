@@ -1,4 +1,4 @@
-import { createContext, useContext, useMemo, type ReactNode } from 'react';
+import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
 import { Platform, View, useWindowDimensions, type StyleProp, type ViewStyle } from 'react-native';
 import { create } from 'zustand';
 import { SafeAreaInsetsContext, useSafeAreaFrame, useSafeAreaInsets, type EdgeInsets } from 'react-native-safe-area-context';
@@ -58,14 +58,16 @@ export function useRoom() {
   return room ? { width: room.width, height: room.height, fontScale: window.fontScale } : window;
 }
 
-const NOWHERE: Frame = { left: 0, top: 0, width: 0, height: 0 };
-const NO_INSETS: EdgeInsets = { top: 0, right: 0, bottom: 0, left: 0 };
-
-/** `value`, as the same object for as long as its numbers stay. */
-function useSteady<T extends Record<keyof T, number>>(value: T): T {
-  const key = JSON.stringify(value);
-  return useMemo(() => JSON.parse(key), [key]);
+/** `value` as it was, while all it holds is the same, so those who read it from a context do not draw again. */
+function useSame<T extends object | null>(value: T): T {
+  const [kept, setKept] = useState(value);
+  const keys = Object.keys(value ?? {}) as (keyof T)[];
+  const same = !kept === !value && keys.every((key) => kept![key] === value![key]);
+  if (!same) setKept(value);
+  return same ? kept : value;
 }
+
+const NO_INSETS: EdgeInsets = { top: 0, right: 0, bottom: 0, left: 0 };
 
 /** A part of the window whose content measures the part and not the window: its size is `useRoom`, its safe areas are
  * `insets`. Without `frame` it changes nothing. */
@@ -83,13 +85,12 @@ export function Region({
   const whole = useWhole();
   const own = useSafeAreaInsets();
   const room = useContext(Room);
-  // A screen that sets its navigator's options draws again with the navigator, and would do so without end for new objects.
-  const steadyRoom = useSteady(frame ?? NOWHERE);
-  const steadyInsets = useSteady(insets);
+  const around = useSame(frame ?? room);
+  const inside = useSame(frame ? insets : own);
   return (
     <WholeWindow value={whole}>
-      <Room value={frame ? steadyRoom : room}>
-        <SafeAreaInsetsContext.Provider value={frame ? steadyInsets : own}>
+      <Room value={around}>
+        <SafeAreaInsetsContext.Provider value={inside}>
           <View style={[frame ? { position: 'absolute', overflow: 'hidden', ...frame } : { flex: 1 }, style]}>{children}</View>
         </SafeAreaInsetsContext.Provider>
       </Room>
