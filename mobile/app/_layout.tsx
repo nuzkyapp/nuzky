@@ -17,6 +17,7 @@ import { call, message, startEngine, useEngine } from '../src/engine';
 import { ModelQuestionHost } from '../src/editor/ai/Questions';
 import { greet } from '../src/greet';
 import { useIntro } from '../src/intro';
+import { followHinge } from '../src/layout';
 import { loadTeams, useShownTeam } from '../src/teams';
 import { MessageHost, screensOpen } from '../src/Messages';
 import { useWelcome } from '../src/welcome/steps';
@@ -71,7 +72,11 @@ export default function Root() {
     const sub = AppState.addEventListener('change', (state) => {
       if (state === 'background' && useEngine.getState().ready) call('flush').catch(() => {});
     });
-    return () => sub.remove();
+    const unfollow = followHinge();
+    return () => {
+      sub.remove();
+      unfollow();
+    };
   }, []);
 
   if (!fonts || !ready || !decided) {
