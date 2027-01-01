@@ -8,7 +8,9 @@ use crate::{
     AlignModel, Aligner, HESITATION_US, Heard, Range as Times, Transcript, Word,
     audio::{open_pcm, speech_rate},
     boundaries::refine_words,
-    distance, hesitations, speech,
+    distance,
+    fillers::voices,
+    speech,
 };
 
 /// Measures a fresh transcript, retrying only VAD regions with speech missing from Whisper's text. `early` holds what
@@ -135,7 +137,7 @@ fn unwritten(words: &[Word], audio: &[f32], aligner: &Aligner, cancelled: &dyn F
     let peak = |part: &[f32]| (part.iter().fold(0.0f32, |most, s| most.max(s.abs())) * 255.0).round().min(255.0) as u8;
     let peaks: Vec<u8> = audio.chunks(16_000 / 50).map(peak).collect();
     let mut found = Vec::new();
-    for voice in hesitations(&peaks, &gaps).into_iter().flatten() {
+    for voice in voices(&peaks, &gaps, APART_US) {
         if voice.end_us - voice.start_us > LONGEST_HESITATION_US
             || says_more(&aligner.letters(audio, voice, cancelled)?)
         {
@@ -144,6 +146,9 @@ fn unwritten(words: &[Word], audio: &[f32], aligner: &Aligner, cancelled: &dyn F
     }
     Ok(found)
 }
+
+/// Sounds with this much quiet between them are not one voice: a cough and a chair, with a pause between them.
+const APART_US: i64 = 1_000_000;
 
 /// A voice this long is no hesitation, whatever is heard in it.
 const LONGEST_HESITATION_US: i64 = 3_000_000;

@@ -1332,6 +1332,22 @@ fn spread_out(
     kept
 }
 
+/// `range` without `gone`, and without pieces too short for a clip of their own when it loses some.
+fn around(range: TimeRange, gone: &[TimeRange]) -> Vec<TimeRange> {
+    let mut left = Vec::new();
+    let mut from = range.start_us;
+    for cut in gone.iter().filter(|cut| cut.start_us < range.end_us && range.start_us < cut.end_us) {
+        left.push(TimeRange { start_us: from, end_us: cut.start_us });
+        from = cut.end_us;
+    }
+    if from == range.start_us {
+        return vec![range];
+    }
+    left.push(TimeRange { start_us: from, end_us: range.end_us });
+    left.retain(|piece| piece.end_us - piece.start_us >= SLIVER_US);
+    left
+}
+
 #[allow(clippy::too_many_arguments)]
 fn shaped_cut(
     project: &Project,
@@ -1344,13 +1360,18 @@ fn shaped_cut(
     shape: Shape,
 ) -> Result<(Vec<TimeRange>, Vec<TimeRange>)> {
     let (bounds, mut unnumbered, mut speech) = editing_bounds(project, derived);
-    // Words recognition left out stay as long as a word beside them does, and go with the words around them or with one
-    // that somebody else says over them.
+    // Words recognition left out stay as long as a word beside them does, and go with the words around them.
     let voices = derived.unwritten_on(project);
     let listed = |ranges: &[[usize; 2]], i: usize| ranges.iter().any(|&[from, to]| from <= i && i <= to);
     let stays: Vec<bool> = (0..bounds.len())
         .map(|i| !delete.is_some_and(|gone| listed(gone, i)) && keep.is_none_or(|kept| listed(kept, i)))
         .collect();
+    // What somebody else says over them still goes, and with it their part there.
+    let gone = bounds.iter().zip(&stays).filter(|(_, stays)| !**stays).map(|(w, _)| (w.start_us, w.end_us));
+    let gone = gone.chain(hesitations.iter().map(|h| (h.start_us, h.end_us)));
+    let gone =
+        gone.map(|(from, to)| TimeRange { start_us: from - AFTER_WORD_US, end_us: to + AFTER_WORD_US }).collect();
+    let gone = merge_ranges(gone);
     unnumbered.extend(
         voices
             .iter()
@@ -1361,13 +1382,9 @@ fn shaped_cut(
                 // What is kept ends with its first and last word.
                 let outside =
                     keep.is_some() && [before, after].iter().any(|side| !side.is_empty() && !side.contains(&true));
-                let under = bounds
-                    .iter()
-                    .zip(&stays)
-                    .any(|(w, stays)| !stays && w.start_us < voice.end_us && voice.start_us < w.end_us);
-                bounds.is_empty() || beside && !outside && !under
+                bounds.is_empty() || beside && !outside
             })
-            .map(|voice| TimeRange { start_us: voice.start_us, end_us: voice.end_us }),
+            .flat_map(|voice| around(TimeRange { start_us: voice.start_us, end_us: voice.end_us }, &gone)),
     );
     // Once the pauses around them are cut, they are a clip of their own, which a cut may still take. One with more in it,
     // such as a shot nobody speaks in but for them, is the user's.
@@ -3024,7 +3041,13 @@ pub(crate) mod tests {
             both.unwritten.insert("talk".into(), vec![TimeRange { start_us, end_us }]);
             let gone = tight_ranges(&two, &both, Some(&[[2, 2]]), Tightness::pauses(300_000), false, &[]).unwrap();
             assert!(gone.iter().any(|r| r.start_us <= 2_000_000 && 2_400_000 <= r.end_us), "{gone:?}");
+            assert!(end_us < 3_000_000 || !gone.iter().any(|r| r.end_us > 2_600_000), "the rest stays: {gone:?}");
         }
+        let mut both = Derived::new(&two, sources.clone(), vec![]);
+        both.unwritten.insert("talk".into(), vec![TimeRange { start_us: 4_500_000, end_us: 7_500_000 }]);
+        let heard = Hesitation { start_us: 5_500_000, end_us: 5_900_000, after_word: 4 };
+        let gone = tight_ranges(&two, &both, None, Tightness::pauses(300_000), false, &[heard]).unwrap();
+        assert!(gone.iter().any(|r| r.start_us <= 5_500_000 && 5_900_000 <= r.end_us), "{gone:?}");
         // A shot parted by hand that holds more than the words left out stays when the words around it go.
         let mut parted = project.clone();
         for at_us in [1_000_000, 2_800_000] {
