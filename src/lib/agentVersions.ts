@@ -27,7 +27,7 @@ export const lookKey = (version: number) => `version ${version}`;
 type Instead = { member: number } | { version: number };
 
 const epoch = () => useEditor.getState().snap?.sessionEpoch;
-const late = (ms: number) => new Promise((done) => window.setTimeout(done, ms));
+const pause = (ms: number) => new Promise((done) => window.setTimeout(done, ms));
 
 /** The latest thing asked for; what was asked before it and has not begun is left out. */
 let asked = 0;
@@ -45,7 +45,9 @@ function ask(instead: Instead | null): Promise<Snapshot | null> {
 async function show(instead: Instead): Promise<boolean> {
   const snap = await ask(instead);
   if (!snap || snap.sessionEpoch !== epoch()) return false;
-  if (useEditor.getState().showInstead(snap, instead)) return true;
+  const { aiRun, watching, showInstead } = useEditor.getState();
+  const late = "member" in instead && aiRun === null && watching === null;
+  if (!late && showInstead(snap, instead)) return true;
   showProject();
   return false;
 }
@@ -70,6 +72,8 @@ export function teamShown(items: ChatItem[], working: boolean, watching: boolean
 let followed = "";
 
 async function follow(team: TeamItem) {
+  // Their run has ended, also when the user took the project back to edit it.
+  if (useEditor.getState().aiRun === null) return;
   const member = Math.min(useAgent.getState().member, team.members.length - 1);
   const now = `${team.at} ${member} ${team.members[member].changes ?? 0}`;
   if (now === followed) return;
@@ -100,7 +104,7 @@ async function drawMembers(at: number) {
         const still = await drawStill({ member: due.member });
         if (still) useLooks.setState((l) => ({ stills: { ...l.stills, [memberKey(due.member)]: still } }));
       }
-      await late(due ? 250 : 500);
+      await pause(due ? 250 : 500);
     }
   } finally {
     drawing = false;
@@ -125,13 +129,21 @@ async function agentsEnded(items: ChatItem[], watched: number) {
   const chosen = goingWith && looks.find((l) => l.member === goingWith.member);
   if (chosen && (chosen.finished || goingWith.asIs) && (await putLook(chosen))) return showProject();
   const first = looks.find((l) => l.member === watched) ?? looks[0];
-  if (!first || !useDock.getState().open || useEditor.getState().view !== "editor") return showProject();
+  // Without a copy on show the user has taken the project back.
+  if (!first || useEditor.getState().watching === null || !useDock.getState().open || useEditor.getState().view !== "editor") return showProject();
   const { stills } = useLooks.getState();
   useLooks.setState({ stills: { ...stills, ...Object.fromEntries(looks.map((l) => [lookKey(l.version), stills[memberKey(l.member)]])) } });
   if (!(await openLooks(looks, first.version))) showProject();
 }
 
 let ending = false;
+
+// The lock of the agents' run can come just after their team.
+useEditor.subscribe((s, prev) => {
+  const agent = useAgent.getState();
+  const team = s.aiRun !== null && prev.aiRun === null ? teamShown(agent.items, agent.status !== "idle", false) : null;
+  if (team) void follow(team);
+});
 
 useAgent.subscribe((s, prev) => {
   if (s.items === prev.items && s.member === prev.member && s.status === prev.status) return;

@@ -576,7 +576,7 @@ pub async fn agent_show(
     .map_err(err)?
 }
 
-/// The project itself again, for a page that starts anew and knows nothing of what it showed.
+/// The project itself again: for a page that starts anew and knows nothing of what it showed, or for the user to edit.
 pub(crate) fn show_own(state: &AppState) -> CmdResult<()> {
     let mut current = state.session.lock().unwrap();
     if current.shown.take().is_some() {

@@ -465,6 +465,8 @@ export async function stopAiRun(discard = false) {
   discarding ||= discard;
   try {
     useEditor.getState().setSnap(await api.stopRun(currentEpoch(), discard));
+    // To edit it, the user gets the project, not an agent's copy of it.
+    useEditor.getState().showOwn();
     return true;
   } catch (e) {
     useEditor.getState().toast({ kind: "error", text: errorText(e) });

@@ -752,6 +752,8 @@ fn stop_run(
     let action = if discard == Some(true) { nuzky_session::EndAction::Discard } else { nuzky_session::EndAction::Keep };
     let several = panel.team_works();
     panel.stop();
+    // The user goes on with the project, not with the copy on show.
+    agent_panel::show_own(&state)?;
     let current = lock_session(&state.session, expected_epoch.as_deref())?;
     match current.host.end_open_run(action) {
         // Several agents end their run themselves, with what they made until now.
