@@ -55,7 +55,7 @@ export function OwnWindow({ children }: { children: ReactNode }) {
   const frame = useSafeAreaFrame();
   const insets = useSafeAreaInsets();
   const [initialMetrics] = useState({ frame, insets });
-  return <SafeAreaProvider initialMetrics={initialMetrics}>{children}</SafeAreaProvider>;
+  return <SafeAreaProvider pointerEvents="box-none" initialMetrics={initialMetrics}>{children}</SafeAreaProvider>;
 }
 
 export const useLayout = () => useWhole().layout;
