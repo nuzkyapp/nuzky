@@ -180,8 +180,8 @@ def click_at(x, y):
 
 
 def colour(video, at, x, y):
-    """The colour at a place of a video's picture, in fractions of it."""
-    crop = f'crop=2:2:iw*{x:.5f}:ih*{y:.5f}'
+    """The colour just above and left of a place of a video's picture, in fractions of it, as the pointer covers the place."""
+    crop = f'crop=2:2:iw*{x:.5f}-10:ih*{y:.5f}-10'
     out = subprocess.run(['ffmpeg', '-v', 'error', '-ss', f'{max(at, 0):.3f}', '-i', str(video), '-vf', crop, '-frames:v', '1',
                           '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], check=True, capture_output=True).stdout
     red, _, blue = out[:3]
