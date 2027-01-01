@@ -401,7 +401,7 @@ def speech_jobs(r, kind='transcript'):
     return [j for j in r.state()['jobs'] if j['kind'] == kind]
 
 
-@flow('elevenlabs-transcript', 'A computer weak in Czech offers ElevenLabs for the transcript: why, what it gets and the price before, '
+@flow('elevenlabs-transcript', 'A computer weak in Polish offers ElevenLabs for the transcript: why, what it gets and the price before, '
       'nothing is sent until the user agrees, only the sound goes out and is paid once whatever happens, the words with their '
       'fillers are cut and captioned as always, and an agent asks before it spends', before=transcript_setup)
 def elevenlabs_transcript(r):
@@ -409,11 +409,12 @@ def elevenlabs_transcript(r):
     resize(r, 1440, 900)
     r.import_media(FIXTURES / 'reel-1.mp4')
     r.add_clip('reel-1.mp4')
-    r.s.run("""const s = [...document.querySelectorAll('[role=tab]')].find((t) => t.textContent.trim() === 'Transcript'); s.click();""")
+    wait(lambda: r.s.run("const s = [...document.querySelectorAll('[role=tab]')].find((t) => t.textContent.trim() === 'Transcript'); if (!s) return false; s.click(); return true"), 20)
     wait(lambda: r.s.run(f"return !!document.querySelector('{TAB} [data-transcribe]')"), 10)
-    r.s.run(f"""const s = document.querySelector('{TAB} select'); s.value = 'cs'; s.dispatchEvent(new Event('change', {{bubbles: true}}))""")
+    spoken = lambda language: r.s.run(f"""const s = document.querySelector('{TAB} select'); s.value = '{language}'; s.dispatchEvent(new Event('change', {{bubbles: true}}))""")
+    spoken('pl')
     offer = wait(lambda: text(r, '[data-online-offer]'), 10)
-    r.check('a computer weak in Czech says so and offers ElevenLabs', offer and 'of 100 Czech words wrong' in offer and 'Use ElevenLabs' in offer, offer)
+    r.check('a computer weak in Polish says so and offers ElevenLabs', offer and 'of 100 Polish words wrong' in offer and 'Use ElevenLabs' in offer, offer)
     r.shot('transcript-offer')
     r.s.run(PRESS, '[data-online-offer]', 'Use ElevenLabs')
     wait(lambda: r.s.run("return !!document.querySelector('dialog[open] [data-elevenlabs-key]')"), 10)
@@ -431,6 +432,8 @@ def elevenlabs_transcript(r):
     price = wait(lambda: (t := text(r, f'{TAB} [data-online-price]')) and 'About 1¢' in t and t, 10)
     r.check('from then on the price stands by the button, and still nothing was sent', price and not labs.heard, price)
     r.shot('transcript-chosen')
+    spoken('cs')
+    wait(lambda: 'About 1¢' in (text(r, f'{TAB} [data-online-price]') or ''), 10)
 
     go = lambda: wait(lambda: r.s.run(f"const b = document.querySelector('{TAB} [data-transcribe]'); if (!b || b.getAttribute('aria-disabled') === 'true') return false; b.click(); return true"), 10)
     for refusal, words, button in [((403, 'insufficient_permissions'), 'may not transcribe', 'Open keys'), ((402, 'insufficient_credits'), 'too few credits left', 'Add credits'),
