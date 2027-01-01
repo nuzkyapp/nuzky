@@ -644,6 +644,8 @@ fn empty_shot(name: String, size: (u32, u32)) -> Result<Asset> {
         part: None,
         empty_shot: true,
         speech: None,
+        added_ms: 0,
+        created_ms: 0,
     })
 }
 
@@ -910,6 +912,7 @@ fn unpack(Opened { project, zip, entries, .. }: &mut Opened) -> Result<()> {
             ..real
         };
     }
+    project.version = project.format();
     nuzky_session::validate(project).context(BROKEN)
 }
 
@@ -1247,6 +1250,7 @@ mod tests {
             track(TrackKind::Audio, "Music", true, vec![clip(&song, 0, 5_000_000, 0)]),
         ]);
         project.assets = vec![talk, sea, logo, song];
+        project.version = project.format();
         nuzky_session::validate(&project).unwrap();
         project
     }
@@ -1293,7 +1297,7 @@ mod tests {
         let made = project((name, timeline)).unwrap();
         let song = made.assets.iter().find(|a| a.name == "song.wav").unwrap();
         assert!(Path::new(&song.path).is_file() && !song.path.starts_with(&*dir.to_string_lossy()));
-        assert_eq!((made.name.as_str(), made.empty_shots().len(), made.format()), ("Trip", 2, 9));
+        assert_eq!((made.name.as_str(), made.empty_shots().len(), made.format()), ("Trip", 2, 20));
         let of = |project: &Project, name: &str| project.assets.iter().find(|a| a.name == name).unwrap().clone();
         assert!(!speaks(song) && speaks(&of(&made, "intro.wav")), "the lyrics would be captions");
         assert_eq!(youtube_song(song), Some(("dQw4w9WgXcQ", false)));

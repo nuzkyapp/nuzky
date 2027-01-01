@@ -80,7 +80,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
 use nuzky_engine::Project;
 use nuzky_engine::edit::{EditCmd, new_id};
@@ -126,6 +126,8 @@ pub struct AppState {
     editor_shown: AtomicBool,
     thumbs: Mutex<HashMap<String, String>>,
     filmstrips: Mutex<HashMap<String, Filmstrip>>,
+    /// Caps filmstrip decodes at once without holding up cache hits or thumbnails.
+    filmstrip_limit: Limit,
     preview_locks: Mutex<HashMap<String, PreviewLock>>,
     bounds_text: Mutex<Option<nuzky_engine::text::TextRenderer>>,
     covers: Mutex<cover::Covers>,
@@ -162,6 +164,43 @@ struct PreviewLock {
     source: String,
     thumb: Arc<Mutex<()>>,
     strip: Arc<Mutex<()>>,
+}
+
+/// Filmstrip decodes running at once, apart from thumbnails so a burst of strips does not starve them.
+const FILMSTRIPS_AT_ONCE: usize = 2;
+
+/// Caps how many jobs hold a slot at once. Waiting holds no other lock, and the slot is freed when its guard drops.
+struct Limit {
+    capacity: usize,
+    running: Mutex<usize>,
+    freed: Condvar,
+}
+
+struct LimitGuard<'a> {
+    limit: &'a Limit,
+}
+
+impl Limit {
+    fn new(capacity: usize) -> Self {
+        Self { capacity: capacity.max(1), running: Mutex::new(0), freed: Condvar::new() }
+    }
+
+    fn acquire(&self) -> LimitGuard<'_> {
+        let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        while *running >= self.capacity {
+            running = self.freed.wait(running).unwrap_or_else(|e| e.into_inner());
+        }
+        *running += 1;
+        LimitGuard { limit: self }
+    }
+}
+
+impl Drop for LimitGuard<'_> {
+    fn drop(&mut self) {
+        let mut running = self.limit.running.lock().unwrap_or_else(|e| e.into_inner());
+        *running -= 1;
+        self.limit.freed.notify_one();
+    }
 }
 
 pub use nuzky_session::{HistoryPeek, Snapshot};
@@ -787,6 +826,7 @@ const FILES_READ_AT_ONCE: usize = 4;
 async fn probe_media(
     paths: Vec<String>,
 ) -> CmdResult<(Vec<nuzky_engine::model::Asset>, Vec<ImportFailure>, Vec<ImportFailure>)> {
+    let added_ms = nuzky_engine::media::now_ms();
     let probed = tauri::async_runtime::spawn_blocking(move || {
         nuzky_core::jobs::several(paths, FILES_READ_AT_ONCE, |p| {
             // FFmpeg would open URLs and protocol prefixes; only local files are media.
@@ -820,7 +860,10 @@ async fn probe_media(
             silent.push(ImportFailure { path: path.clone(), error: why.into() });
         }
         match result {
-            Ok(a) => assets.push(a),
+            Ok(mut asset) => {
+                asset.added_ms = added_ms;
+                assets.push(asset);
+            }
             Err(e) => failed.push(ImportFailure { path, error: format!("{e:#}") }),
         }
     }
@@ -1405,7 +1448,10 @@ async fn filmstrip(app: AppHandle, asset_id: String) -> CmdResult<Option<Filmstr
             &asset_id,
             &state.filmstrips,
             |locks| &locks.strip,
-            |asset| thumbs::filmstrip(&state.cache_dir, asset),
+            |asset| {
+                let _decoding = state.filmstrip_limit.acquire();
+                thumbs::filmstrip(&state.cache_dir, asset)
+            },
         )
     })
     .await
@@ -1741,6 +1787,7 @@ pub fn run() {
                 editor_shown: AtomicBool::new(false),
                 thumbs: Mutex::new(HashMap::new()),
                 filmstrips: Mutex::new(HashMap::new()),
+                filmstrip_limit: Limit::new(FILMSTRIPS_AT_ONCE),
                 preview_locks: Mutex::new(HashMap::new()),
                 bounds_text: Mutex::new(None),
                 covers: Mutex::default(),

@@ -111,7 +111,7 @@ def proxy(r):
     running = wait(lambda: job(r, 'running'), 30, 0.05)
     r.check('the next phone clip gets its copy prepared', running, r.state()['jobs'])
     r.shot('preparing')
-    r.s.run("[...document.querySelectorAll('[role=status] button')].find((b) => b.textContent.trim() === 'Stop').click()")
+    r.s.run("document.querySelector('button[aria-label^=\"Stop preparing\"]')?.click()")
     r.check('Stop ends the preparation within seconds', wait(lambda: job(r, 'cancelled'), 5), r.state()['jobs'])
     leftovers = [p.name for p in (r.work / 'cache/nuzky/proxy').iterdir() if not p.name.endswith('.lock')]
     r.check('a stopped preparation leaves no file behind', len(leftovers) == 1, leftovers)

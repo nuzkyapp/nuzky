@@ -653,6 +653,16 @@ impl Backend {
                 );
                 ensure!(a.fix.is_none(), "INVALID_ARGUMENTS: fix maps paths to values");
                 check_new_assets(&a.edits)?;
+                // Media an agent adds carries when it joined the project, like the app's own imports.
+                for edit in &mut a.edits {
+                    if let EditCmd::AddAssets { assets } = edit {
+                        for asset in assets {
+                            if asset.added_ms == 0 && !asset.empty_shot {
+                                asset.added_ms = nuzky_engine::media::now_ms();
+                            }
+                        }
+                    }
+                }
                 ensure!(
                     self.host.jobs.turns().is_none() || !a.edits.iter().any(on_timelines),
                     "NOT_ON_A_COPY: you work on your own copy of one timeline, so the project's timelines are not for you to change"
@@ -5494,6 +5504,35 @@ mod tests {
         asset.path = image.to_string_lossy().into();
         add(&asset, "ok").unwrap();
         assert_eq!(backend.host.session.state().unwrap().project.assets.len(), 1);
+        drop(backend);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn added_assets_without_an_added_time_are_stamped_now() {
+        let dir = std::env::temp_dir().join(format!("stamp-assets-{}", new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let image = dir.join("still.ppm");
+        std::fs::write(&image, b"P6\n2 2\n255\nabcdefghijkl").unwrap();
+        let path = dir.join("project.nuzky");
+        std::fs::write(&path, serde_json::to_vec(&Project::new("assets")).unwrap()).unwrap();
+        let backend = Backend::open(&path, true, dir.join("cache")).unwrap();
+        let run = backend.call("begin_run", json!({"label":"assets"})).unwrap().structured_content.unwrap();
+        let mut asset = probe(&image, "still".into()).unwrap();
+        asset.added_ms = 0;
+        assert!(serde_json::to_value(&asset).unwrap().get("addedMs").is_none());
+        backend
+            .call(
+                "apply_edits",
+                json!({"run_id":run["run_id"],"request_id":"no-added-ms","edits":[{"type":"addAssets","assets":[asset]}]}),
+            )
+            .unwrap();
+        {
+            let state = backend.host.session.state().unwrap();
+            assert_eq!(state.project.assets.len(), 1);
+            assert_eq!(state.project.assets[0].id, "still");
+            assert!(state.project.assets[0].added_ms > 0, "added_ms was {}", state.project.assets[0].added_ms);
+        }
         drop(backend);
         std::fs::remove_dir_all(dir).unwrap();
     }

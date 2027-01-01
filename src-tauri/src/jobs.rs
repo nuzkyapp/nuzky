@@ -348,6 +348,25 @@ fn ensure_proxies(state: &AppState, project: &Project) {
             unregister(&app, &id);
         }
     }
+    let skipped = state.proxy_skipped.lock().unwrap().clone();
+    let remaining = nuzky_core::prepare::proxies_to_make(project, &state.cache_dir, &state.jobs, &skipped);
+    let active = state.jobs.lock().unwrap();
+    let queued: Vec<ProxyQueueItem> = remaining
+        .into_iter()
+        .filter_map(|item| {
+            let id = format!("proxy:{}", item.asset.path);
+            (!active.contains_key(&id)).then_some(ProxyQueueItem { id, name: item.asset.name })
+        })
+        .collect();
+    drop(active);
+    app.emit("proxy-queue", queued).ok();
+}
+
+#[derive(serde::Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+struct ProxyQueueItem {
+    id: String,
+    name: String,
 }
 
 pub use nuzky_core::export::{ExportRequest, caption_files, check_destination};

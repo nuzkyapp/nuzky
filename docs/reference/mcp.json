@@ -23,6 +23,8 @@
           "result": {
             "assets": [
               {
+                "addedMs": 1767225600000,
+                "createdMs": 1765125736000,
                 "durationUs": 14200000,
                 "fps": 30,
                 "hasAudio": true,

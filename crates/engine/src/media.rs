@@ -511,6 +511,152 @@ fn plain_network_path(path: PathBuf) -> PathBuf {
     }
 }
 
+/// Milliseconds since the Unix epoch, for when a file joined a project (`Asset::added_ms`).
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis().min(i64::MAX as u128) as i64)
+}
+
+/// Parses an ISO 8601 or QuickTime creation date such as `2026-12-07T16:42:16.000000Z`,
+/// `2026-01-24T12:08:28+05:30` or `2025-11-29T13:44:19+0530` into Unix milliseconds.
+/// Returns None for dates outside 1970..=2200 or with invalid fields.
+pub fn parse_creation_date_ms(value: &str) -> Option<i64> {
+    let text = value.trim();
+    if !text.is_ascii() || text.len() < 19 {
+        return None;
+    }
+    let bytes = text.as_bytes();
+    if bytes.get(4) != Some(&b'-') || bytes.get(7) != Some(&b'-') {
+        return None;
+    }
+    if !matches!(bytes.get(10), Some(b'T' | b't' | b' '))
+        || bytes.get(13) != Some(&b':')
+        || bytes.get(16) != Some(&b':')
+    {
+        return None;
+    }
+    let num = |range: std::ops::Range<usize>| -> Option<i64> {
+        let part = text.get(range)?;
+        part.bytes().all(|c| c.is_ascii_digit()).then(|| part.parse().ok()).flatten()
+    };
+    let (year, month, day) = (num(0..4)?, num(5..7)?, num(8..10)?);
+    let (hour, minute, second) = (num(11..13)?, num(14..16)?, num(17..19)?);
+    if !(1970..=2200).contains(&year)
+        || !(1..=12).contains(&month)
+        || !(1..=days_in_month(year, month)).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 59
+    {
+        return None;
+    }
+    let mut rest = &text[19..];
+    let mut millis = 0i64;
+    if let Some(after_dot) = rest.strip_prefix('.') {
+        let digits = after_dot.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 {
+            return None;
+        }
+        let (fraction, tail) = after_dot.split_at(digits);
+        for (place, c) in fraction.bytes().take(3).enumerate() {
+            millis += i64::from(c - b'0') * 10_i64.pow(2 - place as u32);
+        }
+        rest = tail;
+    }
+    let offset_minutes = if rest.is_empty() || rest.eq_ignore_ascii_case("z") {
+        0
+    } else {
+        let sign = match rest.as_bytes()[0] {
+            b'+' => 1_i64,
+            b'-' => -1_i64,
+            _ => return None,
+        };
+        let body = &rest[1..];
+        let (hours, minutes) = match body.len() {
+            4 => (&body[..2], &body[2..]),
+            5 if body.as_bytes()[2] == b':' => (&body[..2], &body[3..]),
+            _ => return None,
+        };
+        if !hours.bytes().all(|c| c.is_ascii_digit()) || !minutes.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        let (hours, minutes) = (hours.parse::<i64>().ok()?, minutes.parse::<i64>().ok()?);
+        if hours > 23 || minutes > 59 {
+            return None;
+        }
+        sign * (hours * 60 + minutes)
+    };
+    let days = days_from_civil(year, month, day);
+    let local_ms = i128::from(days * 86_400 + hour * 3_600 + minute * 60 + second) * 1_000 + i128::from(millis);
+    let utc_ms = local_ms - i128::from(offset_minutes) * 60_000;
+    Some(utc_ms.clamp(0, i128::from(i64::MAX)) as i64)
+}
+
+fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 => 29,
+        2 => 28,
+        _ => 0,
+    }
+}
+
+/// Days since 1970-01-01 by Howard Hinnant's civil calendar algorithm.
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = year - if month <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// The date in one metadata tag, matched without regard to case.
+fn metadata_tag_date(metadata: &ff::DictionaryRef<'_>, key: &str) -> Option<i64> {
+    metadata
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(key))
+        .and_then(|(_, value)| parse_creation_date_ms(value))
+        .filter(|ms| *ms > 0)
+}
+
+/// The file's earliest filesystem creation or modification time, in Unix milliseconds; 0 when unavailable.
+fn fs_date_ms(path: &Path) -> i64 {
+    let Ok(metadata) = std::fs::metadata(path) else { return 0 };
+    let to_ms = |time: std::io::Result<std::time::SystemTime>| {
+        time.ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |since| since.as_millis().min(i64::MAX as u128) as i64)
+    };
+    let (created, modified) = (to_ms(metadata.created()), to_ms(metadata.modified()));
+    match (created > 0, modified > 0) {
+        (true, true) => created.min(modified),
+        (true, false) => created,
+        (false, true) => modified,
+        (false, false) => 0,
+    }
+}
+
+/// The file's creation date from its container metadata, else from its earliest filesystem timestamp; 0 when unknown.
+fn file_date_ms(input: &ff::format::context::Input, path: &Path) -> i64 {
+    if let Some(ms) = metadata_tag_date(&input.metadata(), "com.apple.quicktime.creationdate")
+        .or_else(|| metadata_tag_date(&input.metadata(), "creation_time"))
+    {
+        return ms;
+    }
+    if let Some(ms) = input
+        .streams()
+        .filter(|stream| matches!(stream.parameters().medium(), ff::media::Type::Video | ff::media::Type::Audio))
+        .filter_map(|stream| metadata_tag_date(&stream.metadata(), "creation_time"))
+        .find(|ms| *ms > 0)
+    {
+        return ms;
+    }
+    fs_date_ms(path)
+}
+
 pub fn probe(path: &Path, id: String) -> Result<Asset> {
     let mut input = open_input(path)?;
     let is_image = is_image_format(&input);
@@ -545,6 +691,8 @@ pub fn probe(path: &Path, id: String) -> Result<Asset> {
         part: None,
         empty_shot: false,
         speech: None,
+        added_ms: now_ms(),
+        created_ms: file_date_ms(&input, path),
     };
 
     if let Some(grid) = tile_grid(&input) {
@@ -1891,6 +2039,43 @@ mod tests {
         ] {
             assert_eq!(plain_network_path(long.into()), PathBuf::from(plain));
         }
+    }
+
+    #[test]
+    fn creation_dates_in_metadata_parse_to_utc_milliseconds() {
+        assert_eq!(parse_creation_date_ms("2026-12-07T16:42:16.000000Z"), Some(1_796_661_736_000));
+        assert_eq!(parse_creation_date_ms("2026-12-07T16:42:16.123Z"), Some(1_796_661_736_123));
+        assert_eq!(parse_creation_date_ms(" 2026-12-07T16:42:16Z "), Some(1_796_661_736_000));
+        assert_eq!(parse_creation_date_ms("2026-01-24T12:08:28+05:30"), Some(1_769_236_708_000));
+        assert_eq!(parse_creation_date_ms("2025-11-29T13:44:19+0530"), Some(1_764_404_059_000));
+        assert_eq!(parse_creation_date_ms("2026-12-07 16:42:16"), Some(1_796_661_736_000));
+        assert_eq!(parse_creation_date_ms("2026-12-07T16:42:16"), Some(1_796_661_736_000));
+        assert_eq!(parse_creation_date_ms("1904-01-01T00:00:00Z"), None);
+        for bad in [
+            "",
+            "not a date",
+            "2026-13-07T16:42:16Z",
+            "2026-02-30T16:42:16Z",
+            "2026-12-07T24:00:00Z",
+            "2026-12-07T16:60:00Z",
+            "2026-12-07T16:42:60Z",
+            "2026-12-07T16:42:16.",
+            "2026-12-07T16:42:16+05:3",
+            "2026-12-07T16:42:16+2500",
+            "2027-01-01T00:00:00Z trailing",
+        ] {
+            assert_eq!(parse_creation_date_ms(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_file_without_metadata_dates_falls_back_to_its_filesystem_timestamp() {
+        let path = std::env::temp_dir().join(format!("nuzky-date-{}.tmp", uuid::Uuid::new_v4()));
+        assert_eq!(fs_date_ms(&path), 0, "a missing file has no date");
+        std::fs::write(&path, b"x").unwrap();
+        let date = fs_date_ms(&path);
+        std::fs::remove_file(&path).ok();
+        assert!(date > 0, "a file on disk has a filesystem date");
     }
 
     /// A frame filled with noise within each sample's bit depth, so a band edge that filtered or rounded

@@ -144,11 +144,14 @@ fn transcode(source: &Path, out: &Path, progress: &mut impl FnMut(f32) -> Result
 /// (4K HEVC on an M4 Pro: 150 frames a second, 280 with two); a third adds little and takes another encoder's
 /// memory.
 const PARTS_AT_ONCE: usize = 2;
-/// Parts start at keyframes about this far apart, so the decoders finish at about the same time.
-const PART_US: i64 = 2_000_000;
+/// Long clips use larger parts to avoid tearing down and reopening the encoder every 2 s; short clips stay at 2 s
+/// so both decoders still share the work.
+fn part_us(duration: i64) -> i64 {
+    (duration / (PARTS_AT_ONCE as i64 * 2)).clamp(2_000_000, 10_000_000)
+}
 /// A decoder starts a part at most this many parts after the one being written, so however slow one part is, no
 /// more than this many later parts wait for it in memory.
-const PARTS_AHEAD: usize = 4;
+const PARTS_AHEAD: usize = 2;
 
 /// GPU decoders for the parts of the video, and where the parts start.
 fn on_gpu(source: &Path, progress: &mut impl FnMut(f32) -> Result<()>) -> Result<(Vec<VideoDecoder>, Vec<i64>)> {
@@ -172,8 +175,9 @@ fn on_gpu(source: &Path, progress: &mut impl FnMut(f32) -> Result<()>) -> Result
 fn part_starts(source: &Path, progress: &mut impl FnMut(f32) -> Result<()>) -> Result<Vec<i64>> {
     let mut file = VideoDecoder::open(source)?;
     let duration = file.duration_us();
+    let step = part_us(duration);
     let mut starts = vec![i64::MIN];
-    for target in (1..).map(|i| i * PART_US).take_while(|t| *t < duration) {
+    for target in (1..).map(|i| i * step).take_while(|t| *t < duration) {
         progress(0.0)?;
         if let Some(t) = file.keyframe_at(target)
             && t > (*starts.last().unwrap()).max(0)
@@ -297,7 +301,11 @@ fn decode_parts(
     }
 }
 
-/// Scales and encodes the decoded frames, each part with an encoder of its own.
+/// What a scaler was built for: source format and size, destination size, matrix and full range.
+type ScalerKey = (Pixel, u32, u32, u32, u32, color::Space, bool);
+
+/// Scales and encodes the decoded frames, each part with an encoder of its own. The scaler and its destination frame
+/// are reused across parts.
 fn encode_parts(
     decoded: mpsc::Receiver<Result<Decoded>>,
     codec: ff::Codec,
@@ -306,26 +314,42 @@ fn encode_parts(
 ) -> Result<()> {
     let send = |batch| batches.send(Ok(batch)).map_err(|_| anyhow::anyhow!("Stopped"));
     let mut encoder = None;
+    let mut scaler: Option<(ScalerKey, scaling::Context, frame::Video)> = None;
     for message in decoded {
         match message? {
-            Decoded::Frame(part, t, f) => {
+            Decoded::Frame(part, t, mut f) => {
+                let (w, h) = proxy_size(&f);
                 let mut parameters = None;
-                let (enc, scaler, yuv) = match &mut encoder {
+                let enc = match &mut encoder {
                     Some(encoder) => encoder,
                     None => {
                         let opened = open_encoder(codec, &f, frame_us)?;
-                        parameters = Some(ff::codec::Parameters::from(&opened.0));
+                        parameters = Some(ff::codec::Parameters::from(&opened));
                         encoder.insert(opened)
                     }
                 };
-                scaler.run(&f, yuv)?;
-                yuv.set_pts(Some(t));
-                enc.send_frame(yuv)?;
+                if f.format() == Pixel::YUV420P && f.width() == w && f.height() == h {
+                    f.set_pts(Some(t));
+                    enc.send_frame(&f)?;
+                } else {
+                    let key = (f.format(), f.width(), f.height(), w, h, matrix(&f), is_full_range(&f));
+                    if scaler.as_ref().is_none_or(|(cached, ..)| *cached != key) {
+                        let (format, sw, sh, _, _, space, full) = key;
+                        let mut ctx =
+                            scaling::Context::get(format, sw, sh, Pixel::YUV420P, w, h, scaling::Flags::BILINEAR)?;
+                        set_sws_colorspace(&mut ctx, sws_colorspace(space), full, sws_colorspace(space), full);
+                        scaler = Some((key, ctx, frame::Video::new(Pixel::YUV420P, w, h)));
+                    }
+                    let (_, ctx, yuv) = scaler.as_mut().expect("scaler was just built");
+                    ctx.run(&f, yuv)?;
+                    yuv.set_pts(Some(t));
+                    enc.send_frame(yuv)?;
+                }
                 send(Batch { part, parameters, packets: receive_packets(enc), last: false })?;
             }
             Decoded::End(part) => {
                 let mut packets = Vec::new();
-                if let Some((mut enc, ..)) = encoder.take() {
+                if let Some(mut enc) = encoder.take() {
                     enc.send_eof()?;
                     packets = receive_packets(&mut enc);
                 }
@@ -431,15 +455,16 @@ fn receive_packets(enc: &mut ff::encoder::video::Encoder) -> Vec<ff::Packet> {
     packets
 }
 
-/// The encoder, with the colours of the original's first frame, and the scaler to the proxy's size.
-fn open_encoder(
-    codec: ff::Codec,
-    f: &frame::Video,
-    frame_us: i64,
-) -> Result<(ff::encoder::video::Encoder, scaling::Context, frame::Video)> {
+/// The proxy's size for a frame: at most `SHORT_SIDE` on its shorter side, even each way.
+fn proxy_size(f: &frame::Video) -> (u32, u32) {
     let scale = (SHORT_SIDE as f64 / f.width().min(f.height()) as f64).min(1.0);
     let even = |v: u32| ((v as f64 * scale / 2.0).round() as u32).max(1) * 2;
-    let (w, h) = (even(f.width()), even(f.height()));
+    (even(f.width()), even(f.height()))
+}
+
+/// The encoder, with the colours of the original's first frame.
+fn open_encoder(codec: ff::Codec, f: &frame::Video, frame_us: i64) -> Result<ff::encoder::video::Encoder> {
+    let (w, h) = proxy_size(f);
     // Named, so the smaller proxy is not shown with the matrix guessed for its own height.
     let (space, full) = (matrix(f), is_full_range(f));
     let mut enc = ff::codec::context::Context::new_with_codec(codec).encoder().video()?;
@@ -477,10 +502,19 @@ fn open_encoder(
         let pixels = f64::from(w) * f64::from(h) * 1e6 / frame_us.max(1) as f64;
         enc.set_bit_rate((pixels * crate::export::hardware_bits_per_pixel(20, false)) as usize);
     }
-    let enc = enc.open_with(options).context("Opening the H.264 encoder for the preview proxy failed")?;
-    let mut scaler =
-        scaling::Context::get(f.format(), f.width(), f.height(), Pixel::YUV420P, w, h, scaling::Flags::BICUBIC)?;
-    // Only the size and bit depth change: the same matrix and range on both sides.
-    set_sws_colorspace(&mut scaler, sws_colorspace(space), full, sws_colorspace(space), full);
-    Ok((enc, scaler, frame::Video::new(Pixel::YUV420P, w, h)))
+    enc.open_with(options).context("Opening the H.264 encoder for the preview proxy failed")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parts_grow_with_the_length_of_the_clip() {
+        assert_eq!(part_us(1_000_000), 2_000_000);
+        assert_eq!(part_us(8_000_000), 2_000_000);
+        assert_eq!(part_us(12_000_000), 3_000_000);
+        assert_eq!(part_us(60_000_000), 10_000_000);
+        assert_eq!(part_us(120_000_000), 10_000_000);
+    }
 }

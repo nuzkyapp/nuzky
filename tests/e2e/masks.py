@@ -226,5 +226,7 @@ def masks(r):
     edit({'type': 'updateClip', 'clipId': clip, 'transform': {'x': 0, 'y': 0, 'scale': 1, 'rotation': 0, 'opacity': 1, 'mask': one}})
     r.wait_saved()
     saved = json.loads(r.saved_project().read_text())
-    r.check('one plain mask saves as older Nuzky keeps it', saved['version'] == 1 and saved['tracks'][0]['clips'][0]['content']['transform']['mask']['kind'] == 'circle', saved['version'])
+    r.check('one plain mask keeps the older mask field and the media keeps its added time',
+            saved['version'] == 20 and any(a.get('addedMs', 0) > 0 for a in saved['assets'])
+            and saved['tracks'][0]['clips'][0]['content']['transform']['mask']['kind'] == 'circle', saved['version'])
     r.check('no error toast', not r.errors(), r.errors())

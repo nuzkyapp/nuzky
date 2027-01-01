@@ -151,7 +151,9 @@ The values are in `src/index.css`.
 - A menu's current item has an `accent` check. Its shortcut is drawn as key caps.
 - A dialog's buttons are capsules at the bottom right.
 - A question, warning or failure sits between a dialog's scrolling form and its footer, so it stays in view.
-- An empty state is one centred block of icon, title and line, without a frame.
+- An empty state is one centred block of icon, title and line, without a frame. Media filters with no matches offer Clear filters there.
+- Media filter chips and date buttons tint `accent` only when chosen; the sort button stays untinted and carries the current order's label. Date filters and date order read when a file was recorded or created, else when it was added; equal dates sort by name.
+- The job status capsule keeps its one-click Stop beside the status and opens a popover under its right edge listing every running task with its phase, percentage, progress and Stop (or Show), then Up next with up to 50 waiting preview copies and "+N more" beyond; Esc closes it and returns focus to the status, and clicking outside or moving focus closes it.
 
 **Teams**
 

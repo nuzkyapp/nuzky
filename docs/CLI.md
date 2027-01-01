@@ -176,7 +176,9 @@ nuzky probe interview.mp4
   "height": 1920,
   "fps": 30.0,
   "hasAudio": true,
-  "rotation": 0
+  "rotation": 0,
+  "addedMs": 1767225600000,
+  "createdMs": 1765125736000
 }
 ```
 

@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AlertCircle, ArrowUpFromLine, Clapperboard, Eye, GalleryVerticalEnd, History, LayoutGrid, Loader2, Redo2, Settings, Smartphone, Sparkles, Undo2 } from "lucide-react";
 import { useAgent } from "../lib/agent";
 import { api, errorText } from "../lib/api";
@@ -16,8 +16,8 @@ import { OWN_DOWNLOAD } from "../lib/ownVoice";
 import { voiceShown } from "../lib/readAloud";
 import { useVoiceover } from "../lib/voiceover";
 import { exportBlocked, READ_ONLY, readOnlyWhy, openExport, openLibrary, projectDuration, restoreVersion, stopEnhancing, stopStabilizing, useLockWhy, useEditor, whenIdle } from "../lib/store";
-import type { ProjectVersion } from "../lib/types";
-import { Button, IconButton, Menu, Segmented } from "./ui";
+import type { JobEvent, ProjectVersion } from "../lib/types";
+import { Button, IconButton, Menu, ProgressBar, Segmented } from "./ui";
 import { ExportCapsule, useExportCapsuleShown } from "./ExportCapsule";
 import { ShareButton } from "./ShareDialog";
 import { VideoTeamSwitcher } from "./TeamSwitcher";
@@ -124,18 +124,162 @@ function ProjectsButton() {
   );
 }
 
+const MODEL_STOP: Record<string, string> = {
+  "speech-model": "Stop downloading the speech model",
+  "vision-models": "Stop downloading the face and person models",
+  "scene-model": "Stop downloading the scene model",
+  "separation-model": "Stop downloading the voice separation model",
+  "enhance-model": "Stop downloading the enhancing model",
+  "object-model": "Stop downloading the object model",
+  "voice-model": "Stop downloading the voice",
+};
+
+function stopTitle(job: JobEvent) {
+  if (MODEL_STOP[job.kind]) return MODEL_STOP[job.kind];
+  switch (job.kind) {
+    case "agent":
+      return `Stop ${job.label.toLowerCase()}. The AI sees that it was stopped.`;
+    case "beats":
+      return "Stop finding the beat. Nothing in the video changes.";
+    case "zooms":
+      return "Stop finding moments to zoom on. Nothing in the video changes.";
+    case "stabilize":
+      return "Stop measuring the camera's motion and turn Stabilization off for this video";
+    case "own-voice":
+      return "Stop making your voice. Nothing of the recording is kept.";
+    case "dub":
+      return "Stop dubbing. Speech that was already sent to ElevenLabs is charged.";
+    case "speech":
+      return "Stop reading aloud. Nothing in the video changes.";
+    case "enhance":
+      return "Stop enhancing and show the original; what is done is kept";
+    case "object":
+      return "Stop following the object; what is done is kept";
+    case "proxy":
+      return "Stop preparing the preview. It keeps playing the original file, which can stutter.";
+    default:
+      return `Stop ${job.label.toLowerCase()}`;
+  }
+}
+
+function stopJob(job: JobEvent) {
+  if (job.kind === "stabilize") stopStabilizing([job.id.slice("stabilize:".length)]);
+  else if (job.kind === "enhance") stopEnhancing([job.id.slice("enhance:".length)]);
+  else void api.cancelJob(job.id);
+}
+
+const SHOW_KINDS = new Set(["captions", "transcript", "cover", "style"]);
+
+function showTitle(job: JobEvent) {
+  if (job.kind === "cover") return "Show the cover";
+  if (job.kind === "transcript") return "Show transcript";
+  if (job.kind === "style")
+    return useTemplate.getState().jobId === job.id ? "Show the video being measured" : "Show learning";
+  return "Show captions";
+}
+
+function showJob(job: JobEvent) {
+  if (job.kind === "cover") {
+    useEditor.setState({ view: "editor" });
+    if (!useCover.getState().open) openCover();
+  } else if (job.kind === "style" && useTemplate.getState().jobId === job.id) {
+    if (useTemplate.getState().mode === "project") openTemplate();
+    else useStyle.setState({ learnOpen: true, learnTab: "liked" });
+  } else if (job.kind === "style") {
+    useStyle.setState(({ projectsLearning }) => ({
+      learnOpen: true,
+      learnTab: projectsLearning?.jobId === job.id ? projectsLearning.tab : "videos",
+    }));
+  } else {
+    useEditor.setState({ view: "editor" });
+    openLibrary(job.kind === "transcript" ? "transcript" : "captions");
+  }
+}
+
+function jobProgress(job: JobEvent, jobs: Record<string, JobEvent>) {
+  // Finding the beat waits while the song's sound is prepared by its own job; that is most of the wait.
+  return job.kind === "beats" && job.progress === 0
+    ? (jobs[job.id.replace("beats:", "audio:")]?.progress ?? 0) * 0.95
+    : job.progress;
+}
+
+function JobRow({ job, jobs }: { job: JobEvent; jobs: Record<string, JobEvent> }) {
+  const progress = jobProgress(job, jobs);
+  const pct = progress > 0 ? `${Math.round(progress * 100)}%` : null;
+  const title = SHOW_KINDS.has(job.kind) ? showTitle(job) : stopTitle(job);
+  return (
+    <div className="flex flex-col gap-1.5 px-4 py-2">
+      <div className="flex items-center gap-2">
+        <Loader2 size={14} className="shrink-0 animate-spin text-accent" />
+        <div className="flex min-w-0 flex-1 flex-col">
+          <span className="truncate text-[12px] font-medium text-fg" title={job.label}>
+            {job.label}
+          </span>
+          {job.phase && job.phase !== job.label && (
+            <span className="truncate text-[11px] text-muted" title={job.phase}>
+              {job.phase}
+            </span>
+          )}
+        </div>
+        {pct && <span className="tabular shrink-0 text-[12px] text-muted">{pct}</span>}
+        {SHOW_KINDS.has(job.kind) ? (
+          <Button pill className="h-6 shrink-0 px-2.5 text-[12px]" title={title} onClick={() => showJob(job)}>
+            Show
+          </Button>
+        ) : (
+          <Button pill className="h-6 shrink-0 px-2.5 text-[12px]" aria-label={title} title={title} onClick={() => stopJob(job)}>
+            Stop
+          </Button>
+        )}
+      </div>
+      {progress > 0 && <ProgressBar value={progress} label={job.label} className="h-1!" />}
+    </div>
+  );
+}
+
 /**
  * Background work besides exports, which the export capsule shows. A model download shows first, with its Stop;
  * captions and transcripts open their tab; a preview proxy, measuring a camera's motion, enhancing a clip, following an
- * object and work an AI agent started can be stopped.
+ * object and work an AI agent started can be stopped. The capsule opens a popover listing every running task and the
+ * preview copies waiting their turn.
  */
 export function JobIndicator() {
   const jobs = useEditor((s) => s.jobs);
+  const proxyQueue = useEditor((s) => s.proxyQueue);
   const narrow = useWindowSize().w < 1280;
   // The voiceover panel has the Stop of what it reads aloud and of the voice it downloads while it shows them.
   const reading = useVoiceover((s) => s.phase !== "closed" && s.mode === "read");
   const making = useVoiceover((s) => s.phase !== "closed" && s.mode === "own");
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const keyboard = useRef(true);
   const running = Object.values(jobs).filter((j) => j.status === "running" && j.kind !== "export" && j.kind !== "pauses" && !j.id.startsWith("cover-export:") && !(j.kind === "voice-model" && (j.id === OWN_DOWNLOAD ? making : voiceShown(j.id))) && !(j.kind === "own-voice" && making));
+  const close = (back: boolean) => {
+    setOpen(false);
+    if (back) box.current?.querySelector<HTMLElement>("[data-job-capsule]")?.focus();
+  };
+  useEffect(() => {
+    if (running.length === 0) setOpen(false);
+  }, [running.length]);
+  useEffect(() => {
+    if (!open) return;
+    if (keyboard.current) box.current?.querySelector<HTMLElement>("[role=dialog]")?.focus();
+    keyboard.current = true;
+    const outside = (e: Event) => !box.current?.contains(e.target as Node) && close(false);
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      close(true);
+    };
+    window.addEventListener("pointerdown", outside);
+    window.addEventListener("focusin", outside);
+    window.addEventListener("keydown", key, true);
+    return () => {
+      window.removeEventListener("pointerdown", outside);
+      window.removeEventListener("focusin", outside);
+      window.removeEventListener("keydown", key, true);
+    };
+  }, [open]);
   if (running.length === 0) return null;
   const j =
     // Its Stop is here (and in Get set up for the download it started); recognition has its own in its tab.
@@ -144,9 +288,14 @@ export function JobIndicator() {
     // Ahead of the audio prepared beside them, so their Stop is there.
     running.find((x) => x.kind === "proxy" || x.kind === "agent" || x.kind === "beats" || x.kind === "zooms" || x.kind === "stabilize" || x.kind === "enhance" || x.kind === "object") ??
     running[0];
-  // Finding the beat waits while the song's sound is prepared by its own job; that is most of the wait.
-  const progress = j.kind === "beats" && j.progress === 0 ? (jobs[j.id.replace("beats:", "audio:")]?.progress ?? 0) * 0.95 : j.progress;
+  const progress = jobProgress(j, jobs);
   const pct = progress > 0 ? `${Math.round(progress * 100)}%` : null;
+  // A reframe, a follow or a split of sound shows its progress and Stop on the preview, finding and making reels and reading text aloud beside their button.
+  const onStage =
+    j.kind === "audio" || j.kind === "matte" || j.kind === "eyes" || j.kind === "reframe" || j.kind === "follow" || j.kind === "faces" || j.kind === "reels" || j.kind === "reels-find" || j.kind === "split-sound" || (j.kind === "speech" && reading);
+  const stoppable =
+    !onStage &&
+    (j.kind === "proxy" || j.kind === "agent" || j.kind === "beats" || j.kind === "zooms" || j.kind === "stabilize" || j.kind === "enhance" || j.kind === "object" || j.kind === "speech" || j.kind === "dub" || j.kind === "own-voice" || j.kind in MODEL_STOP);
   const body = (
     <>
       <Loader2 size={14} className="shrink-0 animate-spin text-accent" />
@@ -155,81 +304,68 @@ export function JobIndicator() {
       {running.length > 1 && <span className="text-muted">+{running.length - 1}</span>}
     </>
   );
-  // A reframe, a follow or a split of sound shows its progress and Stop on the preview, finding and making reels and reading text aloud beside their button.
-  if (j.kind === "audio" || j.kind === "matte" || j.kind === "eyes" || j.kind === "reframe" || j.kind === "follow" || j.kind === "faces" || j.kind === "reels" || j.kind === "reels-find" || j.kind === "split-sound" || (j.kind === "speech" && reading))
-    return (
-      <span className="bar flex h-[34px] items-center gap-1.5 rounded-full px-3 text-[12px] font-medium text-fg" role="status" title={narrow ? (j.phase ?? j.label) : undefined}>
-        {body}
-      </span>
-    );
-  if (j.kind === "proxy" || j.kind === "agent" || j.kind === "beats" || j.kind === "zooms" || j.kind === "stabilize" || j.kind === "enhance" || j.kind === "object" || j.kind === "speech" || j.kind === "dub" || j.kind === "own-voice")
-    return (
-      <span className="bar flex h-[34px] items-center gap-1.5 rounded-full pl-3 pr-1 text-[12px] font-medium text-fg" role="status" title={narrow ? (j.phase ?? j.label) : undefined}>
-        {body}
-        <Button
-          pill
-          className="h-6 shrink-0 px-2.5 text-[12px]"
-          title={
-            j.kind === "agent"
-              ? `Stop ${j.label.toLowerCase()}. The AI sees that it was stopped.`
-              : j.kind === "beats"
-                ? "Stop finding the beat. Nothing in the video changes."
-                : j.kind === "zooms"
-                  ? "Stop finding moments to zoom on. Nothing in the video changes."
-                : j.kind === "stabilize"
-                  ? "Stop measuring the camera's motion and turn Stabilization off for this video"
-                  : j.kind === "own-voice"
-                    ? "Stop making your voice. Nothing of the recording is kept."
-                  : j.kind === "dub"
-                    ? "Stop dubbing. Speech that was already sent to ElevenLabs is charged."
-                  : j.kind === "speech"
-                    ? "Stop reading aloud. Nothing in the video changes."
-                    : j.kind === "enhance"
-                      ? "Stop enhancing and show the original; what is done is kept"
-                      : j.kind === "object"
-                        ? "Stop following the object; what is done is kept"
-                        : "Stop preparing the preview. It keeps playing the original file, which can stutter."
-          }
-          onClick={() => (j.kind === "stabilize" ? stopStabilizing([j.id.slice("stabilize:".length)]) : j.kind === "enhance" ? stopEnhancing([j.id.slice("enhance:".length)]) : void api.cancelJob(j.id))}
-        >
-          Stop
-        </Button>
-      </span>
-    );
-  if (j.kind === "speech-model" || j.kind === "vision-models" || j.kind === "scene-model" || j.kind === "separation-model" || j.kind === "enhance-model" || j.kind === "object-model" || j.kind === "voice-model") {
-    const stop = { "speech-model": "Stop downloading the speech model", "vision-models": "Stop downloading the face and person models", "scene-model": "Stop downloading the scene model", "separation-model": "Stop downloading the voice separation model", "enhance-model": "Stop downloading the enhancing model", "object-model": "Stop downloading the object model", "voice-model": "Stop downloading the voice" }[j.kind];
-    return (
-      <span className="bar flex h-[34px] items-center gap-1.5 rounded-full pl-3 pr-1 text-[12px] font-medium text-fg" role="status" title={narrow ? (j.phase ?? j.label) : undefined}>
-        {body}
-        <Button pill className="h-6 shrink-0 px-2.5 text-[12px]" aria-label={stop} title={stop} onClick={() => void api.cancelJob(j.id)}>
-          Stop
-        </Button>
-      </span>
-    );
-  }
-  // Picking frames and masks open the cover editor.
-  const cover = j.kind === "cover";
+  const rank = (job: JobEvent) => (job.id === j.id ? 0 : job.kind === "proxy" ? 1 : job.kind === "audio" ? 2 : 3);
+  const ordered = [...running].sort((a, b) => rank(a) - rank(b));
   return (
-    <button
-      type="button"
-      title={cover ? "Show the cover" : j.kind === "transcript" ? "Show transcript" : j.kind === "style" ? (useTemplate.getState().jobId === j.id ? "Show the video being measured" : "Show learning") : "Show captions"}
-      onClick={() =>
-        cover
-          ? (useEditor.setState({ view: "editor" }), useCover.getState().open || openCover())
-          : j.kind === "style" && useTemplate.getState().jobId === j.id
-            ? useTemplate.getState().mode === "project"
-              ? openTemplate()
-              : useStyle.setState({ learnOpen: true, learnTab: "liked" })
-            : j.kind === "style"
-              ? useStyle.setState(({ projectsLearning }) => ({ learnOpen: true, learnTab: projectsLearning?.jobId === j.id ? projectsLearning.tab : "videos" }))
-              : (useEditor.setState({ view: "editor" }), openLibrary(j.kind === "transcript" ? "transcript" : "captions"))
-      }
-      className="bar flex h-[34px] items-center rounded-full px-3 text-[12px] font-medium text-fg transition-colors duration-[120ms] hover:bg-white/[.13]"
-    >
-      <span className="flex items-center gap-1.5" role="status">
-        {body}
-      </span>
-    </button>
+    <div className="relative" ref={box}>
+      <div className={`bar flex h-[34px] items-center rounded-full text-[12px] font-medium text-fg ${stoppable ? "gap-0.5 pr-1" : ""}`}>
+        <button
+          type="button"
+          data-job-capsule
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          title={narrow ? (j.phase ?? j.label) : "Show background tasks"}
+          onClick={(ev) => {
+            keyboard.current = ev.detail === 0;
+            setOpen((shown) => !shown);
+          }}
+          className={`flex h-full items-center gap-1.5 rounded-full pl-3 transition-colors duration-[120ms] ease-out hover:bg-white/[.09] ${stoppable ? "pr-1" : "pr-3"}`}
+        >
+          <span className="flex items-center gap-1.5" role="status">
+            {body}
+          </span>
+        </button>
+        {stoppable && (
+          <Button pill className="h-6 shrink-0 px-2.5 text-[12px]" aria-label={stopTitle(j)} title={stopTitle(j)} onClick={() => stopJob(j)}>
+            Stop
+          </Button>
+        )}
+      </div>
+      {open && (
+        <div
+          role="dialog"
+          aria-label="Background tasks"
+          tabIndex={-1}
+          onKeyDown={(ev) => ev.stopPropagation()}
+          className="overlay overlay-solid menu-in outline-none absolute right-0 top-[42px] z-50 flex w-[22rem] max-w-[calc(100vw-1rem)] origin-top-right flex-col rounded-[14px] shadow-[inset_0_0_0_1px_rgb(255_255_255/.12),0_16px_40px_rgb(0_0_0/.6)]"
+        >
+          <div className="flex items-center justify-between gap-2 px-4 pt-3 pb-2 text-[12px] font-semibold text-fg">
+            <span>
+              {running.length} running{proxyQueue.length > 0 ? ` · ${proxyQueue.length} waiting` : ""}
+            </span>
+          </div>
+          <div className="scroll-shown flex max-h-[20rem] flex-col overflow-y-auto pb-1">
+            {ordered.map((job) => (
+              <JobRow key={job.id} job={job} jobs={jobs} />
+            ))}
+            {proxyQueue.length > 0 && (
+              <>
+                <div className="mx-4 my-1 border-t border-white/[.07]" />
+                <div className="px-4 pt-2 pb-1 text-[12px] font-medium text-muted">Up next ({proxyQueue.length})</div>
+                <div className="flex flex-col gap-0.5 px-4 pb-2">
+                  {proxyQueue.slice(0, 50).map((item) => (
+                    <span key={item.id} className="truncate text-[12px] text-muted" title={item.name}>
+                      {item.name}
+                    </span>
+                  ))}
+                  {proxyQueue.length > 50 && <span className="text-[12px] text-muted">+{proxyQueue.length - 50} more</span>}
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 

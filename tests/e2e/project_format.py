@@ -28,6 +28,11 @@ def seed(r):
     old = make(r, 'old.nuzky', 'Old trip', [FIXTURES / 'talk.mp4'], 2)
     project = json.loads(old.read_text())
     project.pop('savedBy')
+    # Nuzky 0.1.15 kept no added time, so its projects are format 1.
+    project['version'] = 1
+    for asset in project['assets']:
+        asset.pop('addedMs', None)
+        asset.pop('createdMs', None)
     old.write_text(json.dumps(project, indent=2))
     unreadable = make(r, 'unreadable.nuzky', 'Made next year', [FIXTURES / 'talk.mp4', FIXTURES / 'talk.mp4'], 3)
     project = json.loads(unreadable.read_text())

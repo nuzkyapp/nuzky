@@ -10,7 +10,7 @@ use crate::timelines::Timeline;
 
 /// The newest project format this Nuzky reads and writes. A project's file says the oldest format that holds it
 /// (`Project::format`), so Nuzky 0.1.15, which reads format 1 only, still opens every project that needs nothing newer.
-pub const PROJECT_VERSION: u32 = 19;
+pub const PROJECT_VERSION: u32 = 20;
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 
@@ -562,6 +562,12 @@ pub struct Asset {
     /// (`EditCmd::ReplaceSpeech`). None for every other file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speech: Option<Speech>,
+    /// When the file was added to the project, in Unix milliseconds; 0 when unknown (projects saved before this was kept).
+    #[serde(default, skip_serializing_if = "is_zero_us")]
+    pub added_ms: i64,
+    /// When the media was recorded or created, in Unix milliseconds (from container metadata, else the file's date); 0 when unknown.
+    #[serde(default, skip_serializing_if = "is_zero_us")]
+    pub created_ms: i64,
 }
 
 /// How the id of a voice made from a person's own recording starts.
@@ -2737,8 +2743,9 @@ impl Project {
         }
     }
 
-    /// The oldest format that holds the project: 19 while it belongs to a team, else 18 while a clip uses what only that
-    /// keeps (`Clip::needs_format_18`), else 17 while a track is locked or a clip's picture is flipped on any
+    /// The oldest format that holds the project: 20 while an asset records when it was added or recorded, else 19 while
+    /// it belongs to a team, else 18 while a clip uses what only that keeps (`Clip::needs_format_18`), else 17 while a
+    /// track is locked or a clip's picture is flipped on any
     /// timeline, else 16 while it keeps a list of timelines, else 15 while a clip has masks older Nuzky cannot draw, else
     /// 14 while an object is cut out of a clip, else 13 while a clip has a voice effect, an equalizer or a room, else 12
     /// while a keyframe has a curve of its own, else 11 while a file or a caption of it was read aloud from text, else 10
@@ -2760,7 +2767,9 @@ impl Project {
         let closed = || self.closed().map(|(_, content)| content);
         let mut looks = self.caption_look.iter().chain(closed().filter_map(|c| c.caption_look.as_ref()));
         let everything = || clips().chain(closed().flat_map(|c| c.clips()));
-        if self.team.is_some() {
+        if self.assets.iter().any(|a| a.added_ms > 0 || a.created_ms > 0) {
+            20
+        } else if self.team.is_some() {
             19
         } else if everything().any(Clip::needs_format_18) || looks.any(|look| look.style.needs_format_18()) {
             18

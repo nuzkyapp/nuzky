@@ -173,7 +173,7 @@ def zoom_job(r):
                 row['job'] and f'Finding moments · {percent}' in row['job'] and row['action'] == 'Stop' and not row['disabled'], row)
         bar = r.s.run("return document.querySelector('[data-tool=zooms] [role=progressbar]')?.getAttribute('aria-valuenow')")
         r.check('the progress bar says the same percentage', bar == str(round(job['progress'] * 100)) if job else False, bar)
-        top = r.s.run("const s = [...document.querySelectorAll('header [role=status]')].find((s) => s.textContent.includes('Finding moments')); return s ? [s.textContent, !!s.querySelector('button')] : null")
+        top = r.s.run("const s = [...document.querySelectorAll('header [role=status]')].find((s) => s.textContent.includes('Finding moments')); return s ? [s.textContent, [...(s.closest('[data-job-capsule]')?.parentElement?.querySelectorAll('button') ?? [])].some((b) => b.textContent.trim() === 'Stop')] : null")
         r.check('the top bar lists it with Stop', top and top[1], top)
         shots(r, 'running')
 

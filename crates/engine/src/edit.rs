@@ -2318,6 +2318,8 @@ impl Project {
             credit: old.credit.clone(),
             part: old.part,
             speech: old.speech.clone(),
+            added_ms: old.added_ms,
+            created_ms: if file.created_ms > 0 { file.created_ms } else { old.created_ms },
             ..file
         };
         if let Some(slot) = self.assets.iter_mut().find(|a| a.id == asset.id) {
@@ -5163,12 +5165,19 @@ mod tests {
             credit: None,
             ..asset("song", AssetKind::Audio, 10)
         };
-        p.apply(EditCmd::AddAssets { assets: vec![asset("v.mp4", AssetKind::Video, 10), song.clone()] }).unwrap();
+        let video = Asset {
+            added_ms: 1_700_000_000_000,
+            created_ms: 1_600_000_000_000,
+            ..asset("v.mp4", AssetKind::Video, 10)
+        };
+        p.apply(EditCmd::AddAssets { assets: vec![video, song.clone()] }).unwrap();
         p.apply(EditCmd::AddClip { asset_id: "v.mp4".into(), start_us: None, track_id: None }).unwrap();
         let before = p.clone();
         let moved = |id: &str, name: &str, kind, secs| Asset {
             name: name.into(),
             path: format!("/new/{name}"),
+            added_ms: 1_800_000_000_000,
+            created_ms: 0,
             ..asset(id, kind, secs)
         };
         let refused = |p: &mut Project, file: Asset| {
@@ -5195,6 +5204,8 @@ mod tests {
         assert_eq!(p.tracks, before.tracks);
         let video = p.asset("v.mp4").unwrap();
         assert_eq!((video.name.as_str(), video.path.as_str(), video.duration_us), ("v.mov", "/new/v.mov", 12_000_000));
+        assert_eq!(video.added_ms, 1_700_000_000_000);
+        assert_eq!(video.created_ms, 1_600_000_000_000);
         let relinked = p.asset("song").unwrap();
         assert_eq!(
             (relinked.name.as_str(), relinked.path.as_str(), relinked.part),
