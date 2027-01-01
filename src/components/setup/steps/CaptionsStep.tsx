@@ -37,9 +37,9 @@ const goodIn = ({ goodIn }: Facts) =>
   goodIn.length === SPEECH_LANGUAGES.length - 1 ? "Good in every language here" : `Good in ${LIST.format(goodIn.map(languageName))}`;
 
 /** What recognising without a strong graphics card means for the language: a quicker model, or a wait where that one fails. */
-const slowly = ({ gpu, recommended }: SpeechSetup, language: string) =>
+const slowly = ({ gpu, recommended }: SpeechSetup) =>
   recommended === SPEECH_MODEL_IDS[SPEECH_MODEL_IDS.length - 1]
-    ? `Balanced gets too many words wrong in ${language}. Most accurate takes longer on this computer, ${gpu ? "whose graphics card has little memory for it" : "which has no graphics card for it"}.`
+    ? "Most accurate takes longer on this computer."
     : gpu
       ? "This computer's graphics card has little memory for the largest model."
       : "Balanced is much quicker on this computer.";
@@ -75,7 +75,7 @@ function Dot({ on, value, blocked, onPick }: { on: boolean; value: string; block
 }
 
 /** ElevenLabs as one of the choices: it runs there, needs no download and charges the user's account. */
-function OnlineChoice({ online, language, blocked, manage }: { online: OnlineSpeech | null; language: string; blocked: string | null; manage: boolean }) {
+function OnlineChoice({ online, language, blocked }: { online: OnlineSpeech | null; language: string; blocked: string | null }) {
   const good = online?.excellentIn === language;
   return (
     <label title={blocked ?? undefined} className={`${CARD} ${cardLook(!!online?.on)}`} data-online-choice>
@@ -86,10 +86,9 @@ function OnlineChoice({ online, language, blocked, manage }: { online: OnlineSpe
           <span className="text-[13px] font-medium text-fg">ElevenLabs</span>
           <span className="tabular ml-auto text-[12px] text-muted">$0.20 an hour</span>
         </span>
-        {good && <span className={`block text-[12px] leading-4 ${manage ? "mb-0.5 text-fg/85" : "text-muted"}`}>5% or fewer words wrong in {languageName(language)}, by its own tests</span>}
         <span className="flex gap-2 text-[12px] leading-4 text-muted">
-          <span className="min-w-0 flex-1">Gets the sound of your recordings, charges your account</span>
-          <span className="shrink-0">No download</span>
+          <span className="min-w-0 flex-1">{good && "5% or fewer words wrong"}</span>
+          <span className="shrink-0">Online</span>
         </span>
       </span>
     </label>
@@ -304,7 +303,7 @@ function Step({ manage }: { manage: boolean }) {
               </div>
             );
           })}
-          <OnlineChoice online={online} language={setup.language} blocked={lock ?? busy} manage={manage} />
+          <OnlineChoice online={online} language={setup.language} blocked={lock ?? busy} />
         </div>
         {manage && !on && chosen && <p className="text-[12px] text-muted">{chosen}</p>}
         {manage && setup.retiredMb !== null && (
@@ -326,7 +325,7 @@ function Step({ manage }: { manage: boolean }) {
           </div>
         ) : (
           (!setup.gpu || setup.smallCard) && (
-            <p className="text-[12px] text-muted">{slowly(setup, name)}</p>
+            <p className="text-[12px] text-muted">{slowly(setup)}</p>
           )
         )}
       </div>
