@@ -329,7 +329,7 @@ export function EyeContactPanel({ project, items }: Props) {
   return (
     <ToolPanel
       title="Eye contact"
-      detail={finding.detail ?? 'Experimental'}
+      detail={finding.detail}
       right={<StopFinding finding={finding} onStop={() => after(setMedia({ eyeContact: false }), false)} />}>
       <Switch label="Turn the eyes to the lens" on={on} onChange={(eyeContact) => after(setMedia({ eyeContact }), eyeContact)} />
       {on.some(Boolean) && !finding.detail && !finding.failed && !finding.lacks && (

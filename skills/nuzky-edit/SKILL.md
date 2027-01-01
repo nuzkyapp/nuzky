@@ -402,7 +402,7 @@ To keep one object and take out everything else, or to take an object out, such 
 
 ## Eye contact with the lens
 
-Eye contact is experimental, for a speaker who read a script from beside the lens; with `apply_edits`, `{"type":"updateClip","clipId":…,"eyeContact":true}` on each video clip of the take turns the eyes into the lens, wherever the script stood, up to about 18° to a side, and lifts eyes that look a little below it; looks further aside and heads turned further stay as recorded, and a script well below or above the lens still shows. Offer it only when the user says they read the script or asks for eye contact; it does nothing useful for someone looking off camera on purpose. The eyes are measured once per file in the background: inspect_frames answers MATTE_NOT_READY with a job to wait on, export_video does it itself. The change is a few pixels; check it with inspect_frames at width 1280.
+Eye contact is for a speaker who read a script from beside the lens; with `apply_edits`, `{"type":"updateClip","clipId":…,"eyeContact":true}` on each video clip of the take turns the eyes into the lens, wherever the script stood, up to about 18° to a side, and lifts eyes that look a little below it; looks further aside and heads turned further stay as recorded, and a script well below or above the lens still shows. Offer it only when the user says they read the script or asks for eye contact; it does nothing useful for someone looking off camera on purpose. The eyes are measured once per file in the background: inspect_frames answers MATTE_NOT_READY with a job to wait on, export_video does it itself. The change is a few pixels; check it with inspect_frames at width 1280.
 
 ## Steady shaky footage
 
