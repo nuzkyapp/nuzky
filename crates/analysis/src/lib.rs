@@ -11,6 +11,7 @@ mod emphasis;
 mod false_starts;
 mod fillers;
 mod ggml;
+mod moment_words;
 mod moments;
 mod phrasing;
 mod restarts;

@@ -761,10 +761,11 @@ fn sentences(words: &[TimelineWord], spoken: Spoken) -> Vec<Sentence> {
             k += 1;
         }
         // Inside the sentence a word such as "jakoby" must be set apart before it too: "what it's
-        // like." and "I'd um like, if possible" are not fillers.
+        // like." and "I'd um like, if possible" are not fillers, nor is the name in "ASUS Eee PC".
         let mut inner: Vec<[usize; 2]> = Vec::new();
         for j in k + 1..=i {
-            if is_filler(words, j, i, spoken) && (spoken.sound(&words[j]) || set_apart(words, j - 1)) {
+            let named = words[j].text.trim_start().starts_with(char::is_uppercase);
+            if is_filler(words, j, i, spoken) && (spoken.sound(&words[j]) && !named || set_apart(words, j - 1)) {
                 match inner.last_mut() {
                     Some(run) if run[1] + 1 == j => run[1] = j,
                     _ => inner.push([j, j]),

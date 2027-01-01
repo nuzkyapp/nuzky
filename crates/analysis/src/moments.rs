@@ -2,8 +2,8 @@
 //! AI: whole sentences whose opening needs nothing said before it, that start where the topic turns, are said livelier
 //! than the speaker around them and end where a thought does. It does not know what the words mean.
 //!
-//! Czech and English have lists of words that open a sentence well or badly. Any other language is judged by what needs
-//! none: question marks, digits, capitals, pauses, which words come back and how it is said. The same words and sound
+//! The languages of `moment_words` have lists of words that open a sentence well or badly. Any other is judged by what
+//! needs none: question marks, digits, capitals, pauses, which words come back and how it is said. The same words and sound
 //! always give the same moments.
 
 use std::collections::{HashMap, HashSet};
@@ -12,6 +12,7 @@ use nuzky_engine::speech::TimelineWord;
 
 use crate::{
     emphasis::Energy,
+    moment_words::{self, Lists},
     phrasing::{Language, closed, core},
     retakes::{Retakes, Review, STOPS_SHORT, TRAILS_OFF, retakes, token},
     sentence_case::finishes,
@@ -48,61 +49,7 @@ const REACTION_BELOW_DB: f64 = 12.0;
 /// And this far above the pauses of the recording, so music or noise under all of it is none.
 const REACTION_ABOVE_PAUSES_DB: f64 = 9.0;
 
-/// The words of a language that open or end a moment well or badly, as `core` writes them. Languages stay apart: the
-/// Czech "i" and "a" continue a sentence, the English ones open it.
-struct Lists {
-    /// Words that continue what was said before.
-    continues: &'static str,
-    /// Words that point at something said before.
-    points_back: &'static str,
-    /// People and things a first sentence speaks of as known already, wherever in it they stand.
-    known_already: &'static str,
-    /// Openings that only clear the throat.
-    throat: &'static str,
-    viewer: &'static str,
-    /// Phrases, parted by "|", whose "you" speaks to nobody.
-    to_nobody: &'static str,
-    /// Last words of a question that only asks for a nod: "It costs more, right?"
-    nods: &'static str,
-    /// Phrases no moment needs: greetings, thanks, requests to subscribe and what recognition makes up over silence.
-    housekeeping: &'static str,
-}
-
-const ENGLISH: Lists = Lists {
-    continues: "and but or because which then also nor yet though although whereas while therefore thus hence however \
-                otherwise plus anyway anyways besides either neither like",
-    points_back: "he she it they him them her his its their that this these those it's that's he's she's they're there's \
-                  such both",
-    known_already: "he she him her his they them their",
-    throat: "so well okay ok right yeah yes no um uh now alright",
-    viewer: "you your you're you've you'll yours yourself",
-    to_nobody: "you know|you see|thank you",
-    nods: "right okay ok yeah huh correct no",
-    housekeeping: "welcome to|welcome back|good morning|good afternoon|good evening|hello everyone|hi everyone|\
-                   thank you very much|thank you so much|thank you all|thanks for watching|thank you for coming|\
-                   thanks for listening|thank you for having|see you next|next question|any questions|\
-                   one more question|last question|subscribe|sponsored|sponsor|patreon|newsletter|subtitles by",
-};
-
-const CZECH: Lists = Lists {
-    continues: "a ale nebo protože který která které kteří pak potom takže tudíž proto však jenže jenomže přitom navíc \
-                taky také zároveň dále ani neboli čili což zatímco přestože ačkoli nicméně každopádně jinak i \
-                respektive totiž aby že když",
-    points_back: "on ona ono oni ony ho jeho jejich ji ní něj něm nich jim mu to ten ta ti ty toto tohle tento tahle \
-                  tenhle tyhle tím tom toho tomu tam takový taková takové oba obě",
-    known_already: "jeho jejich ho mu ji jí jim jemu němu něho něm nich nimi",
-    throat: "no tak takže ano ne jo jasně dobře dobrý hm ehm prostě vlastně jako",
-    viewer: "ty tě tobě ti tvůj tvoje vy vás vám vámi váš vaše vaši",
-    to_nobody: "víte co|víš co|jak víte|jak vidíte",
-    nods: "že jo ne viď viďte není",
-    housekeeping: "dobrý den|dobré ráno|dobré odpoledne|dobrý večer|vítejte|vítám vás|ahoj všichni|\
-                   děkuji za pozornost|děkuju za pozornost|díky za pozornost|děkuji vám|děkuju vám|moc děkuji|\
-                   moc děkuju|děkuju moc|děkuji moc|moc díky|díky moc|na shledanou|nashledanou|odběr|odebírejte|\
-                   sponzor|nějaké dotazy|nějaké otázky|nějaký dotaz|otázky prosím|máte někdo|další dotaz|\
-                   titulky vytvořil",
-};
-
-/// Czech words ending like a verb said to the viewer ("víte", "představte") that are none.
+/// Czech and Slovak words ending like a verb said to the viewer ("víte", "představte") that are none.
 const NOT_TO_VIEWER: &str = "kte minute";
 /// Recognition this unsure of the words of a moment often wrote others than were said, unless it is no surer of the rest
 /// of the recording, as in a language it knows less.
@@ -183,10 +130,10 @@ fn pick(
     if words.is_empty() {
         return Vec::new();
     }
-    let language = spoken(words, languages);
+    let (language, lists) = spoken(words, languages);
     let stops = words.iter().filter(|w| stops(&w.text, language)).count();
     let by_stops = by_stops && stops * WORDS_PER_STOP >= words.len();
-    let sentences = judge(words, energy, found, language, by_stops);
+    let sentences = judge(words, energy, found, (language, lists), by_stops);
     // How long the words up to each one play once pauses are shortened, and how long the pauses were.
     let mut played = vec![0; words.len() + 1];
     let mut silent = vec![0; words.len() + 1];
@@ -288,19 +235,22 @@ fn says_once(words: &[TimelineWord], languages: &HashMap<String, String>) -> boo
     found.groups.is_empty() && !found.review.iter().any(long)
 }
 
-/// The language whose lists of words fit all of `words`: the one recognised, else the one they look like. Slovak shares
-/// enough of them with Czech.
-fn spoken(words: &[TimelineWord], languages: &HashMap<String, String>) -> Language {
+/// The language all of `words` were recognised in, else the one they look like, and its lists of words.
+fn spoken(words: &[TimelineWord], languages: &HashMap<String, String>) -> (Language, Option<&'static Lists>) {
     let mut heard = words.iter().map(|w| languages.get(&w.asset_id).map(String::as_str));
-    let first = heard.next().flatten();
-    if first.is_none() || !heard.all(|l| l == first) {
-        return Language::of(words.iter().map(|w| w.text.as_str()));
-    }
-    match first {
+    let code = heard.next().flatten().filter(|&first| heard.all(|language| language == Some(first)));
+    let language = match code {
+        None => Language::of(words.iter().map(|w| w.text.as_str())),
         Some("en") => Language::English,
         Some("cs" | "sk") => Language::Czech,
-        _ => Language::Other,
-    }
+        Some(_) => Language::Other,
+    };
+    let code = code.or(match language {
+        Language::English => Some("en"),
+        Language::Czech => Some("cs"),
+        Language::Other => None,
+    });
+    (language, code.and_then(moment_words::of))
 }
 
 /// 1 for the best lengths, less towards the shortest and the longest.
@@ -343,7 +293,7 @@ fn judge(
     words: &[TimelineWord],
     energy: &SpeechEnergy,
     found: &Retakes,
-    language: Language,
+    (language, lists): (Language, Option<&Lists>),
     by_stops: bool,
 ) -> Vec<Sentence> {
     let mut spans = Vec::new();
@@ -377,14 +327,13 @@ fn judge(
         let text = &words[spans[s].0].text;
         by_stops && text.chars().find(|c| c.is_alphanumeric()).is_some_and(char::is_lowercase)
     };
-    let lists = match language {
-        Language::English => Some(&ENGLISH),
-        Language::Czech => Some(&CZECH),
-        Language::Other => None,
-    };
     let has = |of: fn(&Lists) -> &'static str, word: &str| lists.is_some_and(|l| is_in(of(l), word));
-    let continues =
-        |s: usize| starts_small(s) || said[s].iter().find(|w| !w.is_empty()).is_some_and(|w| has(|l| l.continues, w));
+    let question = |s: usize| closed(&words[spans[s].1].text).ends_with(['?', '？', '؟']);
+    let continues = |s: usize| {
+        let opens = said[s].iter().find(|w| !w.is_empty());
+        let joins = |w: &String| has(|l| l.continues, w) || has(|l| l.relative, w) && !question(s);
+        starts_small(s) || opens.is_some_and(joins)
+    };
     spans
         .iter()
         .enumerate()
@@ -398,7 +347,7 @@ fn judge(
                 && (from + 1..=to).any(|i| i + 2 >= to && words[i - 1].text.trim_end().ends_with(','));
             let asks = closed(&words[to].text).ends_with(['?', '？', '؟']) && !nods;
             let digits = |w: &str| w.contains(|c: char| c.is_numeric());
-            let number = heard.iter().take(12).any(|w| digits(w) || language.is_number(w));
+            let number = heard.iter().take(12).any(|w| digits(w) || language.is_number(w) || has(|l| l.numbers, w));
             let czech = |w: &str| {
                 language == Language::Czech && w.chars().count() >= 4 && w.ends_with("te") && !is_in(NOT_TO_VIEWER, w)
             };
@@ -647,7 +596,14 @@ mod tests {
             "Ein Trainer in Hamburg hat Anfänger ein Jahr lang gemessen und die Langsamen blieben dabei.",
             "Laufen Sie so langsam, dass Reden leicht fällt, dann hält die Gewohnheit lange an.",
         ];
-        for (code, sentences) in [("en", &english[..]), ("de", &german[..])] {
+        // "Perché" is "why" here, and "because" without the question mark.
+        let italian = [
+            "Perché quasi tutti smettono di correre dopo tre settimane?",
+            "Molti partono troppo forte e le ginocchia fanno male dopo pochi giorni.",
+            "Un allenatore di Milano ha misurato i principianti per un anno e i lenti sono rimasti.",
+            "Correte così piano che parlare diventa facile e l'abitudine dura a lungo.",
+        ];
+        for (code, sentences) in [("en", &english[..]), ("de", &german[..]), ("it", &italian[..])] {
             let words = say(sentences);
             let languages = HashMap::from([("talk".to_owned(), code.to_owned())]);
             let found = retakes(&words, &languages);
@@ -661,7 +617,8 @@ mod tests {
                 let knives = (moment.from..=moment.to).filter(|&i| text(i) == "knife").count();
                 assert!(knives < 2, "{code} {moment:?}");
             }
-            assert_eq!(words[picked[0].from].text, if code == "en" { "Do" } else { "Wissen" });
+            let opening = HashMap::from([("en", "Do"), ("de", "Wissen"), ("it", "Perché")])[code];
+            assert_eq!(words[picked[0].from].text, opening);
         }
         // "I" and "A" continue a sentence in Czech and open one in English.
         let words = say(&[
