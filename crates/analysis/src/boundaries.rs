@@ -82,10 +82,9 @@ pub(crate) fn refine_words(words: &mut [Word], samples: &[f32], measured: &[bool
         // A pause wins; a shorter quiet run may be a consonant's closure, so only one right at
         // the estimate counts.
         let gap = if let Some(longest) = pauses.iter().max_by_key(|r| (r.1 - r.0, -distance(r), -r.0)) {
-            // A click or a breath parts a long silence into several pauses, so each word goes to its own.
-            let end = left.map_or(longest.0, |l| nearest(pauses.iter().map(|p| p.0), l.1));
-            let start = right.map_or(longest.1, |r| nearest(pauses.iter().map(|p| p.1), r.0));
-            if end <= start { (end, start) } else { *longest }
+            let end = left.map_or(longest.0, |l| own_pause_edge(&pauses, l.1, |p| p.0));
+            let start = right.map_or(longest.1, |r| own_pause_edge(&pauses, r.0, |p| p.1));
+            if end <= start && longest_sound(&runs, end, start) < PAUSE_US { (end, start) } else { *longest }
         } else if let Some(run) = runs
             .iter()
             .filter(|r| r.1 - r.0 >= QUIET_RUN_US && distance(r) <= NUDGE_US)
@@ -108,10 +107,22 @@ pub(crate) fn refine_words(words: &mut [Word], samples: &[f32], measured: &[bool
     }
 }
 
-/// The edge nearest to `estimate`, or the estimate when none is in reach.
-fn nearest(edges: impl Iterator<Item = i64>, estimate: i64) -> i64 {
-    let reachable = edges.filter(|edge| (edge - estimate).abs() <= REACH_US);
-    reachable.min_by_key(|edge| (edge - estimate).abs()).unwrap_or(estimate)
+/// The `edge` of the pause a word's estimate lies in or has in reach, the nearest one, or the estimate without any: clicks
+/// and breaths part a long silence into several pauses, and the longest may be seconds from the word.
+fn own_pause_edge(pauses: &[(i64, i64)], estimate: i64, edge: impl Fn(&(i64, i64)) -> i64) -> i64 {
+    let near = |p: &&(i64, i64)| (p.0..=p.1).contains(&estimate) || (edge(p) - estimate).abs() <= REACH_US;
+    pauses.iter().filter(near).map(&edge).min_by_key(|e| (e - estimate).abs()).unwrap_or(estimate)
+}
+
+/// How long the longest sound between the quiet `runs` lasts in `from..to`. One as long as a pause may be speech that
+/// recognition missed, which a gap between two words would give away to be cut.
+fn longest_sound(runs: &[(i64, i64)], from: i64, to: i64) -> i64 {
+    let (mut longest, mut at) = (0, from);
+    for run in runs.iter().filter(|r| r.1 > from && r.0 < to) {
+        longest = longest.max(run.0 - at);
+        at = at.max(run.1);
+    }
+    longest.max(to - at)
 }
 
 /// Measures `words` in the sound of `asset`, from its PCM cache, which recognition has just used:
@@ -138,7 +149,8 @@ pub fn align_to_sound(
 }
 
 /// Lets each word of a service that times them well itself go on while its sound does, in the sound of `asset`. Where that
-/// leaves no pause to the next word, such as around an "eh" in a hall that echoes, both keep the times they came with.
+/// leaves no pause to the next word, such as around an "eh" in a hall that echoes, both keep the times they came with, and
+/// so do the start of the first word and the end of the last.
 pub fn follow_to_pauses(words: &mut [Word], asset: &Asset, cache: &Path, cancelled: impl Fn() -> bool) -> Result<()> {
     let pcm = open_pcm(asset, cache, &cancelled)?;
     grow_to_pauses(words, pcm.samples());
@@ -147,7 +159,10 @@ pub fn follow_to_pauses(words: &mut [Word], asset: &Asset, cache: &Path, cancell
 
 fn grow_to_pauses(words: &mut [Word], samples: &[f32]) {
     let given = words.to_vec();
+    let (Some(first), Some(last)) = (given.first(), given.last()) else { return };
     refine_words(words, samples, &vec![true; words.len()]);
+    words[0].start_us = first.start_us;
+    words[given.len() - 1].end_us = last.end_us;
     for i in 1..words.len() {
         let (end, start) = (words[i - 1].end_us, words[i].start_us);
         let grown = (end - given[i - 1].end_us).max(given[i].start_us - start);
@@ -392,6 +407,14 @@ mod tests {
     }
 
     #[test]
+    fn speech_no_one_recognised_never_becomes_a_pause() {
+        let samples = recording(4.0, &[(0.1, 0.6), (1.0, 2.0), (2.3, 3.0)]);
+        let mut words = vec![word(0.1, 0.62, "teplotu."), word(2.28, 3.0, "ale")];
+        align_words(&mut words, &samples);
+        assert!(near(words[0].end_us, 0.6) && near(words[1].start_us, 1.0), "{words:?}");
+    }
+
+    #[test]
     fn edges_of_speech_follow_the_sound_and_stay_put_without_a_pause() {
         let samples = recording(3.0, &[(0.4, 1.0), (2.0, 3.0)]);
         let mut words = vec![word(0.25, 1.15, "a"), word(2.1, 3.0, "b")];
@@ -450,6 +473,7 @@ mod tests {
         refine_words(&mut words, &samples, &[true, false]);
         assert!(near(words[0].end_us, 0.6), "{words:?}");
     }
+
     #[test]
     fn a_well_timed_word_grows_only_where_a_pause_stays() {
         let samples = recording(4.0, &[(0.2, 0.8), (1.4, 3.2)]);
