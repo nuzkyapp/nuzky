@@ -5,6 +5,8 @@ import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Linking, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { useSides } from '../src/layout';
+import { EdgeButtons } from '../src/Screen';
 import { LARGE_TEXT, color, font } from '../src/theme';
 import { Button, GlassButton } from '../src/ui';
 
@@ -14,6 +16,7 @@ const isCode = (text: string) => /\/link#[\w-]{43}$/.test(text) || /^nuzky:\/\/l
 export default function Scan() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const sides = useSides();
   const [permission, ask] = useCameraPermissions();
   const [other, setOther] = useState(false);
   const read = useRef(false);
@@ -36,9 +39,11 @@ export default function Scan() {
       ) : (
         !permission && <ActivityIndicator color={color.muted} style={styles.waiting} />
       )}
-      {permission?.granted && <View pointerEvents="none" style={styles.frame} />}
-      <GlassButton Icon={X} label="Close" onPress={() => router.back()} style={[styles.close, { top: insets.top + 8 }]} />
-      <View style={[styles.words, { paddingBottom: insets.bottom + 28 }]}>
+      {permission?.granted && <View pointerEvents="none" style={[styles.frame, { marginLeft: sides.left, marginRight: sides.right }]} />}
+      <EdgeButtons>
+        <GlassButton Icon={X} label="Close" onPress={() => router.back()} style={[styles.close, { top: insets.top + 8 }]} />
+      </EdgeButtons>
+      <View style={[styles.words, { paddingLeft: 24 + sides.left, paddingRight: 24 + sides.right, paddingBottom: insets.bottom + 28 }]}>
         <Text accessibilityRole="header" maxFontSizeMultiplier={LARGE_TEXT} style={styles.title}>
           {permission && !permission.granted ? 'Nuzky needs the camera to read the code' : 'Scan the code on your computer'}
         </Text>
@@ -60,7 +65,7 @@ const styles = StyleSheet.create({
   waiting: { ...StyleSheet.absoluteFill },
   close: { position: 'absolute', left: 16 },
   frame: { position: 'absolute', alignSelf: 'center', top: '24%', width: 250, height: 250, borderRadius: 32, borderWidth: 3, borderColor: '#ffffffd9' },
-  words: { gap: 8, paddingTop: 48, paddingHorizontal: 24, backgroundImage: 'linear-gradient(180deg, #00000000 0%, #000000c0 40%)' },
+  words: { gap: 8, paddingTop: 48, backgroundImage: 'linear-gradient(180deg, #00000000 0%, #000000c0 40%)' },
   title: { color: color.fg, fontFamily: font.bold, fontSize: 24, letterSpacing: -0.4 },
   text: { color: '#d5d5da', fontFamily: font.regular, fontSize: 16, lineHeight: 22, marginBottom: 8 },
 });

@@ -194,7 +194,7 @@ A person in a team shares templates, images, sounds, a style, fonts and filters 
 - Memory and heat: when the phone runs short of memory, Nuzky drops the renderers it keeps between pictures. While the phone is hot, jobs other than downloads rest between their steps and a message says so. What the video shows for the AI (`map` in get_transcript, see What the video shows in `docs/AI-ARCHITECTURE.md`) is found on the phone as on the desktop, only while an answer runs: it rests in the heat too, waits in the background where iOS takes the GPU, stops when the answer ends or the user stops it, and keeps every look, so the next message or the next start goes on from there. Pictures are put in words, and the writing in them read, only with the scene model on the phone (nothing is downloaded for it), 5 GB of memory or more and none reported short in the last ten minutes; otherwise the map has the views, changes, faults and, with the face models, faces and free places, and says what is missing. The Most accurate captions model needs a phone with 6 GB of memory and says so on others, until its memory is measured on an iPhone with 4 GB ([how](../docs/research/2027-01-01-phone-memory.md)). Every recognition notes in the log, which a report shows, the most memory the app held and how much the system allows it.
 - Large text: text grows with the system's size, up to 1.2 times in places of a fixed height (`FIXED_TEXT` in `src/theme.ts`): bars, tabs, chips, the last project on Home, the dock and the timeline, and up to 1.6 times in the titles of screens, the names in tiles and the labels of buttons (`LARGE_TEXT`), which have only their width. With text that large the projects stand two in a row, and the last project's name grows as titles do, with Continue under it across the screen.
 - Screen readers: a swipe up or down moves a slider by its step and a trim handle by a frame. Swipes in a row on a slider row, Volume, Crop or a trim handle are one undo step; on Speed and a transition's length each is one. With Reduce Motion the loops stand still.
-- Layout: left to right on every phone, as Nuzky is in English only. The editor turns with the phone unless the system's rotation lock is on; the other screens stay upright.
+- Layout: left to right on every phone, as Nuzky is in English only. The editor turns with the phone unless the system's rotation lock is on; the other screens stay upright, except on a window with the controls at its side or a tall one wide enough for two (see Windows with the controls at the side).
 
 ## Export
 
@@ -220,7 +220,38 @@ HDR is 10-bit HEVC in HLG, as the desktop writes it, from VideoToolbox or MediaC
 - The desktop's logic that needs neither Tauri nor a page is in `src/lib` at the root (`project.ts`, `moves.ts`, `reelRules.ts`, `splitScreen.ts`, `layoutParts.ts`, `coverParts.ts`, `hit.ts`, `time.ts` and others), and the phone imports it from there; `metro.config.js` bundles it with `assets/presets` and `assets/effects`. A desktop file the phone imports must not import Tauri, the store or the DOM.
 - `src/editor/`: the editor's parts. `state.ts` holds the open panel and the selected clip, `tools.tsx` the dock's tools and each selected item's tools, `panels/` their panels, `Timeline.tsx` and `timeline/` the timeline, `LayerGestures.tsx` the fingers on the preview, with `placing.tsx` how they move a layer there and on a cover, `cover/` the cover editor's state, picture and tools, `clipActions.ts` what is done to one clip or several, and `controls.tsx` the sliders, switches and tiles that change them. A new tool is one entry there and one panel file; a tool for picked clips is one in `panels/Pick.tsx`.
 - `src/editor/export/`: the export screen. `exporting.ts` holds what is chosen and runs one export at a time, `Exports.tsx` shows its screens and notices over the editor, `Video.tsx`, `Recap.tsx` and `Timeline.tsx` the settings of each kind in the frame of `Frame.tsx`. What the settings can be and what they start from is the desktop's `src/lib/exportOptions.ts` and `timelineFormats.ts`; the engine's side is `crates/mobile/src/export.rs`.
+- `src/layout.tsx`, `src/Rail.tsx`, `src/Screen.tsx`: how a window is laid out, the edge with the controls, and the frame of every screen.
 - `src/theme.ts`, `src/Glass.tsx`, `src/ui.tsx`, `src/components/`: the tokens, the glass and the shared parts (buttons, the nav bar, the sheet header, rows, toggles, segmented controls, the error notice).
+
+## Windows with the controls at the side
+
+iPhone Duo keeps its status bar and its controls at one side. `layoutOf` in `src/layout.tsx` chooses by the window and its safe areas, on iOS only; in `phone` nothing differs from other phones. The design is `docs/design/iphone-duo/` on the `docs/iphone-duo-design` branch. Sizes are in points.
+
+| Layout | When | On iPhone Duo |
+|---|---|---|
+| `page` | upright, with a safe area at one side only | closed, or beside another app |
+| `sideways` | wider than tall, with a safe area at one side only | closed and turned |
+| `pages` | at least 840 × 600 | open |
+| `stacked` | at least 600 wide and taller than wide | open and upright, also on a table |
+| `phone` | everything else, also a phone held sideways, which has a safe area at both sides | |
+
+- The edge (`Rail`) is 84 wide, at the side where the system keeps its status bar: round 48 pt buttons under the status bar and a glass capsule at its lower end, each tool 44 × 50 with a 20 pt icon over a 9.5 pt label. What does not fit is behind More. A selected clip swaps the capsule for its own tools, with Delete as a round button under it.
+- A screen gets its place from `Screen` (`src/Screen.tsx`), which both navigators put around each: beside the edge with the controls, and on two pages on the right one. Sheets are the system's and have no frame. The content measures itself by `useRoom`, not by the window, and its safe areas are those of its place.
+- The round buttons of a bar (`left` and `right` of `NavBar`, `TitleRow`, or anything in `EdgeButtons`) go to the edge under the status bar; a button with words (`action`) stays in the bar. On two pages the title stands on the empty left one, in the large title's type.
+- A screen that shows a picture or the library beside its controls uses both pages: New project, the shots of a template, a moment being trimmed, the cover, the export and what it made, and the versions of the agents. On one page lying down the picture is at the left too. In a tall window it ends above the fold and the buttons start under it.
+- Nothing to press lies within 20 pt of the middle of two pages or of a tall window. What scrolls may cross it.
+- The parts of a screen move by their styles between these layouts and are never mounted again. Notices and messages lie on one page (`useSides`).
+
+The editor lays itself out. `src/editor/places.ts` has the place of every part:
+
+- `page`: the name, the video, Play and the timeline, one under another. An open panel takes the lower part, and a 38 pt strip of the main track stays over it.
+- `sideways`: a vertical or 4:5 video stands at the left with Play and the timeline beside it; a wide one lies over the timeline. A panel stands beside the video.
+- `pages`: the video has the left page, and the panel, Play and the timeline the right one. With nothing open Project stands in the panel's place. A wide video spans both pages over a timeline of the full width until a panel opens or the phone is half-folded. The Transcript has the whole right page.
+- `stacked`: the video is over the fold and everything to press under it, except Back and Export; the tools lie along the bottom. While a voiceover is recorded its script stands in 28 pt beside a vertical video.
+- `PagedEditor` draws all four as one tree whose parts only change their frames, so no change of the layout mounts a panel anew. Keep it so: a part that moves to another parent loses its tab, its typed words or its take. A panel measures its `PanelSlot` and a screen its `useRoom()`, never the window.
+- While the keyboard is up the panel stands right over it and Play and the timeline are away, except on two pages.
+- The hinge comes from `UIHingeInteraction` (iOS 27.1) as the engine's event `hinge` (`ios/Hinge.swift`), so the app builds with Xcode 27.1 or later.
+- The intro is drawn for a phone: its steps have the right page, or the page beside the edge.
 
 ## Shared parts
 
@@ -278,28 +309,6 @@ Frames N3 to N6 of the cinematic mockups. Where they differ from `DESIGN.md`, th
 - Look and Effects tiles (`TileRow` in `src/editor/Tiles.tsx`): 58 × 76 pt with 8 pt corners, the middle of the frame, a 2 pt `accent` ring on the chosen one and an 11 medium name under it, `fg` on the chosen one and `muted` on the others. Transition and Animation tiles have the frame's shape instead, 72 × 128 pt in 9:16 and 128 × 72 in 16:9. An effect the clip has carries an 18 pt `accentStrong` check in the corner. Import and All 17 are dashed white 16 % with a `muted` icon.
 - Compare: a 2 pt `fg` line with a dark edge and a round 32 pt `fg` handle with a black double arrow, and Before and After in 11 medium on black 60 % chips at the top corners, each hidden once its side is narrower than a fifth of the frame.
 - AI sheet: glass in `#1c1c20` at 90 %, 40 pt corners, 8 pt from the screen's edges. A grabber, the agent's name in 17 semibold with a `muted` chevron (without an account, the AI that would edit, over one primary Set up AI and no message field), Past chats and New chat at the head's right, the thread fading out under it, the request in a `raised` bubble, and the turn's steps in one white 4 % card with white 7 % lines between rows: done is an `ok` check on `ok` 15 %, running an `accent` ring turning with its title semibold, failed a `danger` cross, stopped an empty ring with a `muted` title, and a count at the right in mono. The same step several times in a row is one row, and once the AI has answered after them the steps fold into "5 steps". Runs, files, questions and errors are cards of the same white 4 % with 34 pt capsules, the main one `accentStrong`. Chips over the field are white 6 % and 32 pt tall, the frame's chosen (`accentTint` with its icon in `accent`). Several agents have a track of tabs under the head, white 6 % with 14 pt corners, 36 pt tabs and the open one on white 15 %, each with a 14 pt state: an `accent` ring at work, a `muted` clock while it waits, an `ok` check, a `warn` triangle at a limit, a `danger` one after an error. The bar over the field is white 6 % too, with a white 10 % Stop capsule. While the AI holds the project, the meta line under the name is an `accent` dot and "Claude is editing", with the name of the AI that edits, and Export and Undo/Redo are at 40 %.
-
-## Wide and folding screens
-
-`src/layout.tsx` chooses the layout by the window and its safe areas, on iOS only; `src/editor/places.ts` has the place of every part of the editor in it, and `src/Rail.tsx` the edge with the controls. The design is `docs/design/iphone-duo/` on the `docs/iphone-duo-design` branch. Every size below is in points.
-
-| Layout | When | On iPhone Duo |
-|---|---|---|
-| `page` | upright, with a safe area at one side only | closed, or beside another app |
-| `sideways` | wider than tall, with a safe area at one side only | closed and turned |
-| `pages` | at least 840 × 600 | open |
-| `stacked` | at least 600 wide and taller than wide | open and upright, also on a table |
-| `phone` | everything else, also a phone held sideways, which has a safe area at both sides | |
-
-- The edge (`Rail`) is 84 wide, at the side where the system keeps its status bar: round 48 pt buttons under the status bar and a glass capsule at its lower end, each tool 44 × 50 with a 20 pt icon over a 9.5 pt label. What does not fit is behind More. A selected clip swaps the capsule for its own tools, with Delete as a round button under it.
-- `page`: the name, the video, Play and the timeline, one under another. An open panel takes the lower part, and a 38 pt strip of the main track stays over it.
-- `sideways`: a vertical or 4:5 video stands at the left with Play and the timeline beside it; a wide one lies over the timeline. A panel stands beside the video.
-- `pages`: the video has the left page, and the panel, Play and the timeline the right one. With nothing open Project stands in the panel's place. A wide video spans both pages over a timeline of the full width until a panel opens or the phone is half-folded. The Transcript has the whole right page.
-- `stacked`: the video is over the fold and everything to press under it, except Back and Export; the tools lie along the bottom. While a voiceover is recorded its script stands in 28 pt beside a vertical video.
-- `PagedEditor` draws all four as one tree whose parts only change their frames, so no change of the layout mounts a panel anew. Keep it so: a part that moves to another parent loses its tab, its typed words or its take. A panel measures its `PanelSlot` and a screen its `useRoom()`, never the window.
-- While the keyboard is up the panel stands right over it and Play and the timeline are away, except on two pages.
-- The hinge comes from `UIHingeInteraction` (iOS 27.1) as the engine's event `hinge` (`ios/Hinge.swift`), so the app builds with Xcode 27.1 or later.
-- The intro is drawn for a phone: its steps have the right page, or the page beside the edge.
 
 ## Licences
 

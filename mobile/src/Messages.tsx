@@ -1,11 +1,12 @@
 import { usePathname } from 'expo-router';
 import { CircleAlert, Info, X } from 'lucide-react-native';
 import { useEffect } from 'react';
-import { Platform, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { FullWindowOverlay } from 'react-native-screens';
 
 import { useEngine, type Offer } from './engine';
+import { useRoom, useSides } from './layout';
 import { useKeyboardHeight } from './phone';
 import { color, font } from './theme';
 import type { Snapshot } from './types';
@@ -79,7 +80,10 @@ function useBottom(teamShown: boolean): number | null {
 /** The app's messages, over every screen and sheet: they go by themselves unless they tell of a state that lasts. */
 export function MessageHost({ teamShown = false }: { /** Home shows a team, whose screen then stands in the place of Style. */ teamShown?: boolean }) {
   const insets = useSafeAreaInsets();
-  const { width } = useWindowDimensions();
+  const { width } = useRoom();
+  const sides = useSides();
+  const left = Math.max(insets.left, sides.left) + SIDE;
+  const right = Math.max(insets.right, sides.right) + SIDE;
   const bottom = useBottom(teamShown);
   const error = useEngine((s) => s.error);
   const info = useEngine((s) => s.info);
@@ -98,9 +102,9 @@ export function MessageHost({ teamShown = false }: { /** Home shows a team, whos
   }, [info, offer, stays]);
   if (!error && !info) return null;
   // Yoga measures a centred row by its own limit alone, so the limit is the room there is.
-  const maxWidth = Math.min(WIDEST, width - insets.left - insets.right - 2 * SIDE);
+  const maxWidth = Math.min(WIDEST, width - left - right);
   const messages = (
-    <View pointerEvents="box-none" style={[styles.host, { ...(bottom === null ? { top: insets.top + 50 } : { bottom }), left: insets.left + SIDE, right: insets.right + SIDE }]}>
+    <View pointerEvents="box-none" style={[styles.host, { ...(bottom === null ? { top: insets.top + 50 } : { bottom }), left, right }]}>
       {error && <Message key={error} text={error} maxWidth={maxWidth} failed onClose={() => useEngine.setState({ error: null })} />}
       {info && <Message key={info} text={info} maxWidth={maxWidth} offer={offer} onClose={forget} />}
     </View>

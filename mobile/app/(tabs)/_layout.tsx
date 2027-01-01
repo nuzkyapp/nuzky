@@ -5,6 +5,9 @@ import { Keyboard, Platform, Pressable, StyleSheet, Text, View, useWindowDimensi
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Glass } from '../../src/Glass';
+import { hasRail, useLayout } from '../../src/layout';
+import { Rail, RailButton, RailCapsule, ToolFace } from '../../src/Rail';
+import { HandedButtons, Screen, createHanded } from '../../src/Screen';
 import { FIXED_TEXT, color, font } from '../../src/theme';
 import { useShownTeam } from '../../src/teams';
 import { GlassButton } from '../../src/ui';
@@ -18,9 +21,19 @@ const TABS = [
 /** Stands in the place of Style while Home shows a team. */
 const TEAM = { name: 'style', label: 'Team', Icon: House } as const;
 
+/** What each tab hands over for the edge with the controls, which the tab bar draws for them all. */
+const HANDED = Object.fromEntries([...TABS.map(({ name }) => name), 'search'].map((name) => [name, createHanded()]));
+
 export default function TabsLayout() {
   return (
-    <Tabs tabBar={(props) => <TabBar {...props} />} screenOptions={{ headerShown: false, sceneStyle: { backgroundColor: color.bg } }}>
+    <Tabs
+      tabBar={(props) => <TabBar {...props} />}
+      screenOptions={{ headerShown: false, sceneStyle: { backgroundColor: color.bg } }}
+      screenLayout={({ route, children }) => (
+        <Screen uses={route.name === 'index' ? 'window' : 'page'} handed={HANDED[route.name]}>
+          {children}
+        </Screen>
+      )}>
       {TABS.map((tab) => (
         <Tabs.Screen key={tab.name} name={tab.name} options={{ title: tab.label }} />
       ))}
@@ -34,6 +47,7 @@ function TabBar({ state, emitter, navigateToTab }: BottomTabBarProps) {
   const typing = useKeyboardShown();
   const team = useShownTeam();
   const tabs = TABS.map((tab) => (team && tab.name === TEAM.name ? TEAM : tab));
+  const rail = hasRail(useLayout());
   const window = useWindowDimensions();
   const tabWidth = (window.width - 2 * EDGE - SEARCH - GAP - 2 * INSET - (TABS.length - 1) * 2) / TABS.length;
   const current = state.routes[state.index]?.name;
@@ -46,6 +60,31 @@ function TabBar({ state, emitter, navigateToTab }: BottomTabBarProps) {
   };
 
   if (typing) return null;
+  if (rail)
+    return (
+      <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>
+        <Rail
+          low={
+            <RailCapsule>
+              <View accessibilityRole="tablist">
+                {tabs.map(({ name, label, Icon }) => (
+                  <ToolFace key={name} role="tab" Icon={Icon} label={label} open={current === name} onPress={() => go(name)} />
+                ))}
+              </View>
+            </RailCapsule>
+          }>
+          <HandedButtons handed={HANDED[current]} to={0} />
+          <RailButton
+            Icon={Search}
+            label="Search projects"
+            selected={current === 'search'}
+            tint={current === 'search' ? color.accent : color.fg}
+            onPress={() => go('search')}
+          />
+          <HandedButtons handed={HANDED[current]} from={0} />
+        </Rail>
+      </View>
+    );
   return (
     <View pointerEvents="box-none" style={[styles.bar, { bottom: Math.max(insets.bottom, 16) }]}>
       <Glass radius={31} fill style={styles.capsule}>

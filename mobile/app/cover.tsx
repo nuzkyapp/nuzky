@@ -21,7 +21,10 @@ import { PanelTabs } from '../src/editor/parts';
 import { projectDuration, useLock } from '../src/editor/state';
 import { call, latestJob, message, redo, sessionEpoch, undo, useEngine, type Step } from '../src/engine';
 import { Glass } from '../src/Glass';
+import { hasRail, leftPageOf, rightPage, useRoom, useWhole } from '../src/layout';
 import { say } from '../src/Messages';
+import { RailCapsule, ToolFace } from '../src/Rail';
+import { EdgeButtons, Screen } from '../src/Screen';
 import { FIXED_TEXT, color, font } from '../src/theme';
 import type { Job, Project } from '../src/types';
 import { GlassButton, megabytes } from '../src/ui';
@@ -54,7 +57,50 @@ export default function Cover() {
 }
 
 function Editor({ project, onBack }: { project: Project; onBack: () => void }) {
+  const tool = useCover((s) => s.tool);
+  const { cover } = useShownCover(project);
+  const done = useExport((s) => s.done);
+  return (
+    <View style={styles.screen}>
+      <View style={styles.screen} accessibilityElementsHidden={!!done} importantForAccessibility={done ? 'no-hide-descendants' : 'auto'}>
+        <Screen
+          uses="pages"
+          low={
+            <RailCapsule>
+              <View accessibilityRole="tablist">
+                {TOOLS.map(({ id, label, Icon }) => (
+                  <ToolFace key={id} role="tab" Icon={Icon} label={label} open={id === tool} onPress={() => openTool(id, cover)} />
+                ))}
+              </View>
+            </RailCapsule>
+          }>
+          <Parts project={project} onBack={onBack} />
+        </Screen>
+      </View>
+      {done && (
+        <ExportDone
+          key={done.path}
+          result={done}
+          title={project.name}
+          cover={null}
+          back="Back to the cover"
+          onBack={closeExport}
+          onKeepEditing={closeExport}
+        />
+      )}
+    </View>
+  );
+}
+
+/** The width of the tools beside the cover on one page lying down. */
+const SIDE = 340;
+
+function Parts({ project, onBack }: { project: Project; onBack: () => void }) {
   const insets = useSafeAreaInsets();
+  const room = useRoom();
+  const whole = useWhole();
+  const { layout } = whole;
+  const page = leftPageOf(whole);
   const lock = useLock();
   const run = useEngine((s) => s.snapshot?.openRunLabel);
   const format = useCover((s) => s.format);
@@ -64,20 +110,27 @@ function Editor({ project, onBack }: { project: Project; onBack: () => void }) {
   const { drawn, error, key } = useDrawnCover(cover, cuts);
   const cutting = useCutOut(drawn, () => setCuts((n) => n + 1));
   const thumbs = useStrip(project);
-  const done = useExport((s) => s.done);
+  const beside = page ?? (layout === 'sideways' ? { left: 0, top: 0, width: room.width - SIDE, height: room.height } : null);
   return (
-    <View style={styles.screen}>
-      <View style={styles.screen} accessibilityElementsHidden={!!done} importantForAccessibility={done ? 'no-hide-descendants' : 'auto'}>
-        <View style={[styles.top, { paddingTop: insets.top }]}>
+    <View
+      style={[
+        styles.screen,
+        page && rightPage(whole),
+        beside && !page && { paddingLeft: beside.width },
+      ]}>
+      <View style={[styles.top, { paddingTop: insets.top }, hasRail(layout) && styles.topAlone, page && styles.topBeside]}>
+        <EdgeButtons>
           <GlassButton Icon={ChevronLeft} label="Back to the editor" onPress={onBack} />
-          <PanelTabs
-            tabs={COVER_FORMATS.map((f) => ({ id: f.id, label: f.id === 'cover_9x16' ? f.short : 'YouTube' }))}
-            value={format}
-            onChange={showFormat}
-            label="Cover format"
-            style={styles.formats}
-          />
-          <History lock={lock} />
+        </EdgeButtons>
+        <PanelTabs
+          tabs={COVER_FORMATS.map((f) => ({ id: f.id, label: f.id === 'cover_9x16' ? f.short : 'YouTube' }))}
+          value={format}
+          onChange={showFormat}
+          label="Cover format"
+          style={styles.formats}
+        />
+        <History lock={lock} />
+        <EdgeButtons order={1}>
           <GlassButton
             Icon={ArrowUpFromLine}
             iconSize={20}
@@ -85,22 +138,31 @@ function Editor({ project, onBack }: { project: Project; onBack: () => void }) {
             reason={lock}
             onPress={() => keepTyped().then(askExport)}
           />
+        </EdgeButtons>
+      </View>
+      <View style={[styles.middle, beside && [styles.middleBeside, beside], layout === 'stacked' && styles.middleOver]}>
+        <CoverStage cover={cover} drawn={drawn} current={key} error={error} />
+        <View pointerEvents="box-none" style={styles.status}>
+          <Status cutting={cutting} />
         </View>
-        <View style={styles.middle}>
-          <CoverStage cover={cover} drawn={drawn} current={key} error={error} />
-          <View pointerEvents="box-none" style={styles.status}>
-            <Status cutting={cutting} />
-          </View>
-        </View>
-        {run && <RunPill label={run} />}
-        <View style={styles.panel}>
-          <Dimmed why={lock}>
-            {tool === 'frame' && <FrameTool project={project} cover={cover} made={made} thumbs={thumbs} />}
-            {tool === 'text' && <TextTool project={project} cover={cover} hidden={drawn?.format === format ? drawn.hidden : []} />}
-            {tool === 'image' && <ImageTool project={project} cover={cover} />}
-            {tool === 'behind' && <BehindTool cover={cover} />}
-          </Dimmed>
-        </View>
+      </View>
+      {run && <RunPill label={run} />}
+      <View
+        style={[
+          styles.panel,
+          hasRail(layout) && { paddingBottom: Math.max(insets.bottom, 8) },
+          beside && styles.panelBeside,
+          page && styles.panelPage,
+          layout === 'stacked' && { height: whole.height / 2 - 20 - 54 - Math.max(insets.bottom, 8) },
+        ]}>
+        <Dimmed why={lock}>
+          {tool === 'frame' && <FrameTool project={project} cover={cover} made={made} thumbs={thumbs} />}
+          {tool === 'text' && <TextTool project={project} cover={cover} hidden={drawn?.format === format ? drawn.hidden : []} />}
+          {tool === 'image' && <ImageTool project={project} cover={cover} />}
+          {tool === 'behind' && <BehindTool cover={cover} />}
+        </Dimmed>
+      </View>
+      {!hasRail(layout) && (
         <View accessibilityRole="tablist" style={[styles.toolbar, { paddingBottom: Math.max(insets.bottom, 8) }]}>
           {TOOLS.map(({ id, label, Icon }) => {
             const on = id === tool;
@@ -119,17 +181,6 @@ function Editor({ project, onBack }: { project: Project; onBack: () => void }) {
             );
           })}
         </View>
-      </View>
-      {done && (
-        <ExportDone
-          key={done.path}
-          result={done}
-          title={project.name}
-          cover={null}
-          back="Back to the cover"
-          onBack={closeExport}
-          onKeepEditing={closeExport}
-        />
       )}
     </View>
   );
@@ -225,6 +276,12 @@ const PANEL = 206;
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
   top: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 16, paddingBottom: 8 },
+  topAlone: { paddingTop: 8 },
+  topBeside: { paddingHorizontal: 0 },
+  middleBeside: { position: 'absolute', flex: 0 },
+  middleOver: { marginBottom: 40 },
+  panelBeside: { flex: 1, backgroundColor: 'transparent', borderTopWidth: 0 },
+  panelPage: { paddingHorizontal: 0 },
   formats: { flex: 1 },
   history: { height: 36, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 2 },
   step: { width: 40, height: 36, alignItems: 'center', justifyContent: 'center' },

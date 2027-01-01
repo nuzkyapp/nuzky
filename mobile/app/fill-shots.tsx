@@ -1,8 +1,8 @@
 import { Image } from 'expo-image';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { Images, Plus, VolumeX, X } from 'lucide-react-native';
+import { Folder, Images, Plus, VolumeX, X } from 'lucide-react-native';
 import { useEffect, useEffectEvent, useRef, useState, type ComponentRef } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { emptyShots, fillsShot } from '../../src/lib/shots';
@@ -14,6 +14,7 @@ import { changeSong, heardSongs, useMissingSongs } from '../src/editor/songs';
 import { select, useLock } from '../src/editor/state';
 import { edit, fail, leaveWork, result, seek, useEngine } from '../src/engine';
 import { Import, Stopped, type Progress } from '../src/importMedia';
+import { Region, leftPageOf, rightPage, useRoom, useWhole } from '../src/layout';
 import { discardProject, joinShownCollection } from '../src/library';
 import { say, sayWhy } from '../src/Messages';
 import { teams } from '../src/teams';
@@ -40,7 +41,11 @@ const NO_FILES = () => ({ running: null as Import | null, waiting: [] as Import[
 export default function FillShots() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const { width } = useWindowDimensions();
+  /** The library's page; the shots then have the right one. */
+  const whole = useWhole();
+  const page = leftPageOf(whole);
+  const room = useRoom().width;
+  const width = page ? room - page.left - page.width - insets.right + 15 : room;
   const params = useLocalSearchParams<{ template?: string; team?: string; clip?: string }>();
   const project = useEngine((s) => s.snapshot?.project);
   const lock = useLock();
@@ -98,8 +103,9 @@ export default function FillShots() {
   }, [files]);
 
   useEffect(() => {
-    strip.current?.scrollTo({ x: Math.max(0, at - 1) * ((width - 40) / ACROSS), animated: true });
-  }, [at, width]);
+    if (page) strip.current?.scrollTo({ y: Math.max(0, Math.floor(at / ACROSS) - 1) * SHOT, animated: true });
+    else strip.current?.scrollTo({ x: Math.max(0, at - 1) * ((width - 40) / ACROSS), animated: true });
+  }, [at, width, page]);
 
   const next = shots?.[at];
   const filled = shots?.filter((_, i) => picks[i]).length ?? 0;
@@ -259,16 +265,24 @@ export default function FillShots() {
   const nothing = filled === 0 ? 'Choose a video or photo first.' : null;
   const [song] = songs;
   const beside = width >= 360;
-  const tile = Math.floor((width - 40 - (ACROSS - 1) * GAP) / (shots && shots.length > ACROSS ? ACROSS + 0.35 : ACROSS));
+  const tile = Math.floor((width - 40 - (ACROSS - 1) * GAP) / (!page && shots && shots.length > ACROSS ? ACROSS + 0.35 : ACROSS));
   return (
-    <View style={[styles.screen, { paddingTop: insets.top }]}>
+    <View style={[styles.screen, { paddingTop: insets.top }, page && rightPage(whole)]}>
       <NavBar
         left={<GlassButton Icon={X} label="Close" onPress={() => router.back()} />}
         title={title}
         subtitle={template ? shotsText(template) : shots ? `${counted(shots.length, 'empty shot')}` : undefined}
-        right={library.sees ? <GlassButton Icon={Images} label="Choose an album" onPress={library.chooseAlbum} /> : undefined}
-        style={styles.bar}
+        right={
+          library.sees ? (
+            <>
+              <GlassButton Icon={Images} label="Choose an album" onPress={library.chooseAlbum} />
+              {page && <GlassButton Icon={Folder} label="Import from Files" disabled={busy || !shots} onPress={() => void pickElsewhere('pickFiles')} />}
+            </>
+          ) : undefined
+        }
+        style={[styles.bar, page && styles.barBeside]}
       />
+      <Region frame={page}>
       <LibraryGrid
         library={library}
         busy={busy || !shots}
@@ -277,8 +291,10 @@ export default function FillShots() {
         onPick={put}
         onFiles={() => void pickElsewhere('pickFiles')}
         onPhotos={() => void pickElsewhere('pickPhotos')}
+        alone={!!page}
       />
-      <View style={[styles.panel, { paddingBottom: Math.max(insets.bottom, 20) }]}>
+      </Region>
+      <View style={[styles.panel, { paddingBottom: Math.max(insets.bottom, 20) }, page && styles.panelBeside]}>
         {!shots ? (
           <ActivityIndicator accessibilityLabel="Opening the template" color={color.muted} style={styles.opening} />
         ) : shots.length === 0 ? (
@@ -293,7 +309,12 @@ export default function FillShots() {
                 {filled} of {shots.length}
               </Text>
             </View>
-            <ScrollView ref={strip} horizontal showsHorizontalScrollIndicator={false} style={styles.strip} contentContainerStyle={styles.shots}>
+            <ScrollView
+              ref={strip}
+              horizontal={!page}
+              showsHorizontalScrollIndicator={false}
+              style={page ? styles.flex : styles.strip}
+              contentContainerStyle={[styles.shots, page && styles.shotsBeside]}>
               {shots.map((shot, i) => {
                 const pick = picks[i];
                 const on = i === at && left > 0;
@@ -363,6 +384,8 @@ export default function FillShots() {
 /** How many shots stand side by side; more are leafed through, the next one looking out from behind the edge. */
 const ACROSS = 4;
 const GAP = 10;
+/** The height of a row of shots that stand under one another. */
+const SHOT = 143;
 const tabular = { fontVariant: ['tabular-nums' as const] };
 
 const styles = StyleSheet.create({
@@ -378,6 +401,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     gap: 16,
   },
+  barBeside: { minHeight: 44, paddingHorizontal: 0 },
+  panelBeside: { flex: 1, justifyContent: 'space-between', backgroundColor: 'transparent', borderTopWidth: 0, paddingTop: 6, paddingHorizontal: 0, paddingBottom: 41 },
+  flex: { flex: 1 },
+  shotsBeside: { flexDirection: 'row', flexWrap: 'wrap', paddingHorizontal: 0, rowGap: 14 },
   opening: { height: 120 },
   head: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: 12 },
   next: { flexShrink: 1, color: color.fg, fontFamily: font.semibold, fontSize: 17 },

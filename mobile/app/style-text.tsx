@@ -83,7 +83,7 @@ function Editor({ view }: { view: StyleView }) {
       <NavBar
         left={<GlassButton Icon={X} label="Close" onPress={close} />}
         title="Edit as text"
-        right={
+        action={
           <Button
             label="Save"
             height={44}

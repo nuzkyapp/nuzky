@@ -1,8 +1,6 @@
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
-
 import { ReelsPick } from '../../src/ReelsPick';
+import { useTabEnd } from '../../src/Screen';
 
 export default function Reels() {
-  const insets = useSafeAreaInsets();
-  return <ReelsPick bottom={insets.bottom + 84} />;
+  return <ReelsPick bottom={useTabEnd(84)} />;
 }

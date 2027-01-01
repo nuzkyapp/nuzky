@@ -580,13 +580,13 @@ Signed in to the same account, on the same network and with Nuzky open on both, 
 - **Changed on both** while they were apart: neither is touched until the user chooses on the phone which one goes on; the other one stays in Versions on the device it was made on.
 - **Deleting** a project the phone has too moves it to the Trash on both, unless it was changed on the other one since, which brings it back. Undo brings it back on both. A project that is only missing is never deleted anywhere.
 
-### The phone app on a folding phone
-The phone app chooses its layout by the size of its window and its safe areas, never by the phone, so a part of the screen beside another app gets its own (`mobile/src/layout.tsx`). On an ordinary phone nothing differs. What each layout shows where is in `mobile/README.md` (Wide and folding screens).
+### A phone that folds
+The phone app lays itself out by the size of its window and its safe areas, never by the device, so a part of the screen beside another app gets its own layout. On an ordinary phone nothing differs. What stands where is in `mobile/README.md` (Windows with the controls at the side).
 
-- **The controls keep their place under the thumb.** Back, Export and the tools stand at the edge where the system keeps its status bar, and opening the phone leaves them there while the video gets the new page. Another tool opens directly, as no panel covers the tools.
-- **Opening, closing, turning or folding the phone** keeps the project, the playhead, the selected clip, the open panel with its tab, the place on the timeline and a text being typed. Playback and a voiceover go on.
-- **Every layout has every function.** Tools that do not fit at the edge are in More, which opens a panel with them; with a clip selected it also has All tools, which lets the clip go.
-- **Only two things move with the layout**: the preview's own buttons and the place of a panel.
+- **The controls keep their place under the thumb.** Back, Export, the editor's tools, the tabs and a screen's round buttons stand at the edge where the system keeps its status bar, and opening the phone leaves them there while the video gets the new page. Another tool opens directly, as no panel covers the tools.
+- **Opening, closing, turning or folding the phone** keeps the screen and its scroll, the project, the playhead, the selected clip, the open panel with its tab, the place on the timeline and a text being typed. Playback and a voiceover go on.
+- **Every window has every function.** Only the place of things changes. Tools that do not fit at the edge are in More, which opens a panel with them; with a clip selected it also has All tools, which lets the clip go.
+- **On two pages** Home has the last project on the left page, which stays while the projects on the right one scroll; while projects are being selected it is dimmed and takes no taps. New project and the shots of a template have the library on the left and what is picked from it on the right, where a tap on a picked clip takes it out.
 - **Folding a phone with two pages moves nothing**, except a widescreen video that spans both: it goes to the left page, and the project's steps stand on the right one.
 
 ### Teams on the phone

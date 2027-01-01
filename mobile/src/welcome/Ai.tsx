@@ -1,9 +1,11 @@
 import { Check, CircleCheck } from 'lucide-react-native';
 import { useEffect, useRef, useState } from 'react';
-import { Animated, Image, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Animated, Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { NAMES, providerOf, providerReady, useAi } from '../ai';
 import { KEY_OPTIONS, useAiChoice } from '../aiChoice';
+import { useRoom } from '../layout';
 import { useReducedMotion } from '../phone';
 import { setSettings, useSettings, type AiProvider } from '../settings';
 import { LARGE_TEXT, color, font } from '../theme';
@@ -103,7 +105,8 @@ const PICTURE = 66;
 
 /** A small timeline that really loses its pauses and gets its captions, and gets them back with Undo. */
 function RoughCut({ alone }: { alone: boolean }) {
-  const { width } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const width = useRoom().width - insets.left - insets.right;
   const calm = useReducedMotion();
   const unit = (width - 40) / 350;
   const [pauses] = useState(() => PAUSES.map(() => new Animated.Value(1)));

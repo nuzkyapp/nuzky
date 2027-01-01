@@ -6,7 +6,6 @@ import {
   StyleSheet,
   Text,
   View,
-  useWindowDimensions,
   type StyleProp,
   type TextStyle,
   type ViewStyle,
@@ -16,7 +15,10 @@ import { useRouter } from 'expo-router';
 
 import { amount } from './errors';
 import { Glass } from './Glass';
+import { useLayout, useRoom } from './layout';
 import { sayWhy } from './Messages';
+import { RailButton } from './Rail';
+import { EdgeButtons, useInRail, useTitleAside } from './Screen';
 import { FIXED_TEXT, LARGE_TEXT, color, font, liquidGlass } from './theme';
 
 export function ScreenTitle({ children }: { children: string }) {
@@ -27,35 +29,63 @@ export function ScreenTitle({ children }: { children: string }) {
   );
 }
 
+/** The large title of a tab, with its round buttons at its end. */
+export function TitleRow({ title, children }: { title: string; children?: ReactNode }) {
+  const aside = useTitleAside(title);
+  const buttons = children && <EdgeButtons order={1}>{children}</EdgeButtons>;
+  if (aside) return <View style={styles.titleAside}>{buttons}</View>;
+  return (
+    <View style={styles.titleRow}>
+      <ScreenTitle>{title}</ScreenTitle>
+      {buttons}
+    </View>
+  );
+}
+
+/** A screen's bar. At the side of a window with an edge for the controls `left` and `right` go there, the title stands
+ * large over the right page of two, and alone on an empty left one. */
 export function NavBar({
   left,
   title,
   subtitle,
   right,
+  action,
   style,
 }: {
   left?: ReactNode;
   title?: string;
   subtitle?: string;
+  /** Round buttons. */
   right?: ReactNode;
+  /** A button with words, which stays in the bar. */
+  action?: ReactNode;
   style?: StyleProp<ViewStyle>;
 }) {
+  const aside = useTitleAside(title, subtitle);
+  const large = useLayout() === 'pages';
   return (
-    <View style={[styles.navBar, style]}>
-      <View style={styles.navSide}>{left}</View>
-      <View style={styles.navTitles}>
-        {title && (
-          <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} accessibilityRole="header" style={styles.navTitle}>
+    <View style={[styles.navBar, style, aside && !action && styles.navAside]}>
+      <View style={[styles.navSide, large && styles.navNone]}>{left && <EdgeButtons>{left}</EdgeButtons>}</View>
+      <View style={[styles.navTitles, large && styles.navLarge]}>
+        {title && !aside && (
+          <Text
+            numberOfLines={1}
+            maxFontSizeMultiplier={FIXED_TEXT}
+            accessibilityRole="header"
+            style={[styles.navTitle, large && styles.navTitleLarge]}>
             {title}
           </Text>
         )}
-        {subtitle && (
+        {subtitle && !aside && (
           <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={styles.navSubtitle}>
             {subtitle}
           </Text>
         )}
       </View>
-      <View style={[styles.navSide, styles.navRight]}>{right}</View>
+      <View style={[styles.navSide, styles.navRight, large && styles.navNone]}>
+        {right && <EdgeButtons order={1}>{right}</EdgeButtons>}
+        {action}
+      </View>
     </View>
   );
 }
@@ -82,6 +112,8 @@ export function GlassButton({
   style?: StyleProp<ViewStyle>;
 }) {
   const off = disabled || !!reason;
+  const inRail = useInRail();
+  if (inRail) return <RailButton Icon={Icon} label={label} onPress={onPress} tint={iconColor} disabled={disabled} reason={reason} />;
   return (
     <Glass radius={size / 2} style={[off && styles.dimmed, style]}>
       <Pressable
@@ -142,7 +174,7 @@ export function FitSheet({ title, closeLabel, children }: { title: string; close
 
 /** What scrolls in a `FitSheet` once it is taller than `upTo` of the window, as with the system's largest text. */
 export function SheetScroll({ upTo, style, children }: { upTo: number; style?: StyleProp<ViewStyle>; children: ReactNode }) {
-  const { height } = useWindowDimensions();
+  const { height } = useRoom();
   // react-native-screens lays a ScrollView it finds right in the sheet over the header.
   return (
     <View collapsable={false}>
@@ -190,7 +222,7 @@ type RowProps = {
 
 /** A setting with its value beside it, or under it where the system's text is too large for both on a line. */
 export function Row({ Icon, label, detail, value, onPress, acts, danger, disabled, reason, toggle, right, style }: RowProps) {
-  const stacked = useWindowDimensions().fontScale >= LARGE_TEXT;
+  const stacked = useRoom().fontScale >= LARGE_TEXT;
   const plain = !onPress && !toggle && !right;
   const end = (
     <>
@@ -371,8 +403,14 @@ export { amount as megabytes };
 
 const styles = StyleSheet.create({
   screenTitle: { flexShrink: 1, color: color.fg, fontFamily: font.bold, fontSize: 34, letterSpacing: -0.8 },
+  titleRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
+  titleAside: { height: 4 },
   navBar: { minHeight: 52, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', gap: 8 },
   navSide: { minWidth: 44, flexDirection: 'row', alignItems: 'center' },
+  navAside: { minHeight: 20 },
+  navNone: { minWidth: 0 },
+  navLarge: { alignItems: 'flex-start', paddingLeft: 6 },
+  navTitleLarge: { fontFamily: font.bold, fontSize: 26, letterSpacing: -0.5 },
   navRight: { justifyContent: 'flex-end' },
   navTitles: { flex: 1, alignItems: 'center', gap: 1 },
   navTitle: { color: color.fg, fontFamily: font.semibold, fontSize: 17 },

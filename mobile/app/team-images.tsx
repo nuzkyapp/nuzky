@@ -1,8 +1,9 @@
 import { Image } from 'expo-image';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { CloudDownload, Plus, TriangleAlert } from 'lucide-react-native';
-import { Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { useRoom } from '../src/layout';
 import { Empty, TeamScreen, useTeam, useTeamItems } from '../src/team/parts';
 import { standing, unusable } from '../src/team/words';
 import { LARGE_TEXT, color, font } from '../src/theme';
@@ -17,7 +18,7 @@ export default function TeamImages() {
   const { team: id } = useLocalSearchParams<{ team: string }>();
   const team = useTeam(id);
   const images = useTeamItems(id)?.filter(({ item }) => item.kind === 'image') ?? null;
-  const { width, fontScale } = useWindowDimensions();
+  const { width, fontScale } = useRoom();
   const columns = fontScale >= LARGE_TEXT ? 2 : 3;
   const tile = Math.floor((width - 2 * EDGE - (columns - 1) * GAP) / columns);
   return (

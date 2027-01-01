@@ -1,7 +1,7 @@
 import { useRouter } from 'expo-router';
 import { Laptop, Play, X } from 'lucide-react-native';
 import { useState } from 'react';
-import { Image, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import Svg, { Circle, Rect } from 'react-native-svg';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -10,6 +10,7 @@ import { useAccount } from '../account';
 import { useEngine } from '../engine';
 import { amount } from '../errors';
 import { Glass } from '../Glass';
+import { useRoom, useSides } from '../layout';
 import { bring, choose, computerOf, computers, editHere, keepAccount, setCopying, timeLeft, useNearby, useNearbyStatus } from '../nearby';
 import { setSettings, useSettings } from '../settings';
 import { FIXED_TEXT, LARGE_TEXT, color, font, time } from '../theme';
@@ -131,7 +132,7 @@ export function ComputerRow() {
 }
 
 /** A project that is on the computer only: it comes by itself or with a tap. */
-export function ThereCard({ project, width }: { project: NearbyProject; width: number }) {
+export function ThereCard({ project, width, shape }: { project: NearbyProject; width: number; /** Of its picture, 9:16 without it. */ shape?: number }) {
   const poster = useNearby((s) => s.posters[project.id]);
   const copying = useNearby((s) => (s.status?.copying?.id === project.id ? s.status.copying : null));
   const [wanted, setWanted] = useState(false);
@@ -169,7 +170,7 @@ export function ThereCard({ project, width }: { project: NearbyProject; width: n
       accessibilityLabel={`${project.name}, on ${project.device}, ${line}`}
       onPress={coming ? undefined : take}
       style={[styles.card, { width }]}>
-      <View style={styles.thumb}>
+      <View style={[styles.thumb, !!shape && { aspectRatio: shape }]}>
         {poster && <Image source={{ uri: poster }} style={StyleSheet.absoluteFill} resizeMode="cover" />}
         <View style={styles.veil}>
           {copying ? <Ring value={copying.done / Math.max(1, copying.total)} size={42} /> : <Laptop size={24} color={color.fg} />}
@@ -205,7 +206,8 @@ export function ClashNotice({ bottom }: { bottom: number }) {
 
 function Choice({ clash, bottom, onLater }: { clash: NearbyClash; bottom: number; onLater: () => void }) {
   const insets = useSafeAreaInsets();
-  const window = useWindowDimensions();
+  const room = useRoom();
+  const page = useSides();
   const mineNewer = clash.mine.modifiedMs >= clash.theirs.modifiedMs;
   const [mine, setMine] = useState(mineNewer);
   useBack(() => {
@@ -221,9 +223,9 @@ function Choice({ clash, bottom, onLater }: { clash: NearbyClash; bottom: number
   return (
     <>
       <View style={styles.dim} />
-      <View accessibilityViewIsModal style={[styles.wrap, { bottom }]} pointerEvents="box-none">
+      <View accessibilityViewIsModal style={[styles.wrap, { bottom, left: 12 + page.left, right: 12 + page.right }]} pointerEvents="box-none">
         <Glass radius={20} fill style={styles.sheet}>
-          <View style={[styles.inner, { maxHeight: window.height - bottom - insets.top - 12 }]}>
+          <View style={[styles.inner, { maxHeight: room.height - bottom - insets.top - 12 }]}>
             <ScrollView alwaysBounceVertical={false} style={styles.scroll} contentContainerStyle={styles.scrolled}>
               <Text accessibilityRole="header" maxFontSizeMultiplier={LARGE_TEXT} style={styles.title}>
                 You changed {clash.name} on both
@@ -340,7 +342,7 @@ const styles = StyleSheet.create({
   cardName: { color: color.fg, fontFamily: font.semibold, fontSize: 13 },
   cardLine: { color: color.muted, fontFamily: font.medium, fontSize: 12, fontVariant: ['tabular-nums'] },
   dim: { ...StyleSheet.absoluteFill, backgroundColor: '#00000099' },
-  wrap: { position: 'absolute', left: 12, right: 12, alignItems: 'center' },
+  wrap: { position: 'absolute', alignItems: 'center' },
   sheet: { width: '100%', maxWidth: 440 },
   inner: { padding: 20, gap: 14, borderRadius: 20, backgroundColor: '#18181bf0' },
   scroll: { flexGrow: 0 },

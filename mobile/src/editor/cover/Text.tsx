@@ -12,6 +12,7 @@ import type { Project } from '../../types';
 import { Switch } from '../controls';
 import { PlaceRows, type Place } from '../panels/TextPlace';
 import { STYLE_PARTS, StyleRows, type StylePart } from '../panels/TextStyle';
+import { useLayout } from '../../layout';
 import { Chip, KeyboardRoom, Note, PanelBody, SideRow } from '../parts';
 import { useSamples } from '../styles';
 import { addText, changing, choose, copyText, editCover, placedPart, removePart, useCover, withPerson, withText } from './state';
@@ -28,12 +29,15 @@ const PLACES = [
 
 /** What of the screen is not the controls of a text: the top bar, a cover still large enough to see, and the panel's other rows. */
 const REST = 560;
+/** The same where the tools stand at the edge, beside the cover, and under it in the lower half of a tall window. */
+const REST_IN = { phone: REST, page: 510, sideways: 276, pages: 276, stacked: 790 };
 
 const named = (text: string) => text.replace(/\s+/g, ' ').trim() || 'Empty text';
 
 /** The cover's texts, and the words, look and place of the selected one. */
 export function TextTool({ project, cover, hidden }: { project: Project; cover: Thumbnail; hidden: number[] }) {
   const selected = useCover((s) => s.selected);
+  const layout = useLayout();
   const [part, setPart] = useState<Part>('look');
   const [writing, setWriting] = useState(false);
   const index = typeof selected === 'number' && cover.texts[selected] ? selected : null;
@@ -88,7 +92,7 @@ export function TextTool({ project, cover, hidden }: { project: Project; cover: 
                   ))
                 }
               </SideRow>
-              <PanelBody rest={REST}>
+              <PanelBody rest={REST_IN[layout]}>
                 <TextRows key={index} part={part} project={project} cover={cover} index={index} text={text} hidden={hidden[index] ?? 0} />
               </PanelBody>
             </>

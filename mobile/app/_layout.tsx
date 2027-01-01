@@ -17,7 +17,8 @@ import { call, message, startEngine, useEngine } from '../src/engine';
 import { ModelQuestionHost } from '../src/editor/ai/Questions';
 import { greet } from '../src/greet';
 import { useIntro } from '../src/intro';
-import { followHinge } from '../src/layout';
+import { followHinge, useLayout } from '../src/layout';
+import { Screen } from '../src/Screen';
 import { loadTeams, useShownTeam } from '../src/teams';
 import { MessageHost, screensOpen } from '../src/Messages';
 import { useWelcome } from '../src/welcome/steps';
@@ -60,6 +61,7 @@ export default function Root() {
   const error = useEngine((s) => s.error);
   const decided = useWelcome((s) => s.due !== null);
   const teamShown = !!useShownTeam();
+  const turns = useLayout() !== 'phone';
 
   useEffect(() => {
     watchErrors();
@@ -90,7 +92,14 @@ export default function Root() {
     <ThemeProvider value={THEME}>
       <StatusBar style="light" />
       <Stack
-        screenOptions={{ headerShown: false, orientation: 'portrait', contentStyle: { backgroundColor: color.bg } }}
+        screenOptions={{ headerShown: false, orientation: turns ? 'default' : 'portrait', contentStyle: { backgroundColor: color.bg } }}
+        screenLayout={({ route, options, children }) =>
+          LAID_OUT.includes(route.name) || options.presentation === 'formSheet' ? (
+            children
+          ) : (
+            <Screen uses={USES[route.name]}>{children}</Screen>
+          )
+        }
         screenListeners={{ state: ({ data }) => screensOpen(data.state.routes.length) }}>
         <Stack.Screen name="(tabs)" />
         <Stack.Screen
@@ -143,6 +152,18 @@ export default function Root() {
     </ThemeProvider>
   );
 }
+
+/** The screens that lay themselves out on every window. */
+const LAID_OUT = ['(tabs)', 'editor', 'cover'];
+/** Those that take both pages of two, and those that show something under the controls. */
+const USES: Record<string, 'pages' | 'window' | undefined> = {
+  new: 'pages',
+  'fill-shots': 'pages',
+  'reel-trim': 'pages',
+  welcome: 'window',
+  scan: 'window',
+  'intro-record': 'window',
+};
 
 const SHEET_RADIUS = 34;
 const SOUNDS_HEIGHT = Platform.OS === 'ios' ? 0.96 : 740 / 844;
