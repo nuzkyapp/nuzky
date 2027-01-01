@@ -60,10 +60,11 @@ pub fn import_sounds(paths: Vec<PathBuf>, kind: Kind) -> Result<Value> {
     jobs::spawn("soundImport", move |cancel, _| Ok(json!(sounds::import(&paths, kind, cancel)?)))
 }
 
-/// What a preview plays: a sound of the library by its id, or a file of the project.
+/// What a preview plays: a sound of the library by its id, a file of the project, or a voice saying its sample.
 pub enum Source {
     Library(String),
     File(String),
+    Voice(String),
 }
 
 /// Plays a sound apart from the project, downloading only that sound first when it is not on the phone. A new
@@ -79,6 +80,7 @@ pub fn preview(source: Source, cache: PathBuf) -> Result<Value> {
                 nuzky_session::local_media_path(&path)?;
                 PathBuf::from(path)
             }
+            Source::Voice(id) => nuzky_mcp::read_aloud::sample(&nuzky_mcp::read_aloud::voice(&id)?, &cache, cancel)?,
         };
         let (project, duration_us) = nuzky_core::sounds::preview_project(&path, &cache, cancel)?;
         let duration_us = duration_us.max(1);

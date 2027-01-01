@@ -28,6 +28,7 @@ mod pauses;
 mod picture;
 mod platform;
 mod prepare;
+mod read_aloud;
 mod reels;
 mod sound;
 mod style;
@@ -52,6 +53,7 @@ const AREAS: &[Area] = &[
     home::AREA,
     sound::AREA,
     elevenlabs::AREA,
+    read_aloud::AREA,
     words::AREA,
     timeline::AREA,
     pauses::AREA,
@@ -378,6 +380,7 @@ fn setup(data: PathBuf, cache: PathBuf, phone: &str) -> Result<Value> {
     nuzky_mcp::transcript::watch_recognition_with(|model| {
         Box::new(platform::MemoryWatch::start(format!("Recognising speech with {model}")))
     });
+    nuzky_vision::speak::limit_memory(platform::lacks_memory_to_read);
     nuzky_mcp::speech_models::recommend_for_phone(|bytes| platform::lacks_memory(bytes).is_none());
     assistant::start();
     std::thread::spawn(nuzky_core::team::copies::sweep);

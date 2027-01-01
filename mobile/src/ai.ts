@@ -60,6 +60,7 @@ import type { SpeechModels } from './types';
 import { onCellular, setSettings, useSettings, type AiProvider } from './settings';
 import { speechArgs } from './speech';
 import type { Project, Snapshot } from './types';
+import { agreeToTerms } from './voices';
 
 export type { Step } from '../../src/lib/agentSteps';
 
@@ -1119,6 +1120,7 @@ export function questionBytes(question: ModelQuestion, speech = useModels.getSta
 export async function answerQuestion(kind: ModelKind, download: boolean) {
   const question = useAi.getState().questions[kind];
   if (!question) return;
+  if (download && question.voice && !(await agreeToTerms(question.voice).catch((e) => (tell(e), false)))) return;
   if (download && (await onCellular()) && !(await confirmCellular(questionBytes(question)))) return;
   if (useAi.getState().questions[kind]?.id !== question.id) return;
   const { speechModel, exactTiming } = useSettings.getState();

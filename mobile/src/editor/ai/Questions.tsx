@@ -10,6 +10,7 @@ import { useModels } from '../../models';
 import { useSettings } from '../../settings';
 import { color, font } from '../../theme';
 import { Progress, megabytes } from '../../ui';
+import { useVoices } from '../../voices';
 import { Card, CardButton } from './Cards';
 
 const KINDS: ModelKind[] = ['speech', 'vision', 'scene', 'separation', 'enhance', 'object', 'voice'];
@@ -105,7 +106,8 @@ function ModelCard({ kind }: { kind: ModelKind }) {
 /** The same questions over any screen while no AI sheet shows the conversation. */
 export function ModelQuestionHost() {
   const kind = useAi((s) => (s.shown > 0 && !s.covered ? undefined : KINDS.find((kind) => s.questions[kind])));
-  if (!kind) return null;
+  const reading = useVoices((s) => !!s.asking);
+  if (!kind || reading) return null;
   return <Asked key={kind} kind={kind} />;
 }
 

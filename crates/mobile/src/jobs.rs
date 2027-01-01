@@ -38,8 +38,10 @@ pub fn refused(kind: &str) -> &'static str {
         "captions" | "transcribe" => "Speech recognition is already running",
         "style" | "template" => "Speech is already being recognised. Try again when it is done.",
         "vision-models" => "The models are already downloading",
+        "voice-model" => "The voice is already downloading",
         "signIn" => "A sign-in page is already open. Finish there or close it first.",
         "faces" => "Nuzky is already looking for faces",
+        "speech" | "reading" => "A text is being read aloud already. Wait for it or stop it first.",
         "makeSound" => "Another sound is being made. Wait for it or stop it first.",
         _ => "This is already running",
     }
@@ -82,6 +84,7 @@ fn lasting(kind: &str) -> Option<(&'static str, Needs)> {
         "voice-model" => ("Downloading the voice", Needs::Network),
         "makeSound" => ("Making a sound", Needs::Network),
         "speech" => ("Reading aloud", Needs::Network),
+        "reading" => ("Reading aloud", Needs::Processor),
         "dub" => ("Dubbing the video", Needs::Network),
         "ai" => ("AI is editing", Needs::Network),
         _ => return None,
