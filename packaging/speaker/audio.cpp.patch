@@ -2,7 +2,7 @@ diff --git a/CMakeLists.txt b/CMakeLists.txt
 index 42ea8ce..dd12646 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -4368,3 +4368,8 @@ if (ENGINE_BUILD_EXAMPLES)
+@@ -4368,3 +4368,14 @@ if (ENGINE_BUILD_EXAMPLES)
          target_link_libraries(model_spec_download_demo PRIVATE OpenMP::OpenMP_CXX)
      endif()
  endif()
@@ -11,6 +11,12 @@ index 42ea8ce..dd12646 100644
 +target_link_libraries(nuzky-speaker PRIVATE engine_runtime ggml cjson_vendor)
 +target_include_directories(nuzky-speaker PRIVATE include)
 +target_compile_definitions(nuzky-speaker PRIVATE AUDIOCPP_VERSION_STRING="${AUDIOCPP_VERSION}")
++audiocpp_use_utf8_codepage(nuzky-speaker)
++if (ENGINE_ENABLE_VULKAN)
++    find_package(Vulkan REQUIRED)
++    target_sources(nuzky-speaker PRIVATE app/vulkan_loader.cpp)
++    target_include_directories(nuzky-speaker PRIVATE ${Vulkan_INCLUDE_DIRS})
++endif()
 diff --git a/model_specs/ming3_tts.json b/model_specs/ming3_tts.json
 index 6ffb268..89a1fe9 100644
 --- a/model_specs/ming3_tts.json

@@ -4,6 +4,8 @@ import { api, errorText, plainError } from "../../lib/api";
 import { askForVoice, loadVoices, useReadAloud, voiceJob } from "../../lib/readAloud";
 import { loadOwnSetup, OWN_DOWNLOAD, useOwnVoice } from "../../lib/ownVoice";
 import { useEditor } from "../../lib/store";
+import { useElevenLabs } from "../../lib/elevenlabs";
+import { openSettings } from "../../lib/settings";
 import type { VoiceInfo } from "../../lib/types";
 import { Button, ProgressBar } from "../ui";
 import { VoiceSample } from "../VoiceTerms";
@@ -149,6 +151,7 @@ function VoiceRow({ voices }: { voices: VoiceInfo[] }) {
       setKept(plainError(errorText(e)));
     }
   };
+  const account = useElevenLabs((s) => s.account);
   const refused = !here && !started ? voice.notHere : null;
   const error = running ? null : (kept ?? (here ? null : notDownloaded));
   return (
@@ -182,7 +185,16 @@ function VoiceRow({ voices }: { voices: VoiceInfo[] }) {
           </>
         )}
       </div>
-      {refused && <p className="text-[12px] leading-4 text-muted">{refused}</p>}
+      {refused && (
+        <p className="text-[12px] leading-4 text-muted">
+          {refused}{" "}
+          {voice.natural && !account && (
+            <button type="button" className="font-medium text-accent hover:underline" onClick={() => openSettings("ai", "elevenlabs")} data-voices-elevenlabs>
+              Use voices from ElevenLabs
+            </button>
+          )}
+        </p>
+      )}
       {running && <ProgressBar value={job.progress} label={`Downloading ${names}`} />}
       {error && (
         <p role="alert" className="flex gap-1.5 text-[12px] text-fg">

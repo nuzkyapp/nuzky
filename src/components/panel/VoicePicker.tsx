@@ -5,13 +5,14 @@ import { loadElevenLabs, useElevenLabs } from "../../lib/elevenlabs";
 import { loadOwnSetup, openOwnVoice, useOwnVoice } from "../../lib/ownVoice";
 import { refreshOnlineVoices, toggleSample, useReadAloud } from "../../lib/readAloud";
 import { stopPreview, useSounds } from "../../lib/sounds";
+import { ON_THIS_COMPUTER } from "../../lib/system";
 import type { VoiceInfo } from "../../lib/types";
 import { chosenLanguages } from "../../lib/chosenLanguages";
 import { inLanguage, languagesOf, voicesIn, yoursFirst } from "../../lib/languages";
 import { formatBytes } from "../settings/parts";
 import { ElevenLabsKey } from "../ElevenLabsKey";
 import { Button } from "../ui";
-import { TermsLink, VoiceSample } from "../VoiceTerms";
+import { TermsLink, VoiceSample, naturalNeeds } from "../VoiceTerms";
 import { LanguageSelect } from "./LanguageSelect";
 import { openWebPage } from "../WebPage";
 
@@ -28,9 +29,6 @@ const accent = (v: VoiceInfo) => v.speaks.match(/\((.+)\)/)?.[1];
 
 /** Whether it can be heard now: a voice of one's own says its sample itself, so it needs its model. */
 const hears = (v: VoiceInfo) => !v.own || v.downloadMb === 0;
-
-/** What the natural voices ask of the computer, said before anything is downloaded. */
-export const naturalNeeds = (v: VoiceInfo) => `While one reads, it uses about ${formatBytes(v.memoryMb * 1e6).replace(".0", "")} of memory, so close other large apps.`;
 
 /** How many ElevenLabs voices show before Show all, the user's own first. */
 const FEW = 4;
@@ -141,6 +139,21 @@ export function VoicePicker({ voices, value, listed, onChange, onShown }: { voic
       }}
     />
   );
+  const noNatural = !!natural[0]?.notHere;
+  const connect = account === null && (
+    <Kind title="ElevenLabs">
+      {noNatural ? "Voices that sound like a person, in many more languages, on any computer." : "Voices that sound like a person, in many more languages."} ElevenLabs charges your account for them.
+      {connects ? (
+        <div className="mt-2">
+          <ElevenLabsKey />
+        </div>
+      ) : (
+        <Button className="mt-2 h-7 px-2.5 text-[12px]" onClick={() => setConnects(true)}>
+          Connect ElevenLabs…
+        </Button>
+      )}
+    </Kind>
+  );
   return (
     <div
       ref={root}
@@ -215,10 +228,11 @@ export function VoicePicker({ voices, value, listed, onChange, onShown }: { voic
               <Kind title="Natural voices">{natural[0].notHere}</Kind>
             ) : (
               <Kind title="Natural voices" aside={state(natural[0])} list={natural.map((v) => row(v, false))}>
-                They sound like a person and work on this Mac. {natural[0].downloadMb > 0 && !natural[0].started && `One download brings all ${natural.length}. `}
+                They sound like a person and work {ON_THIS_COMPUTER}. {natural[0].downloadMb > 0 && !natural[0].started && `One download brings all ${natural.length}. `}
                 {naturalNeeds(natural[0])}
               </Kind>
             ))}
+          {noNatural && connect}
           {shown === "en" && setup && (setup.notHere ? (
             <Kind title="Your own voice">{setup.notHere}</Kind>
           ) : (
@@ -234,20 +248,7 @@ export function VoicePicker({ voices, value, listed, onChange, onShown }: { voic
               They sound more like a computer{light.some((v) => v.caution) && " and get some words wrong"}, but work on any computer.
             </Kind>
           )}
-          {account === null && (
-            <Kind title="ElevenLabs">
-              Voices that sound like a person, in many more languages. ElevenLabs charges your account for them.
-              {connects ? (
-                <div className="mt-2">
-                  <ElevenLabsKey />
-                </div>
-              ) : (
-                <Button className="mt-2 h-7 px-2.5 text-[12px]" onClick={() => setConnects(true)}>
-                  Connect ElevenLabs…
-                </Button>
-              )}
-            </Kind>
-          )}
+          {!noNatural && connect}
         </div>
       )}
       {voice?.notHere && !open && (

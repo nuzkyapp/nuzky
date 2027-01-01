@@ -2,9 +2,17 @@ import { useState } from "react";
 import { Loader2, Play, Square } from "lucide-react";
 import { toggleSample } from "../lib/readAloud";
 import { useSounds } from "../lib/sounds";
+import { MAC } from "../lib/system";
 import type { VoiceInfo } from "../lib/types";
+import { formatBytes } from "./settings/parts";
 import { Button, IconButton } from "./ui";
 import { BrowserFailed, openWebPage } from "./WebPage";
+
+/** What the natural voices ask of the computer, said before anything is downloaded. */
+export const naturalNeeds = (v: VoiceInfo) => {
+  const size = formatBytes(v.memoryMb * 1e6).replace(".0", "");
+  return MAC ? `While one reads, it uses about ${size} of memory, so close other large apps.` : `While one reads, it uses about ${size} of the graphics card's memory, so close games.`;
+};
 
 /** Has the voice say its sample, which comes with Nuzky, so it can be heard before it is downloaded. */
 export function VoiceSample({ voice, named = false }: { voice: VoiceInfo; named?: boolean }) {
@@ -37,7 +45,7 @@ export function VoiceDetails({ voice }: { voice: VoiceInfo }) {
   const { terms } = voice;
   return (
     <div className="mt-2 flex flex-col gap-3">
-      {voice.natural && <p>While one reads, it uses about {Math.round(voice.memoryMb / 1000)} GB of memory, so close other large apps.</p>}
+      {voice.natural && <p>{naturalNeeds(voice)}</p>}
       {voice.caution && <p>{voice.caution}</p>}
       <VoiceSample voice={voice} named />
       {terms && (

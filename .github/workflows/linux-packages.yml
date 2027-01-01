@@ -11,7 +11,9 @@ on:
       - .github/workflows/linux-packages.yml
       - packaging/command/**
       - packaging/flatpak/**
+      - packaging/speaker/**
       - scripts/build-bundles.mjs
+      - scripts/build-speaker.mjs
       - scripts/check-command.sh
       - scripts/fetch-onnxruntime.mjs
       - scripts/setup-fedora-deps.sh
@@ -45,6 +47,13 @@ jobs:
           ffmpeg=$(bash scripts/setup-fedora-deps.sh)
           echo "PKG_CONFIG_PATH=$ffmpeg/lib/pkgconfig" >> "$GITHUB_ENV"
       - run: npm ci
+      # nuzky-speaker takes 5 to 20 minutes, most of it ggml's Vulkan shaders. build-speaker.mjs builds it again when
+      # what is kept comes from other sources, so a wrong or missing copy only costs the time.
+      - name: Kept nuzky-speaker
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/nuzky/deps/speaker
+          key: nuzky-speaker-fedora-45-${{ hashFiles('packaging/speaker/*', 'scripts/build-speaker.mjs') }}
       - name: Build the .rpm
         run: node scripts/build-bundles.mjs
       - name: Verify the .rpm
@@ -106,6 +115,7 @@ jobs:
           export HOME=/root XDG_RUNTIME_DIR=$(mktemp -d)
           dbus-run-session flatpak run --filesystem=~/.local/bin:create --command=nuzky app.nuzky.Nuzky command add
           cat ~/.local/bin/nuzky
+          flatpak run --command=/app/lib/Nuzky/nuzky-speaker app.nuzky.Nuzky devices | grep '"kind":"cpu"'
           PATH="$HOME/.local/bin:$PATH" dbus-run-session bash scripts/check-command.sh nuzky
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

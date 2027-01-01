@@ -132,7 +132,8 @@ pub fn speak(
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         Engine::Moss { .. } | Engine::Ming(_) => {
             let listen = listen.context("This voice needs somebody to listen to it")?;
-            natural::read(&pieces, voice, models, listen, cancel, progress)?
+            let mut read = || natural::read(&pieces, voice, models, listen, cancel, progress);
+            if voice.natural() { read()? } else { natural::own_or_again(read)? }
         }
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         Engine::ElevenLabs { .. } => anyhow::bail!("VOICES_UNAVAILABLE: this voice does not speak on this computer"),

@@ -31,7 +31,7 @@ fi
 
 {
   dnf -y install "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm"
-  dnf -y install git-core gcc gcc-c++ make cmake clang nasm patchelf rpm rpm-build rpmrebuild xz diffutils findutils file jq \
+  dnf -y install git-core gcc gcc-c++ libstdc++-static make cmake clang nasm patchelf rpm rpm-build rpmrebuild xz diffutils findutils file jq \
     rust cargo nodejs22 nodejs22-npm \
     webkit2gtk4.1-devel gtk3-devel libsoup3-devel alsa-lib-devel dbus-devel openssl-devel librsvg2-devel \
     vulkan-loader-devel vulkan-headers glslc \

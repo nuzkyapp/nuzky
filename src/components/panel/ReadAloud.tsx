@@ -11,7 +11,8 @@ import { formatBytes } from "../settings/parts";
 import { useToastsAbove } from "../Toasts";
 import { Button, Checkbox, LockReason, ProgressBar, useLockReason } from "../ui";
 import { SCRIPT, ScriptField } from "./ScriptField";
-import { VoicePicker, naturalNeeds, type Listed } from "./VoicePicker";
+import { naturalNeeds } from "../VoiceTerms";
+import { VoicePicker, type Listed } from "./VoicePicker";
 
 /** Why the voice may not read the text, asked once the creator stops typing for a moment. */
 function useNoVoice(text: string, voice: string | undefined) {

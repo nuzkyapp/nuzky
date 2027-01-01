@@ -20,12 +20,6 @@ use super::voices::{Engine, MING, MOSS, Voice};
 use super::{Heard, LEVEL, Listen, PEAK, Piece, Said, Share, written_spans};
 use crate::nets::check_cancel;
 
-/// The memory a computer needs for the natural voices, in bytes: they take 7 GB while they read, and the system, the
-/// app and a browser want theirs.
-const NATURAL_NEEDS: u64 = 16_000_000_000;
-
-/// The same for a person's own voice, which takes 2 GB: every Mac it runs on has it.
-const OWN_NEEDS: u64 = 8_000_000_000;
 /// What listens takes sound of this rate.
 pub(super) const HEARD_AT: u32 = 16_000;
 /// How many times it says a piece until every word is there.
@@ -40,50 +34,292 @@ const QUIET: f32 = 0.06;
 
 /// Why the natural voices, or a person's `own`, do not run on this computer; nothing is downloaded for them then.
 pub fn unavailable(own: bool) -> Option<String> {
-    let (what, needs, least) =
-        if own { ("A voice of your own", OWN_NEEDS, 8) } else { ("The natural voices", NATURAL_NEEDS, 16) };
-    let s = if own { "s" } else { "" };
-    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        return Some(format!("{what} run{s} only on a Mac with Apple silicon so far."));
+    here::unavailable(own)
+}
+
+/// Apple silicon, whose memory the graphics share.
+#[cfg(target_os = "macos")]
+mod here {
+    use super::{missing, program};
+
+    /// The memory a computer needs for the natural voices, in bytes: they take 7 GB while they read, and the system, the
+    /// app and a browser want theirs.
+    const NATURAL_NEEDS: u64 = 16_000_000_000;
+
+    /// The same for a person's own voice, which takes 2 GB: every Mac it runs on has it.
+    const OWN_NEEDS: u64 = 8_000_000_000;
+
+    pub(super) fn unavailable(own: bool) -> Option<String> {
+        let (what, needs, least) =
+            if own { ("A voice of your own", OWN_NEEDS, 8) } else { ("The natural voices", NATURAL_NEEDS, 16) };
+        let s = if own { "s" } else { "" };
+        if !cfg!(target_arch = "aarch64") {
+            return Some(format!("{what} run{s} only on a Mac with Apple silicon."));
+        }
+        let memory = memory();
+        if memory < needs {
+            let gb = memory.div_ceil(1 << 30);
+            return Some(format!("{what} need{s} a Mac with {least} GB of memory. This one has {gb} GB."));
+        }
+        program().err().map(|error| missing(&error))
     }
-    let memory = memory();
-    if memory < needs {
-        let gb = memory.div_ceil(1 << 30);
-        return Some(format!("{what} need{s} a Mac with {least} GB of memory. This one has {gb} GB."));
+
+    fn memory() -> u64 {
+        let mut bytes = 0u64;
+        let mut size = size_of::<u64>();
+        // SAFETY: the name is NUL-terminated, and `bytes` has the size `size` says, which hw.memsize fills.
+        let failed = unsafe {
+            libc::sysctlbyname(c"hw.memsize".as_ptr(), (&raw mut bytes).cast(), &mut size, std::ptr::null_mut(), 0)
+        };
+        if failed == 0 { bytes } else { 0 }
     }
-    program().err().map(|error| {
-        log::error!("nuzky-speaker cannot run: {error:#}");
-        "The part of Nuzky that runs this voice is missing. Install Nuzky again to get it back.".into()
+
+    /// nuzky-speaker takes the graphics by itself.
+    pub(super) fn runs_on(_own: bool) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// There is nothing else to try.
+    pub(super) fn leave_graphics() {}
+
+    pub(super) fn left_graphics() -> bool {
+        false
+    }
+}
+
+/// Windows and Linux: the voices read on the graphics, through Vulkan, and a person's own one on the processor where there
+/// are none fit for it. How fast they read hangs on how fast the graphics go through the model, so nuzky-speaker measures
+/// that on this very computer (docs/research/2027-01-01-voices-on-pcs.md).
+#[cfg(not(target_os = "macos"))]
+mod here {
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    use anyhow::{Context, Result, bail};
+    use serde::Deserialize;
+
+    use super::{hidden, missing, program};
+
+    /// The memory of a card for the natural voices, which take 6.5 GB of it, and for a person's own, which takes 1.8, in
+    /// bytes: cards sold with 8 and with 4 GB.
+    const CARD_NEEDS: [f64; 2] = [8e9, 4e9];
+    /// Graphics that share the computer's memory leave the rest of it to everything else: a computer sold with 16 GB.
+    const SHARED_NEEDS: f64 = 15e9;
+    /// A computer sold with 8 GB, for a person's own voice.
+    const OWN_NEEDS: f64 = 7e9;
+    /// Graphics that go through the model this fast, in bytes a second, take about two minutes for a minute of speech.
+    const READS: f64 = 90e9;
+    /// With fewer threads than these, making a voice and reading with it takes minutes.
+    const OWN_THREADS: usize = 4;
+    /// A driver that answers later than this does not work.
+    const ANSWERS: Duration = Duration::from_secs(30);
+
+    #[derive(Clone, Deserialize)]
+    struct Device {
+        backend: String,
+        index: usize,
+        /// "gpu" for a card with memory of its own, "igpu" for graphics that share the computer's, "cpu".
+        kind: String,
+        name: String,
+        bytes: f64,
+        /// How fast graphics go through a model. A processor does not say.
+        #[serde(default)]
+        reads: f64,
+    }
+
+    /// What nuzky-speaker can compute on. Asked once, as nobody puts a card into a running computer.
+    fn devices() -> Result<&'static [Device]> {
+        static DEVICES: OnceLock<Result<Vec<Device>, String>> = OnceLock::new();
+        let devices = DEVICES.get_or_init(|| {
+            let asked = ask(false).or_else(|error| {
+                log::warn!("nuzky-speaker does not get on with the graphics driver: {error:#}");
+                ask(true)
+            });
+            asked.map_err(|error| format!("{error:#}"))
+        });
+        devices.as_deref().map_err(|error| anyhow::anyhow!("{error}"))
+    }
+
+    /// Without the graphics, a driver that ends nuzky-speaker or never answers still leaves the processor.
+    fn ask(without_graphics: bool) -> Result<Vec<Device>> {
+        #[derive(Deserialize)]
+        struct Answer {
+            devices: Vec<Device>,
+        }
+        let mut command = hidden(&program()?);
+        if without_graphics {
+            command.env("GGML_DISABLE_VULKAN", "1");
+        }
+        let mut child = command
+            .arg("devices")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("starting nuzky-speaker")?;
+        let asked = Instant::now();
+        while child.try_wait()?.is_none() {
+            if asked.elapsed() > ANSWERS {
+                child.kill().ok();
+                child.wait().ok();
+                bail!("nuzky-speaker did not say what it can compute on");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let mut said = String::new();
+        child.stdout.take().context("nuzky-speaker says nothing")?.read_to_string(&mut said)?;
+        let answer: Answer = serde_json::from_str(&said).context("reading what nuzky-speaker can compute on")?;
+        for device in &answer.devices {
+            log::info!(
+                "Voices: {} has {:.1} GB and reads {:.0} GB/s",
+                device.name,
+                device.bytes / 1e9,
+                device.reads / 1e9
+            );
+        }
+        Ok(answer.devices)
+    }
+
+    /// The processor's cores, of which more than eight hardly read faster.
+    fn threads() -> usize {
+        std::thread::available_parallelism().map_or(4, |threads| threads.get() / 2).clamp(4, 8)
+    }
+
+    fn memory_fits(device: &Device, own: bool) -> bool {
+        if device.kind == "igpu" { shared() >= SHARED_NEEDS } else { device.bytes >= CARD_NEEDS[usize::from(own)] }
+    }
+
+    /// The computer's own memory.
+    fn shared() -> f64 {
+        devices().ok().and_then(|all| all.iter().find(|device| device.kind == "cpu")).map_or(0.0, |device| device.bytes)
+    }
+
+    /// The graphics that read fastest of those whose memory holds the model, or else the one nearest to it.
+    fn graphics(own: bool) -> Option<&'static Device> {
+        let graphics = devices().ok()?.iter().filter(|device| device.kind != "cpu");
+        graphics.max_by(|a, b| {
+            let fits = |device| (memory_fits(device, own), device.reads);
+            fits(a).partial_cmp(&fits(b)).unwrap_or(std::cmp::Ordering::Equal)
+        })
+    }
+
+    /// Whether the processor has what nuzky-speaker is compiled for (scripts/build-speaker.mjs).
+    fn processor_fits() -> bool {
+        #[cfg(target_arch = "x86_64")]
+        return is_x86_feature_detected!("avx2")
+            && is_x86_feature_detected!("fma")
+            && is_x86_feature_detected!("f16c")
+            && is_x86_feature_detected!("bmi2");
+        #[cfg(not(target_arch = "x86_64"))]
+        false
+    }
+
+    pub(super) fn unavailable(own: bool) -> Option<String> {
+        let what = if own { "A voice of your own needs" } else { "The natural voices need" };
+        if !processor_fits() {
+            return Some(format!("{what} a processor with AVX2, which this computer's does not have."));
+        }
+        let devices = match devices() {
+            Ok(devices) => devices,
+            Err(error) => return Some(missing(&error)),
+        };
+        let gb = |bytes: f64| (bytes / f64::from(1 << 30)).round();
+        if own {
+            let processor = devices.iter().find(|device| device.kind == "cpu")?;
+            return if processor.bytes < OWN_NEEDS {
+                Some(format!("{what} a computer with 8 GB of memory. This one has {} GB.", gb(processor.bytes)))
+            } else if std::thread::available_parallelism().is_ok_and(|threads| threads.get() < OWN_THREADS) {
+                Some(format!(
+                    "{what} a processor that runs {OWN_THREADS} threads at once. This one would take minutes."
+                ))
+            } else {
+                None
+            };
+        }
+        let card = "a graphics card with 8 GB of its own memory";
+        match graphics(false) {
+            None => Some(format!("{what} {card} and a current driver. Nuzky found no card here.")),
+            Some(found) if !memory_fits(found, false) && found.kind == "gpu" => {
+                Some(format!("{what} {card}. The {} has {} GB.", found.name, gb(found.bytes)))
+            }
+            Some(found) if !memory_fits(found, false) || found.reads < READS => {
+                Some(format!("{what} {card}. On the {} a minute of speech would take many to read.", found.name))
+            }
+            Some(_) => None,
+        }
+    }
+
+    static LEFT: AtomicBool = AtomicBool::new(false);
+
+    /// Has a person's own voice read on the processor until Nuzky starts again.
+    pub(super) fn leave_graphics() {
+        LEFT.store(true, Ordering::Relaxed);
+    }
+
+    pub(super) fn left_graphics() -> bool {
+        LEFT.load(Ordering::Relaxed)
+    }
+
+    /// The backend, the device and the threads for nuzky-speaker.
+    pub(super) fn runs_on(own: bool) -> Vec<String> {
+        let fit =
+            graphics(own).filter(|found| !own || memory_fits(found, true) && found.reads >= READS && !left_graphics());
+        let (backend, index) = fit.map_or(("cpu", 0), |found| (found.backend.as_str(), found.index));
+        vec![backend.into(), index.to_string(), threads().to_string()]
+    }
+}
+
+/// Does `work` with a person's own voice, and once more when nuzky-speaker failed on the graphics, as it then runs on the
+/// processor.
+pub(super) fn own_or_again<T>(mut work: impl FnMut() -> Result<T>) -> Result<T> {
+    let before = here::left_graphics();
+    work().or_else(|error| {
+        if here::left_graphics() == before {
+            return Err(error);
+        }
+        log::warn!("A voice of one's own failed on the graphics and goes on on the processor: {error:#}");
+        work()
     })
 }
 
-#[cfg(target_os = "macos")]
-fn memory() -> u64 {
-    let mut bytes = 0u64;
-    let mut size = size_of::<u64>();
-    // SAFETY: the name is NUL-terminated, and `bytes` has the size `size` says, which hw.memsize fills.
-    let failed = unsafe {
-        libc::sysctlbyname(c"hw.memsize".as_ptr(), (&raw mut bytes).cast(), &mut size, std::ptr::null_mut(), 0)
-    };
-    if failed == 0 { bytes } else { 0 }
+fn missing(error: &anyhow::Error) -> String {
+    log::error!("nuzky-speaker cannot run: {error:#}");
+    "The part of Nuzky that runs this voice is missing. Install Nuzky again to get it back.".into()
 }
 
-#[cfg(not(target_os = "macos"))]
-fn memory() -> u64 {
-    0
+/// A command that opens no console window on Windows.
+fn hidden(program: &Path) -> Command {
+    #[allow(unused_mut)]
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // CREATE_NO_WINDOW
+    command
 }
 
 /// nuzky-speaker: the installed app's own copy, and for debug builds the one scripts/build-speaker.mjs keeps.
 fn program() -> Result<PathBuf> {
-    const NAME: &str = "nuzky-speaker";
+    const NAME: &str = if cfg!(windows) { "nuzky-speaker.exe" } else { "nuzky-speaker" };
+    /// From the folder of the app's own program.
+    const BUNDLED: &str = if cfg!(target_os = "macos") {
+        "../Frameworks"
+    } else if cfg!(windows) {
+        ""
+    } else {
+        "../lib/Nuzky"
+    };
     if let Some(path) = std::env::var_os("NUZKY_SPEAKER") {
         return Ok(path.into());
     }
     let exe = std::env::current_exe().and_then(dunce::canonicalize).context("finding Nuzky")?;
-    let bundled = exe.parent().unwrap_or(Path::new(".")).join("../Frameworks").join(NAME);
+    let bundled = exe.parent().unwrap_or(Path::new(".")).join(BUNDLED).join(NAME);
     let dev = cfg!(debug_assertions).then(|| {
         let deps = option_env!("NUZKY_DEPS").map(PathBuf::from);
-        deps.or_else(|| Some(PathBuf::from(option_env!("HOME")?).join(".cache/nuzky/deps")))
+        let local = || Some(PathBuf::from(option_env!("LOCALAPPDATA")?).join("Nuzky/build-deps"));
+        let home = || Some(PathBuf::from(option_env!("HOME")?).join(".cache/nuzky/deps"));
+        deps.or_else(|| if cfg!(windows) { local() } else { home() })
     });
     [Some(bundled), dev.flatten().map(|deps| deps.join("speaker").join(NAME))]
         .into_iter()
@@ -123,6 +359,8 @@ pub(super) struct Speaker {
     child: Child,
     requests: ChildStdin,
     answers: Receiver<Result<Answered>>,
+    /// A person's own voice on graphics, which the processor can take over.
+    replaceable: bool,
 }
 
 impl Drop for Speaker {
@@ -135,8 +373,12 @@ impl Drop for Speaker {
 impl Speaker {
     /// `model` of `family`, as audio.cpp calls it, for the `task` "tts" or "clon".
     pub fn start(family: &str, model: &Path, task: &str, cancel: &AtomicBool) -> Result<Self> {
-        let mut child = Command::new(program()?)
+        let own = family == person::FAMILY;
+        let device = here::runs_on(own);
+        let replaceable = own && device.first().is_some_and(|backend| backend != "cpu");
+        let mut child = hidden(&program()?)
             .args([family.as_ref(), model.as_os_str(), task.as_ref()])
+            .args(device)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -155,7 +397,7 @@ impl Speaker {
                 }
             }
         })?;
-        let speaker = Self { child, requests, answers };
+        let speaker = Self { child, requests, answers, replaceable };
         // It says when the model is loaded, without a sound.
         speaker.answer(cancel)?;
         Ok(speaker)
@@ -165,9 +407,12 @@ impl Speaker {
         loop {
             check_cancel(cancel)?;
             match self.answers.recv_timeout(Duration::from_millis(100)) {
-                Ok(answer) => return answer,
+                Ok(answer) => return answer.inspect_err(|_| self.failed()),
                 Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => bail!(STOPPED),
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.failed();
+                    bail!(STOPPED)
+                }
             }
         }
     }
@@ -192,8 +437,15 @@ impl Speaker {
         writeln!(self.requests, "{request}")
             .and_then(|()| self.requests.write_all(&sound))
             .and_then(|()| self.requests.flush())
-            .map_err(|_| anyhow!(STOPPED))?;
+            .map_err(|_| anyhow!(STOPPED))
+            .inspect_err(|_| self.failed())?;
         self.answer(cancel)
+    }
+
+    fn failed(&self) {
+        if self.replaceable {
+            here::leave_graphics();
+        }
     }
 }
 
