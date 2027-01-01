@@ -1106,13 +1106,13 @@ function Conversation() {
   }, [hasLatest, items, visionQuestion, sceneQuestion, separationQuestion, enhanceQuestion, objectQuestion, voiceQuestion, working]);
   const member = useAgent((s) => s.member);
   const chat = useAgent((s) => s.chat);
-  const lastUser = items.map((i) => i.kind).lastIndexOf("user");
+  const sent = items.filter((i) => i.kind === "user").length;
   useLayoutEffect(() => {
     pinned.current = true;
     setScrolledUp(false);
     if (hasLatest) toLatest();
     else if (scroller.current) scroller.current.scrollTop = 0;
-  }, [member, hasLatest, chat, lastUser]);
+  }, [member, hasLatest, chat, sent]);
   useEffect(() => {
     const el = scroller.current;
     if (!el || !hasLatest) return;
@@ -1122,6 +1122,7 @@ function Conversation() {
     keepBottom.observe(el);
     return () => keepBottom.disconnect();
   }, [hasLatest]);
+  const lastUser = items.map((i) => i.kind).lastIndexOf("user");
   const answering = working ? Math.max(0, items.findLastIndex((it) => it.kind === "user" && (it.at ?? 0) <= (startedAt ?? Infinity))) : items.length;
   const turnReplies = replies(items.slice(0, answering));
   // A message sent to the agents meanwhile comes after them.
