@@ -5,6 +5,7 @@ import { FlatList, Pressable, StyleSheet, Text, View, type FlatListProps } from 
 import { keyAsText, keyLine } from '../../../../src/lib/keywords';
 import { formatDuration, formatTime } from '../../../../src/lib/time';
 import {
+  MAYBE_FILLER,
   cutLabel,
   layout,
   speedText,
@@ -17,6 +18,7 @@ import {
   type TakeRows,
   type Token,
 } from '../../../../src/lib/transcript';
+import { joinWords } from '../../../../src/lib/writing';
 import type { TakeGroup } from '../../../../src/lib/types';
 import { useEngine } from '../../engine';
 import { sayWhy } from '../../Messages';
@@ -362,7 +364,7 @@ const TokenView = memo(function TokenView({
   }, [now, hands]);
   const common = { ref, accessibilityRole: 'button', accessibilityState: { selected: on }, onPress: () => hands.press(i) } as const;
   if (token.kind === 'word') {
-    const label = [token.text, token.original && `recognised as “${token.original}”`, keyed && 'key word'].filter(Boolean).join(', ');
+    const label = [token.text, token.original && `recognised as “${token.original}”`, keyed && 'key word', token.maybeFiller && MAYBE_FILLER].filter(Boolean).join(', ');
     const own = keyed && keyAsText(keyed);
     const line = keyed && !own && { ...styles.keyLine, textDecorationColor: keyLine(keyed) === 'currentColor' ? color.fg : keyed };
     return (
@@ -381,6 +383,7 @@ const TokenView = memo(function TokenView({
         <Text
           style={[
             styles.wordText,
+            !!token.maybeFiller && styles.maybe,
             !!token.original && styles.corrected,
             line,
             { color: now ? '#000' : own ? keyed : said ? color.fg : color.muted },
@@ -396,7 +399,7 @@ const TokenView = memo(function TokenView({
     if (cut.words.length > 0) {
       return (
         <Pressable {...common} accessibilityLabel={label} style={[styles.word, on && styles.picked]}>
-          <Text style={[styles.wordText, styles.struck]}>{cut.words.join(' ')}</Text>
+          <Text style={[styles.wordText, styles.struck]}>{joinWords(cut.words)}</Text>
         </Pressable>
       );
     }
@@ -469,6 +472,7 @@ const styles = StyleSheet.create({
   picked: { backgroundColor: '#2997ff33', borderColor: color.accent, borderStyle: 'solid' },
   pickedNow: { borderColor: color.fg },
   wordText: { fontFamily: font.regular, fontSize: 17, lineHeight: 24 },
+  maybe: { textDecorationLine: 'underline', textDecorationStyle: 'dashed', textDecorationColor: color.muted },
   corrected: { textDecorationLine: 'underline', textDecorationStyle: 'dotted', textDecorationColor: color.muted },
   keyLine: { textDecorationLine: 'underline', textDecorationStyle: 'solid' },
   struck: { color: color.muted, textDecorationLine: 'line-through' },

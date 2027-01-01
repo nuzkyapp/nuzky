@@ -21,7 +21,7 @@ export type InTeam = { account: string; team: string } | null;
 export type ExportDestination = { bytes: number; modifiedMs: number | null };
 
 export type FeedbackKind = "idea" | "message";
-export type WebPage = "chatGptUsage" | "elevenLabsKeys" | "elevenLabsCredits" | "claudeCodeSetup" | "codexSetup" | "openCodeSetup" | "antigravitySetup" | "supertonicTerms" | "teamTerms";
+export type WebPage = "chatGptUsage" | "elevenLabsKeys" | "elevenLabsCredits" | "claudeCodeSetup" | "codexSetup" | "openCodeSetup" | "antigravitySetup" | "supertonicTerms" | "teamTerms" | "repository";
 
 export const api = {
   setUiContext: (selection: string[], playheadUs: number) => invoke<void>("set_ui_context", { selection, playheadUs: Math.round(playheadUs) }),
@@ -599,8 +599,8 @@ export const api = {
   suggestBroll: () => invoke<BrollSuggestions>("suggest_broll"),
   /** The chosen recordings over the whole frame of their words, as one undo step. */
   addBroll: (key: string, choices: BrollChoice[], epoch: Epoch) => invoke<Snapshot>("add_broll", { key, choices, expectedEpoch: epoch }),
-  /** Other apps' windows, frontmost first; fails with SCREEN_UNSUPPORTED outside macOS. */
-  screenWindows: () => invoke<ScreenWindow[]>("screen_windows"),
+  /** Other apps' windows, frontmost first; null where the desktop itself asks what to record, as on Wayland. */
+  screenWindows: () => invoke<ScreenWindow[] | null>("screen_windows"),
   screenRecording: () => invoke<ScreenRecording | null>("screen_recording"),
   /** Records the whole screen, or `window`, until `screenRecordStop`. */
   screenRecordStart: (window: ScreenWindow | null) => invoke<ScreenRecording>("screen_record_start", { window }),

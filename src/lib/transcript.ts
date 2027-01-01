@@ -1,6 +1,8 @@
 /** What the Transcript, its chapters and speech recognition show and say. The phone app shares it, so it imports nothing of Tauri, the store or the DOM. */
+import languages from "../../assets/presets/languages.json";
 import { listed, plural } from "./beatText";
 import { US, formatDuration } from "./time";
+import { endsSentence, joinWords } from "./writing";
 import type { Asset, Chapter, CutKind, Project, TakeGroup, TranscriptCutView, TranscriptView } from "./types";
 
 /** Longest corrected word, as the engine's MAX_CORRECTION_CHARS. */
@@ -10,22 +12,46 @@ const PARAGRAPH_GAP_US = 1_000_000;
 /** A paragraph this many words long ends at its next sentence end, so a long take still reads in blocks, each with its time. */
 const PARAGRAPH_WORDS = 35;
 
-/** Languages offered for recognition, as Whisper codes. */
-export const SPEECH_LANGUAGES: [string, string][] = [
-  ["auto", "Detect automatically"],
-  ["cs", "Czech"],
-  ["sk", "Slovak"],
-  ["en", "English"],
-  ["de", "German"],
-  ["pl", "Polish"],
-  ["es", "Spanish"],
-  ["fr", "French"],
-  ["it", "Italian"],
-  ["uk", "Ukrainian"],
-];
+/** A language speech is recognised in and captions are translated into, as the engine's `CaptionLanguage`. */
+export type SpokenLanguage = {
+  /** As Whisper names it. */
+  code: string;
+  name: string;
+  /** What its speakers call it. */
+  native: string;
+  /** Measured on recordings only: nobody has edited a real video in it yet. */
+  experimental?: boolean;
+  /** Other codes devices give it. */
+  locales?: string[];
+  /** Other words somebody may search for it by. */
+  words?: string;
+  /** A model's mistakes in it are counted in characters: it is written without spaces between words, or people put them differently. */
+  characters?: boolean;
+};
+
+export const SPOKEN_LANGUAGES: SpokenLanguage[] = languages;
+
+/** The spoken language of each video is the one heard in it. */
+export const AUTO = "auto";
+
+const spokenLanguage = (code: string) => SPOKEN_LANGUAGES.find((l) => l.code === code);
 
 /** "English" for "en"; the code itself for a language Nuzky does not name. */
-export const languageName = (code: string) => SPEECH_LANGUAGES.find(([c]) => c === code)?.[1] ?? code;
+export const languageName = (code: string) => (code === AUTO ? "Detect automatically" : (spokenLanguage(code)?.name ?? code));
+
+export const isExperimental = (code: string) => !!spokenLanguage(code)?.experimental;
+
+/** The language with what it is, for a row with no room to explain it. */
+export const taggedLanguage = (code: string) => `${languageName(code)}${isExperimental(code) ? " · Experimental" : ""}`;
+
+/** What an experimental language says under its name. */
+export const experimentalNote = (code: string) => `Experimental: nobody has properly tried Nuzky in ${languageName(code)} yet.`;
+
+/** What a model's mistakes are counted in. */
+export const countedIn = (code: string) => (spokenLanguage(code)?.characters ? "characters" : "words");
+
+/** What a word the app only points at as a filler says. */
+export const MAYBE_FILLER = "May be a filler word";
 
 /** The model used and the better one a job names when it stopped with MODEL_WEAK; none for any other failure. */
 export const weakModels = (message: string) => [...(message.split("MODEL_WEAK: ")[1] ?? "").matchAll(/\(([\w.-]+)\)/g)].map((m) => m[1]);
@@ -82,7 +108,7 @@ export const sameView = (a: TranscriptView, b: TranscriptView) =>
     JSON.stringify([b.pauses, b.sped, b.hesitations, b.untranscribed, b.unavailable, b.cuts, b.takes, b.roughCuts, b.roughPauses, b.roughCutUs]);
 
 /** What was said after the words a search found: it runs out in dots unless a sentence ends there. */
-export const quotedAfter = (after: string) => (/[.!?…]$/.test(after) ? after : `${after}…`);
+export const quotedAfter = (after: string) => (endsSentence(after) ? after : `${after}…`);
 
 /** The pauses Remove pauses takes out and how long that is; one a voice fills stays unless the user picks it. */
 export function removablePauses(view: TranscriptView): { count: number; us: number } {
@@ -122,7 +148,7 @@ export const cutCount = (n: number, kind: CutKind | null): string => plural(n, k
 /** What a cut took out, for its tooltip and the screen reader: "Retake: “Dneska vám ukážu”, 1.2 s". */
 export function cutLabel(cut: Pick<TranscriptCutView, "kind" | "words" | "durationUs">): string {
   const name = CUT_NAMES[cut.kind];
-  const said = cut.words.length > 0 ? `: “${cut.words.join(" ")}”` : "";
+  const said = cut.words.length > 0 ? `: “${joinWords(cut.words)}”` : "";
   return `Cut ${name}${said}, ${formatDuration(cut.durationUs)}`;
 }
 
@@ -135,7 +161,7 @@ export type TakeRef = { g: number; k: number };
 
 export type Token =
   /** `original` is what recognition wrote, when the word was corrected. */
-  | { kind: "word"; i: number; startUs: number; endUs: number; text: string; original?: string; take?: TakeRef }
+  | { kind: "word"; i: number; startUs: number; endUs: number; text: string; original?: string; maybeFiller?: boolean; take?: TakeRef }
   /** The part of a pause that removing it cuts; `i` is its place in the view's pauses. */
   | { kind: "pause"; i: number; startUs: number; endUs: number; gapUs: number; removesUs: number }
   /** Voice between words that recognition did not write; `i` is the word before it. */
@@ -173,7 +199,7 @@ export function tokenize(view: TranscriptView, cuts = false): Token[] {
       }),
     ),
   );
-  const words = view.words.map((w): Token => ({ kind: "word", i: w.i, startUs: w.startUs, endUs: w.endUs, text: w.text, original: w.original, take: wordTake.get(w.i) }));
+  const words = view.words.map((w): Token => ({ kind: "word", i: w.i, startUs: w.startUs, endUs: w.endUs, text: w.text, original: w.original, maybeFiller: w.maybeFiller, take: wordTake.get(w.i) }));
   const pauses = view.pauses.map((p, i): Token => ({ kind: "pause", i, ...p }));
   const hesitations = view.hesitations.map((h): Token => ({ kind: "hesitation", i: h.afterWord, startUs: h.startUs, endUs: h.endUs }));
   const sped = view.sped.map((p, i): Token => ({ kind: "sped", i, ...p }));
@@ -207,8 +233,6 @@ export const distinctCuts = <T extends { cut: TranscriptCutView }>(tokens: T[]):
  * Token index ranges [from, to) of paragraphs, split where speech pauses for a second or more, and after a sentence once a
  * paragraph has run PARAGRAPH_WORDS words.
  */
-const SENTENCE_END = /[.!?…]["”»)]*$/;
-
 /**
  * The first and last token of the sentence token `i` is in: from the word after the last sentence end to the next one,
  * within its paragraph and without the pause and hesitation chips at either end. A chip is a sentence of its own.
@@ -216,7 +240,7 @@ const SENTENCE_END = /[.!?…]["”»)]*$/;
 export function sentenceAt(tokens: Token[], i: number): [number, number] {
   if (tokens[i].kind !== "word") return [i, i];
   const [from, to] = paragraphs(tokens).find(([f, t]) => i >= f && i < t) ?? [0, tokens.length];
-  const ends = (k: number) => tokens[k].kind === "word" && SENTENCE_END.test(tokens[k].text);
+  const ends = (k: number) => tokens[k].kind === "word" && endsSentence(tokens[k].text);
   let lo = i;
   while (lo > from && !ends(lo - 1)) lo--;
   let hi = i;
@@ -234,7 +258,7 @@ export function paragraphs(tokens: { kind: string; startUs: number; endUs: numbe
   tokens.forEach((t, i) => {
     if (t.kind !== "word") return;
     const pause = last !== null && t.startUs - last.endUs >= PARAGRAPH_GAP_US;
-    const sentence = last !== null && words >= PARAGRAPH_WORDS && SENTENCE_END.test(last.text);
+    const sentence = last !== null && words >= PARAGRAPH_WORDS && endsSentence(last.text);
     if ((pause || sentence) && i > start) {
       out.push([start, i]);
       start = i;

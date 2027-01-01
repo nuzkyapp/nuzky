@@ -1,7 +1,6 @@
 import { silentSong } from "../../lib/songs";
 import { MissingSong } from "../team/MissingSong";
 import { useEffect } from "react";
-import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { AudioLines, Blend, Captions, Film, Image as ImageIcon, Layers, RotateCcw, Shapes, SlidersHorizontal, Type } from "lucide-react";
 import { useAgentCursor } from "../../lib/agentCursor";
@@ -20,7 +19,7 @@ import type { Asset, Clip } from "../../lib/types";
 import { CoverInspector } from "../cover/CoverInspector";
 import { resolutionName } from "../../lib/exportOptions";
 import { TransitionSettings } from "../panel/TransitionsTab";
-import { AiLock, IconButton, SmallSegments, TabBar, TabPanel } from "../ui";
+import { AiLock, IconButton, SmallSegments } from "../ui";
 import { AnimationSection } from "./AnimationSection";
 import { BackgroundSection } from "./BackgroundSection";
 import { ChromaKeySection } from "./ChromaKeySection";
@@ -32,8 +31,7 @@ import { StabilizeSection } from "./StabilizeSection";
 import { BeatsSection } from "./BeatsSection";
 import { EffectsSection } from "./EffectsSection";
 import { BODY, InspectorHeader } from "./Header";
-import { MoreFold, openMore, useMoreOpen } from "./More";
-import { openFold } from "./folds";
+import { Pages, useChosen, type Kind, type PageId } from "./Pages";
 import { AdjustSection, AudioSection, ColorSection, SpeedSection, VoiceSection } from "./MediaSections";
 import { GraphicSection, PersonNeeds } from "./GraphicSection";
 import { MaskSection } from "./MaskSection";
@@ -47,27 +45,14 @@ import { ShapeStyleSection } from "./ShapeStyleSection";
 import { TextSection } from "./TextSection";
 import { TransformSection, resetTransform } from "./TransformSection";
 
-type TabId = "video" | "color" | "speed" | "animation" | "audio" | "text" | "shape" | "graphic" | "transform";
-type Kind = "video" | "image" | "audio" | "text" | "caption" | "adjustment" | "shape" | "graphic";
-
-function tabsFor(kind: Kind, hasSound: boolean, freeze: boolean, inputs: boolean, whole: boolean): { id: TabId; label: string }[] {
-  if (kind === "audio") return [{ id: "audio", label: "Audio" }];
-  if (kind === "adjustment") return [{ id: "color", label: "Color" }];
-  if (kind === "graphic" && whole) return [{ id: "graphic", label: "Graphic" }];
-  if (kind === "graphic") return [...(inputs ? [{ id: "graphic" as const, label: "Graphic" }] : []), { id: "transform", label: "Transform" }];
-  if (kind === "text" || kind === "caption" || kind === "shape")
-    return [
-      kind === "shape" ? { id: "shape", label: "Shape" } : { id: "text", label: "Text" },
-      { id: "animation", label: "Animation" },
-      { id: "transform", label: "Transform" },
-    ];
-  if (kind === "image") return [{ id: "video", label: "Image" }, { id: "color", label: "Color" }];
-  return [
-    { id: "video", label: "Video" },
-    ...(hasSound && !freeze ? [{ id: "audio" as const, label: "Audio" }] : []),
-    ...(freeze ? [] : [{ id: "speed" as const, label: "Speed" }]),
-    { id: "color", label: "Color" },
-  ];
+function pagesFor(kind: Kind, hasSound: boolean, freeze: boolean, inputs: boolean, whole: boolean): PageId[] {
+  if (kind === "audio") return ["audio", "effects", "speed"];
+  if (kind === "adjustment") return ["color"];
+  if (kind === "graphic" && whole) return ["graphic"];
+  if (kind === "graphic") return inputs ? ["graphic", "transform"] : ["transform"];
+  if (kind === "text" || kind === "caption") return ["text", "animation", "transform"];
+  if (kind === "shape") return ["shape", "animation", "transform"];
+  return ["basic", "shape", "cutout", "motion", "fix", ...(kind === "video" && hasSound && !freeze ? (["audio"] as const) : []), ...(kind === "video" && !freeze ? (["speed"] as const) : []), "color"];
 }
 
 const KIND_ICON = { video: Film, image: ImageIcon, audio: AudioLines, text: Type, caption: Captions, adjustment: SlidersHorizontal, shape: Shapes, graphic: Layers };
@@ -75,33 +60,27 @@ const KIND_NAME = { video: "Video", image: "Image", audio: "Audio", text: "Title
 
 const rate = (fps: number) => `${Math.round(fps * 100) / 100} fps`;
 
-type Chosen = Partial<Record<Kind, TabId>>;
-// Outside the inspector, which the AI panel replaces while it is open in its place.
-const useChosen = create<Chosen>(() => ({}));
-
-/** Shows a caption's Text tab, where its style is, the next time a caption is in the inspector. */
+/** Shows a caption's Text page, where its style is, the next time a caption is in the inspector. */
 export const showCaptionText = () => useChosen.setState({ caption: "text" });
 
-/** Shows a clip's Color tab, where its effects' settings are, the next time a video or picture is in the inspector. */
+/** Shows a clip's Color page, where its effects' settings are, the next time a video or picture is in the inspector. */
 export const showAdjust = () => useChosen.setState({ video: "color", image: "color" });
 
 /** Shows a clip's Cut out object section, the next time a video or picture is in the inspector. */
 export const showObject = () => {
-  useChosen.setState({ video: "video", image: "video" });
-  openFold("object");
-  openMore("video");
-  openMore("image");
-  // Its place is below the other sections, out of sight in a low window.
+  useChosen.setState({ video: "cutout", image: "cutout" });
+  // Background's own settings can push it out of sight in a low window.
   requestAnimationFrame(() => document.querySelector("[data-object-section]")?.scrollIntoView({ block: "nearest" }));
 };
 
-function ClipInspector({ clip, kind, asset, music, chosen, onChoose }: { clip: Clip; kind: Kind; asset?: Asset; /** A song on a music track, which the video can be cut to. */ music: boolean; chosen: Chosen; onChoose: (c: Chosen) => void }) {
+function ClipInspector({ clip, kind, asset, music }: { clip: Clip; kind: Kind; asset?: Asset; /** A song on a music track, which the video can be cut to. */ music: boolean }) {
   const c = clip.content;
   const hasSound = kind === "video" && !!asset?.hasAudio;
   const freeze = isFreeze(clip);
   const inputs = c.type === "graphic" ? graphicInputs(c) : [];
-  const tabs = tabsFor(kind, hasSound, freeze, inputs.length > 0, c.type === "graphic" && fillsFrame(c.scene));
-  const tab = tabs.find((t) => t.id === chosen[kind])?.id ?? tabs[0].id;
+  const chosen = useChosen((s) => s[kind]);
+  const pages = pagesFor(kind, hasSound, freeze, inputs.length > 0, c.type === "graphic" && fillsFrame(c.scene));
+  const page = pages.find((p) => p === chosen) ?? pages[0];
   const words = c.type === "text" ? c.text.trim().split("\n")[0].trim() : "";
   const layer = adjustmentName(clip);
   const named = () =>
@@ -139,53 +118,56 @@ function ClipInspector({ clip, kind, asset, music, chosen, onChoose }: { clip: C
     if (pictureId) useEditor.getState().loadThumb(pictureId);
   }, [pictureId]);
   const locked = useAiLocked();
-  const moreOpen = useMoreOpen((s) => !!s[kind]);
-  const media = tab === "video" && c.type === "media";
-  const moreSummary = ["Crop", "mask", "background", "motion", "animation", "cut out", "green screen", ...(asset?.kind === "video" ? ["stabilize", "enhance", "eye contact"] : ["enhance"])];
   const moves = kind !== "audio" && kind !== "adjustment";
   const keyed = clip.keyframes.length > 0;
   const body = (
     <AiLock>
-      {(tab === "video" || tab === "transform") && (
-        <TransformSection clip={clip} asset={asset} caption={kind === "caption"} fold={tab === "video"} follow={asset?.kind === "video"} onCrop={media ? () => startCrop(clip.id) : undefined} />
+      {(page === "basic" || page === "transform") && (
+        <TransformSection clip={clip} asset={asset} caption={kind === "caption"} follow={asset?.kind === "video"} onCrop={c.type === "media" ? () => startCrop(clip.id) : undefined} />
       )}
-      {media && (
-        <MoreFold title="More" summary={moreSummary} open={moreOpen} onToggle={() => useMoreOpen.setState({ [kind]: !moreOpen })}>
-          {asset?.kind === "video" && <StabilizeSection clips={[clip]} fold />}
-          <EnhanceSection clips={[clip]} fold />
+      {page === "shape" && c.type === "shape" && <ShapeStyleSection clip={clip} content={c} />}
+      {page === "shape" && c.type === "media" && (
+        <>
           <ShapeSection clip={clip} content={c} />
           {asset && <MaskSection clip={clip} asset={asset} />}
-          <BackgroundSection clips={[clip]} fold />
-          {asset && <ObjectSection clip={clip} />}
-          <ChromaKeySection clips={[clip]} fold />
-          {asset?.kind === "video" && <EyeContactSection clips={[clip]} fold />}
-          <MotionSection clip={clip} />
-          <AnimationSection clip={clip} fold />
-        </MoreFold>
+        </>
       )}
-      {tab === "text" && c.type === "text" && <TextSection clip={clip} text={c.text} style={c.style} caption={kind === "caption"} />}
-      {tab === "shape" && c.type === "shape" && <ShapeStyleSection clip={clip} content={c} />}
-      {tab === "graphic" && <GraphicSection clipId={clip.id} inputs={inputs} />}
-      {tab === "color" && (c.type === "media" || c.type === "adjustment") && (
+      {page === "cutout" && c.type === "media" && (
+        <>
+          <BackgroundSection clips={[clip]} />
+          {asset && <ObjectSection clip={clip} />}
+          <ChromaKeySection clips={[clip]} />
+        </>
+      )}
+      {page === "motion" && <MotionSection clip={clip} />}
+      {(page === "motion" || page === "animation") && <AnimationSection clip={clip} below={page === "motion"} />}
+      {page === "fix" && c.type === "media" && (
+        <>
+          {asset?.kind === "video" && <StabilizeSection clips={[clip]} />}
+          <EnhanceSection clips={[clip]} />
+          {asset?.kind === "video" && <EyeContactSection clips={[clip]} />}
+        </>
+      )}
+      {page === "text" && c.type === "text" && <TextSection clip={clip} text={c.text} style={c.style} caption={kind === "caption"} />}
+      {page === "graphic" && <GraphicSection clipId={clip.id} inputs={inputs} />}
+      {page === "color" && (c.type === "media" || c.type === "adjustment") && (
         <>
           <ColorSection clip={clip} content={c} />
           <AdjustSection clip={clip} content={c} />
           <EffectsSection clip={clip} />
         </>
       )}
-      {tab === "speed" && c.type === "media" && <SpeedSection clip={clip} content={c} asset={asset} />}
-      {tab === "animation" && <AnimationSection clip={clip} />}
-      {tab === "audio" && c.type === "media" && (
+      {page === "audio" && c.type === "media" && (
         <>
           {asset && silentSong(asset) && <MissingSong clip={clip} asset={asset} />}
           {asset?.speech && <SpeechSection clipId={clip.id} speech={asset.speech} />}
           <AudioSection clip={clip} content={c} />
           {music && asset && !silentSong(asset) && <BeatsSection clip={clip} asset={asset} />}
           {c.stem !== "background" && <VoiceSection clips={[clip]} coalesce={clip.id} />}
-          <SoundEffectSections clips={[clip]} coalesce={clip.id} />
-          {kind === "audio" && <SpeedSection clip={clip} content={c} asset={asset} />}
         </>
       )}
+      {(page === "effects" || (page === "audio" && kind === "video")) && <SoundEffectSections clips={[clip]} coalesce={clip.id} />}
+      {page === "speed" && c.type === "media" && <SpeedSection clip={clip} content={c} asset={asset} />}
     </AiLock>
   );
 
@@ -215,16 +197,9 @@ function ClipInspector({ clip, kind, asset, music, chosen, onChoose }: { clip: C
         </AiLock>
       )}
       <div data-ai-dim={locked || undefined} className="flex min-h-0 flex-1 flex-col">
-        {tabs.length > 1 ? (
-          <>
-            <TabBar group="clip" label="Clip settings" className="mx-2.5 mt-2.5" large tabs={tabs} value={tab} onChange={(id) => onChoose({ ...chosen, [kind]: id })} />
-            <TabPanel key={tab} group="clip" id={tab} className={BODY}>
-              {body}
-            </TabPanel>
-          </>
-        ) : (
-          <div className={BODY}>{body}</div>
-        )}
+        <Pages pages={pages} value={page} clips={[clip]} onChange={(id) => useChosen.setState({ [kind]: id })}>
+          {body}
+        </Pages>
       </div>
     </>
   );
@@ -262,8 +237,6 @@ export function Inspector({ width }: { width: number }) {
   const cover = useCover((s) => s.open);
   const plugin = usePlugins((s) => s.list?.find((p) => p.id === s.open));
   const shared = useGallery((s) => s.list?.find((p) => p.id === s.open));
-  // Remembered per clip kind, so picking another clip keeps the tab you were on, like CapCut.
-  const chosen = useChosen();
   const found = project && selection.length === 1 ? findClip(project, selection[0]) : null;
 
   let body;
@@ -287,7 +260,7 @@ export function Inspector({ width }: { width: number }) {
     const kind: Kind =
       c.type === "text" ? (isCaptionTrack(track) ? "caption" : "text") : c.type === "adjustment" || c.type === "shape" || c.type === "graphic" ? c.type : track.kind === "audio" ? "audio" : (asset?.kind ?? "video");
     const music = kind === "audio" && track.keepInPlace && !!asset?.hasAudio && !isRecordedVoiceover(asset);
-    body = <ClipInspector key={clip.id} clip={clip} kind={kind} asset={asset} music={music} chosen={chosen} onChoose={useChosen.setState} />;
+    body = <ClipInspector key={clip.id} clip={clip} kind={kind} asset={asset} music={music} />;
   }
 
   return (

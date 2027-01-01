@@ -14,12 +14,14 @@ import { call, latestJob, loadProjects, message, sameProject, stopWork, useEngin
 import { say } from '../src/Messages';
 import {
   findMoments,
+  findMomentsHere,
   isRunning,
   makeReels,
   moments,
   openMoment,
   openSource,
   setStatus,
+  useFindsAlone,
   useMadeReels,
   useReels,
   useReelsLock,
@@ -48,6 +50,7 @@ export default function ReelsMoments() {
   const snapshot = useEngine((s) => s.snapshot);
   const job = useEngine(latestJob('reels'));
   const lock = useReelsLock();
+  const alone = useFindsAlone();
   const made = useMadeReels();
   const { view } = useTranscript();
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
@@ -125,7 +128,7 @@ export default function ReelsMoments() {
 
   const findAgain = async () => {
     const failed = (why: string) => Alert.alert('No moments found', why);
-    await findMoments().then(
+    await (alone ? findMomentsHere() : findMoments()).then(
       ({ why }) => why && failed(why),
       (e) => message(e) && failed(message(e)),
     );
@@ -324,6 +327,8 @@ function Moment({
       },
       (i) => i === 0 && reject(),
     );
+  /** One found without an AI has only its opening words for a title. */
+  const named = !c.hook.startsWith(c.title.replace(/…$/, ''));
   const state = [stale ? MOVED : null, rejected ? 'rejected' : null, long ? 'longer than a minute' : null].filter(Boolean).join(', ');
   return (
     <View style={[styles.moment, on && styles.momentOn]}>
@@ -344,12 +349,14 @@ function Moment({
           </View>
         </View>
         <View style={styles.text}>
-          <Text numberOfLines={1} style={styles.momentTitle}>
-            {c.title}
+          <Text numberOfLines={named ? 1 : 2} style={styles.momentTitle}>
+            {named ? c.title : `“${c.hook}”`}
           </Text>
-          <Text numberOfLines={1} style={styles.hook}>
-            “{c.hook}”
-          </Text>
+          {named && (
+            <Text numberOfLines={1} style={styles.hook}>
+              “{c.hook}”
+            </Text>
+          )}
           {stale ? (
             <Warning text="Its words moved. Find again." />
           ) : long ? (

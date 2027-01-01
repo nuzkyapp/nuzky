@@ -248,8 +248,10 @@ fn hook_and_duration(
 
 /// The words `kept` as a hook.
 fn said(words: &[TimelineWord], kept: impl IntoIterator<Item = usize>) -> String {
-    let said: Vec<_> = kept.into_iter().map(|i| words[i].text.trim()).collect();
-    said.join(" ").chars().take(MAX_REEL_HOOK_CHARS).collect()
+    nuzky_engine::writing::join(kept.into_iter().map(|i| words[i].text.trim()))
+        .chars()
+        .take(MAX_REEL_HOOK_CHARS)
+        .collect()
 }
 
 /// The first sentence the words `kept` say.

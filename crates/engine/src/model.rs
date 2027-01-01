@@ -680,23 +680,40 @@ pub struct Track {
 /// Generated captions live on text tracks with this name; other text tracks hold titles.
 pub const CAPTIONS_TRACK: &str = "Captions";
 
-/// The languages captions can be translated into, the ones speech is recognised in (`SPEECH_LANGUAGES` in
-/// `src/lib/transcript.ts`).
-pub const CAPTION_LANGUAGES: [(&str, &str); 9] = [
-    ("cs", "Czech"),
-    ("sk", "Slovak"),
-    ("en", "English"),
-    ("de", "German"),
-    ("pl", "Polish"),
-    ("es", "Spanish"),
-    ("fr", "French"),
-    ("it", "Italian"),
-    ("uk", "Ukrainian"),
-];
+/// A language speech is recognised in and captions are translated into (`SpokenLanguage` in `src/lib/transcript.ts`).
+#[derive(Debug, Deserialize)]
+pub struct CaptionLanguage {
+    /// As Whisper names it.
+    pub code: String,
+    pub name: String,
+    /// Measured on recordings only: nobody has edited a real video in it yet.
+    #[serde(default)]
+    pub experimental: bool,
+    /// What its speakers call it, in its own writing.
+    pub native: String,
+    /// A model's mistakes in it are counted in characters, as it is written without spaces or people put them differently.
+    #[serde(default)]
+    pub characters: bool,
+    /// What computers call it where that is another code: "nb" and "nn" for Norwegian.
+    #[serde(default)]
+    pub locales: Vec<String>,
+}
+
+/// Those the most accurate model gets fewer than 15 of 100 words wrong in, or for those written without spaces about as
+/// few (docs/research/2027-01-03-more-languages.md).
+pub static CAPTION_LANGUAGES: std::sync::LazyLock<Vec<CaptionLanguage>> = std::sync::LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../assets/presets/languages.json"))
+        .expect("the bundled languages are valid")
+});
+
+/// Whether captions in `language` keep it in their style (`TextStyle::language`).
+pub fn draws_by_language(language: &str) -> bool {
+    matches!(language, "tr" | "az" | "ja" | "zh")
+}
 
 /// "English" for "en", or `None` for a language captions are not translated into.
 pub fn language_name(code: &str) -> Option<&'static str> {
-    CAPTION_LANGUAGES.iter().find(|(c, _)| *c == code).map(|(_, name)| *name)
+    CAPTION_LANGUAGES.iter().find(|language| language.code == code).map(|language| language.name.as_str())
 }
 
 impl Track {
@@ -1756,14 +1773,18 @@ pub struct CaptionWord {
 pub const KEYWORD_COLOR: &str = "#ffd400";
 
 /// Byte ranges in `text` of the words, or `None` when `text` is not the words joined by single spaces or line breaks,
-/// with any around them.
+/// which writing without spaces may leave out, with any around them.
 pub fn word_ranges(text: &str, words: &[CaptionWord]) -> Option<Vec<std::ops::Range<usize>>> {
     let apart = [' ', '\n'];
     let mut at = text.len() - text.trim_start_matches(apart).len();
     let mut ranges = Vec::with_capacity(words.len());
     for (i, word) in words.iter().enumerate() {
         if i > 0 {
-            at += text.get(at..)?.strip_prefix(apart).map(|_| 1)?;
+            at += match text.get(at..)?.starts_with(apart) {
+                true => 1,
+                false if !crate::writing::spaced(&words[i - 1].text, &word.text) => 0,
+                false => return None,
+            };
         }
         let end = at + word.text.len();
         if text.get(at..end)? != word.text {
@@ -2459,6 +2480,12 @@ pub struct TextStyle {
     #[cfg_attr(feature = "ts", ts(optional, as = "Option<bool>"))]
     #[cfg_attr(feature = "schema", schemars(skip))]
     pub even_lines: bool,
+    /// The language of captions whose letters it changes (`draws_by_language`): the capital of i is İ in Turkish, and
+    /// Chinese and Japanese draw the same characters a little differently.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub language: Option<String>,
     /// `#rrggbb` the letters sharpen out of one by one, each word as it is said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional = nullable))]

@@ -11,7 +11,7 @@ The twenty-third alpha of Nuzky, a free, open-source video editor for your compu
   - Speech, Captions and Zooms from the project's settings are in Tools.
   - HDR is HEVC HDR in Export's Format menu.
   - Rotate 90° is in the clip's menu. For other angles, drag the round handle in the preview or type the angle.
-  - A clip's rarer settings are under More.
+  - A clip's settings are pages in a rail at the inspector's right edge. A dot says something is set there.
   - Projects leads to the home screen.
 - **Cut your first video in the intro.**
   - Nuzky finds the pauses in a video of you talking, and you make the first cut. One key or the AI cuts the rest.

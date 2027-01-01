@@ -46,7 +46,7 @@ import { Compare, useComparing } from '../src/editor/Compare';
 import { FullScreen } from '../src/editor/FullScreen';
 import { useLookIssues } from '../src/editor/looks';
 import { Preparing } from '../src/editor/Preparing';
-import { togglePlay, useMutedPreview } from '../src/editor/playback';
+import { togglePlay, useLoopedPreview, useMutedPreview } from '../src/editor/playback';
 import { PreviewButtons, SafeZone } from '../src/editor/PreviewButtons';
 import { AiPanel, RunPill, useRoomOverAi } from '../src/editor/panels/Ai';
 import { FacesBar } from '../src/editor/panels/Faces';
@@ -72,10 +72,11 @@ import { goTo, goToEdge, stepPlayhead, tellStep } from '../src/editor/steps';
 import { NOTHING_YET, Timeline } from '../src/editor/Timeline';
 import { findLost, lostAssets, lostKind, useFinding } from '../src/editor/missing';
 import { LayerGestures } from '../src/editor/LayerGestures';
+import { useMarking } from '../src/editor/marking';
 import { VoiceoverGuard } from '../src/editor/panels/Voiceover';
 import { DOCK_TOOLS, ITEM_TOOLS, ItemToolbar, type DockTool } from '../src/editor/tools';
 import { closeVoiceover } from '../src/editor/voiceover';
-import { Preview, call, closeProject, message, redo, seek, undo, useEngine, resolveRecovery, type Step } from '../src/engine';
+import { Preview, call, closeProject, message, pauseToMove, redo, seek, undo, useEngine, resolveRecovery, type Step } from '../src/engine';
 import { say, sayWhy } from '../src/Messages';
 import { Glass } from '../src/Glass';
 import { CaptionGhosts, PauseGhosts } from '../src/intro/GhostLayer';
@@ -209,6 +210,7 @@ export default function Editor() {
   );
 
   useMutedPreview();
+  useLoopedPreview();
   useSpeechAfterDownload();
   useLookIssues();
   useEffect(() => {
@@ -227,6 +229,7 @@ export default function Editor() {
   }, [snapshot?.sessionEpoch, snapshot?.recovery]);
   useEffect(() => () => select(null), []);
 
+  const marking = useMarking();
   const item = selected(project, selection);
   /** A card over the toolbar says why the selected song is silent. */
   const saysSilent = !!useSilentSong(item?.clip) && !panel && !picking;
@@ -235,6 +238,7 @@ export default function Editor() {
     if (versions) closeVersions();
     else if (fullScreen) setFullScreen(false);
     else if (missing && missing.path !== skipped) setSkipped(missing.path);
+    else if (marking) marking.leave();
     else if (panel) openPanel(null);
     else if (selection || picking) select(null);
     else leave();
@@ -402,15 +406,17 @@ export default function Editor() {
       accessibilityState={{ disabled: !can || !!lock }}
       disabled={!can && !lock}
       hitSlop={9}
-      onLongPress={() => tellStep(label === 'Redo')}
+      onLongPress={() => !marking && tellStep(label === 'Redo')}
       onPress={onPress}>
       <Icon size={18} color={can ? color.fg : color.subtle} />
     </Pressable>
   );
   const undoRedo = (
     <>
-      {stepButton('Undo', snapshot.canUndo, Undo2, history('Undid', undo))}
-      {stepButton('Redo', snapshot.canRedo, Redo2, history('Redid', redo))}
+      {marking
+        ? stepButton('Undo', !!marking.undo, Undo2, () => marking.undo?.())
+        : stepButton('Undo', snapshot.canUndo, Undo2, history('Undid', undo))}
+      {stepButton('Redo', snapshot.canRedo && !marking, Redo2, history('Redid', redo))}
     </>
   );
   const playButton = (size: number) => (
@@ -546,7 +552,7 @@ export default function Editor() {
       bottomInset={!liquidGlass || stage ? 0 : !sideways ? covered || dockBottom + DOCK : item || picking ? dockBottom + DOCK : 0}
       onScrubbing={(on) => {
         useEngine.setState({ scrubbing: on });
-        if (on && playing) call('pause');
+        if (on) pauseToMove();
       }}
       onSeek={seek}
     />

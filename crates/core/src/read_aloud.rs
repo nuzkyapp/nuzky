@@ -68,6 +68,8 @@ pub struct VoiceInfo {
 #[serde(rename_all = "camelCase")]
 pub struct VoiceTerms {
     pub name: String,
+    /// The whole licence.
+    pub url: String,
     /// What the person has to do.
     pub duty: String,
     /// What the voice must not be used for.
@@ -94,6 +96,7 @@ impl From<&Voice> for VoiceInfo {
             caution: voice.caution.map(Into::into),
             terms: voice.terms.map(|terms| VoiceTerms {
                 name: terms.name.into(),
+                url: terms.url.into(),
                 duty: terms.duty.into(),
                 forbidden: terms.forbidden.iter().map(|&use_| use_.into()).collect(),
                 agreed: read_aloud::agreed(voice),
@@ -196,7 +199,8 @@ fn read(request: &Request, cache: &Path, cancel: &AtomicBool, report: Report) ->
     let from = if downloads { DOWNLOAD } else { 0.0 };
     report(from, Some("Reading aloud"));
     let made = read_aloud::make(&request.text, &voice, cache, cancel, &mut |now| match now {
-        Reading::Waiting => report(from, Some("Waiting for another natural voice to finish")),
+        Reading::Waiting if voice.apart() => report(from, Some("Waiting for another natural voice to finish")),
+        Reading::Waiting => report(from, Some("Waiting for another voice to finish")),
         Reading::At(part) => report(from + part * (1.0 - from), Some("Reading aloud")),
     })?;
     check_cancelled(cancel)?;
@@ -220,6 +224,8 @@ pub fn add(
     cancel: &AtomicBool,
     report: Report,
 ) -> anyhow::Result<Added> {
+    let project = open.state(SWITCHED)?.project;
+    read_aloud::check_captions(&project, place, request.captions, &read_aloud::voice(&request.voice)?)?;
     let (voice, made) = read(request, cache, cancel, report)?;
     let transcripts = open.read(SWITCHED, &mut |host| Ok(host.transcripts.clone()))?;
     let asset = read_aloud::keep(&made, &request.text, &voice, &transcripts)?;

@@ -16,13 +16,17 @@ export function pickedFormat() {
 }
 
 let listening = false;
+let saidNoClicks = false;
 
 /** The recording that runs after the window reloaded, and the end of one the system stopped. */
 export function watchScreenRecording() {
   void api.screenRecording().then((recording) => useScreen.setState({ recording }));
   if (listening) return;
   listening = true;
-  void listen("screen-recording-ended", () => void stopRecording(true));
+  void listen<string | null>("screen-recording-ended", async ({ payload: why }) => {
+    await stopRecording(true);
+    if (why) useEditor.getState().toast({ kind: "error", text: why });
+  });
 }
 
 export async function startRecording(window: ScreenWindow | null) {
@@ -40,6 +44,7 @@ export async function stopRecording(keep: boolean) {
   if (!useScreen.getState().recording || useScreen.getState().stopping) return;
   useScreen.setState({ stopping: true });
   const { toast, setSnap, snap: before } = useEditor.getState();
+  const { clicks } = useScreen.getState().recording!;
   try {
     const snap = await api.screenRecordStop(keep, !!before && !formatPicked.has(before.path), currentEpoch());
     if (snap) {
@@ -47,7 +52,9 @@ export async function stopRecording(keep: boolean) {
       const added = snap.project.assets[snap.project.assets.length - 1];
       const { width, height } = snap.project.canvas;
       const shaped = before && (before.project.canvas.width !== width || before.project.canvas.height !== height);
-      toast({ kind: "success", text: `${added?.name ?? "The recording"} is in Media${shaped ? ", and the project has its shape" : ""}`, action: undoAction(snap) });
+      const unseen = clicks || saidNoClicks ? "" : ". Wayland hides clicks, so it won't zoom in on them";
+      saidNoClicks ||= !clicks;
+      toast({ kind: "success", text: `${added?.name ?? "The recording"} is in Media${shaped ? ", and the project has its shape" : ""}${unseen}`, action: undoAction(snap) });
     } else if (!keep) toast({ kind: "info", text: "Recording deleted" });
     useScreen.setState({ recording: null });
   } catch (e) {

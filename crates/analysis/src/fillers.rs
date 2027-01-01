@@ -1,24 +1,22 @@
+use crate::thinking::{is_sound, may_mean};
 use crate::{Range, Transcript, Word};
 
-/// Conservative lexical proposals, not semantic judgements. cs: ehm/hmm/eee;
-/// en: um/uh/erm. Ambiguous cs jakoby/prostě and en like/you know require pauses
-/// (>=150 ms) or comma boundaries on BOTH sides. Immediate repeated words within
-/// 250 ms propose removing earlier copies, keeping the final one. Intentional
+/// Conservative lexical proposals, not semantic judgements: the hesitation sounds of the language (`thinking`), and words
+/// that may mean something, as cs jakoby/prostě and en like/you know, only with pauses (>=150 ms) or commas on BOTH
+/// sides. Immediate repeated words within 250 ms propose removing earlier copies, keeping the final one. Intentional
 /// repetition is indistinguishable from stuttering here: review before applying.
-/// Unsupported languages return no proposals.
 pub fn filler_words(transcript: &Transcript, language: &str) -> Vec<Range> {
     let language = if language == "auto" { transcript.language.as_str() } else { language };
-    if !matches!(language, "cs" | "en") {
-        return Vec::new();
-    }
     let words = &transcript.words;
     let normalized: Vec<String> = words.iter().map(|w| normalize(&w.text)).collect();
+    let texts: Vec<&str> = words.iter().map(|word| word.text.as_str()).collect();
     let mut ranges = Vec::new();
     for (index, word) in words.iter().enumerate() {
         let token = normalized[index].as_str();
         let simple = match language {
             "cs" => matches!(token, "ehm" | "hmm" | "eee"),
-            _ => matches!(token, "um" | "uh" | "erm"),
+            "en" => matches!(token, "um" | "uh" | "erm"),
+            _ => is_sound(&word.text, Some(language)),
         };
         let ambiguous = matches!((language, token), ("cs", "jakoby" | "prostě") | ("en", "like"));
         if simple || (ambiguous && isolated(words, index, index)) {
@@ -32,7 +30,13 @@ pub fn filler_words(transcript: &Transcript, language: &str) -> Vec<Range> {
         {
             ranges.push(Range { start_us: word.start_us, end_us: words[index + 1].end_us });
         }
-        if !token.is_empty()
+        let count = may_mean(&texts, index, language);
+        if count > 0 && index + count <= words.len() && isolated(words, index, index + count - 1) {
+            ranges.push(Range { start_us: word.start_us, end_us: words[index + count - 1].end_us });
+        }
+        // "nous nous sommes" and "die, die die Bahn nehmen" say a word twice and mean it.
+        if matches!(language, "cs" | "en")
+            && !token.is_empty()
             && !word.text.ends_with(['.', '?', '!', ',', ';', ':'])
             && let Some(next) = words.get(index + 1)
         {
@@ -130,6 +134,7 @@ mod tests {
             language: "cs".into(),
             segments: vec![],
             heard: None,
+            unwritten: Vec::new(),
             words: text
                 .split_whitespace()
                 .enumerate()

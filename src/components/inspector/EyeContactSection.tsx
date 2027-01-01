@@ -5,7 +5,6 @@ import { setEyeContact, useEditor, useJobs } from "../../lib/store";
 import type { Clip } from "../../lib/types";
 import { Button, ProgressBar, Section, Switch } from "../ui";
 import { useVisionModels } from "../../lib/visionModels";
-import { useFold } from "./folds";
 import { JobRow } from "./MediaSections";
 
 const isOn = (clip: Clip) => clip.content.type === "media" && !!clip.content.eyeContact;
@@ -15,7 +14,7 @@ const isOn = (clip: Clip) => clip.content.type === "media" && !!clip.content.eye
  * eyes turned to it (`crates/engine/src/eyes.rs`). The eyes are measured once per file in
  * the background; meanwhile the preview shows the clips as recorded and the section says how far it is.
  */
-export function EyeContactSection({ clips, fold = false }: { clips: Clip[]; fold?: boolean }) {
+export function EyeContactSection({ clips }: { clips: Clip[] }) {
   const project = useEditor((s) => s.snap!.project);
   const toast = useEditor((s) => s.toast);
   const ids = clips.map((c) => c.id);
@@ -32,24 +31,9 @@ export function EyeContactSection({ clips, fold = false }: { clips: Clip[]; fold
   const unavailable = models?.unavailable ? plainError(models.unavailable) : null;
   const download = () => api.startVisionModels(false, "eyes").catch((e) => toast({ kind: "error", text: errorText(e) }));
 
-  // Folded, the row still says what keeps the eyes from being corrected.
-  const status =
-    job?.progress != null
-      ? `measuring${job.progress > 0 ? ` ${Math.round(job.progress * 100)}%` : ""}`
-      : job?.failed != null
-        ? "not measured"
-        : some && unavailable
-          ? "can't run here"
-          : some && models && !models.downloaded
-            ? "needs the face models"
-            : waiting
-              ? "waiting"
-              : null;
-  const said = on ? "On" : some ? "Mixed" : "Off";
-  const folding = useFold("eyes", [said, status].filter(Boolean).join(" · "), some);
 
   return (
-    <Section title="Eye contact" fold={fold ? folding : undefined}>
+    <Section title="Eye contact">
       <div className="flex items-center justify-between gap-2">
         <span className="text-[12px] text-muted">Turn the eyes to the lens</span>
         <Switch label="Eye contact" checked={on} onChange={(v) => setEyeContact(ids, v)} disabledReason={unavailable && !some ? unavailable : undefined} />

@@ -596,6 +596,7 @@ fn read_aloud(path: &Path, text: &str, rest: &[&str]) -> Result<()> {
     let voice = voice.context("Name a voice with --voice; `nuzky voices` lists them")?;
     read_aloud::check_text(&text, &voice)?;
     read_aloud::require_here(&voice)?;
+    read_aloud::check_captions(&project, &place, captions, &voice)?;
     if voice.optional {
         nuzky_vision::models::require(&read_aloud::files(&voice), &nuzky_analysis::models_dir())?;
     }
@@ -1079,7 +1080,7 @@ fn render(project: &Project, out: &Path, options: ExportOptions) -> Result<()> {
 }
 
 pub fn run(mut args: Vec<String>) -> Result<()> {
-    nuzky_vision::separate::install(nuzky_analysis::models_dir);
+    nuzky_vision::separate::install(nuzky_analysis::models_dir, nuzky_vision::separate::COMPUTER);
     if let Some(at) = args.iter().position(|arg| arg == "--timeline") {
         ensure!(at + 1 < args.len(), "--timeline needs the name or the id of a timeline");
         let named = args.drain(at..at + 2).nth(1).expect("checked above");

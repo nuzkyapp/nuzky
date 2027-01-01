@@ -20,8 +20,9 @@ import Svg, { Path } from 'react-native-svg';
 
 import { adjustmentName } from '../../../../src/lib/effects';
 import { fadeCurve, fadeShade } from '../../../../src/lib/fades';
+import { flipsOf } from '../../../../src/lib/flip';
 import { graphicName } from '../../../../src/lib/graphics';
-import { isFreeze } from '../../../../src/lib/project';
+import { isFreeze, stemName } from '../../../../src/lib/project';
 import { retime } from '../../../../src/lib/retime';
 import { shapeName } from '../../../../src/lib/shapes';
 import { useEngine } from '../../engine';
@@ -72,8 +73,8 @@ export function clipName(project: Project, kind: ClipKind, clip: Clip): string {
   if (content.type === 'shape') return shapeName(content.kind);
   if (content.type === 'adjustment') return adjustmentName(clip);
   const asset = assetOf(project, clip);
-  if (kind === 'audio' && asset?.credit) return [asset.credit.title, asset.credit.author].filter(Boolean).join(' · ');
-  return asset?.name ?? '';
+  if (kind === 'audio' && asset?.credit) return [stemName(clip), asset.credit.title, asset.credit.author].filter(Boolean).join(' · ');
+  return [stemName(clip), asset?.name].filter(Boolean).join(' · ');
 }
 
 function iconOf(project: Project, clip: Clip, kind: ClipKind): LucideIcon {
@@ -376,6 +377,8 @@ export function Filmstrip({
   const map = retime(clip.content, clip.durationUs);
   const { speed, ramp, reverse, sourceInUs } = clip.content;
   const ahead = steady && speed === 1 && !ramp?.length && !reverse ? (sourceInUs / 1e6) * zoom : 0;
+  const [across, down] = flipsOf(clip);
+  const mirror = (across || down) && { transform: [{ scaleX: across ? -1 : 1 }, { scaleY: down ? -1 : 1 }] };
   const tiles = [];
   for (let i = Math.floor((from + ahead) / pitch); i * pitch - ahead < Math.min(to, width); i++) {
     const uri = pictureAt(strip, ahead ? (((i + 0.5) * pitch) / zoom) * 1e6 : map.sourceAt((((i + 0.5) * pitch) / zoom) * 1e6));
@@ -385,7 +388,7 @@ export function Filmstrip({
         key={i}
         fadeDuration={0}
         source={{ uri }}
-        style={[styles.tile, { left: i * pitch - ahead - from, width: pitch - 1, height }]}
+        style={[styles.tile, { left: i * pitch - ahead - from, width: pitch - 1, height }, mirror]}
       />,
     );
   }

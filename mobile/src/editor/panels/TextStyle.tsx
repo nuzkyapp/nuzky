@@ -6,6 +6,7 @@ import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import { BOX_RADIUS, weightOf } from '../../../../src/lib/presets';
 import {
   ALL_WEIGHTS,
+  ARRIVE_FROM,
   BOX,
   DEFAULT_FONT,
   SHADOW,
@@ -46,6 +47,8 @@ export type StyleProps = Restyle & {
   unit: number;
   /** The largest size they are drawn at, times `unit`, when not the timeline's. */
   maxSize?: number;
+  /** They are on a still picture, where no letter comes in. */
+  still?: boolean;
 };
 
 /** Every control of a text's style, its parts chosen by the chips on top. */
@@ -67,7 +70,7 @@ export function StyleControls(props: StyleProps) {
 
 /** The controls of one part of a text's style, for a panel that has the parts among its own tabs. */
 export function StyleRows({ part, ...props }: StyleProps & { part: StylePart }) {
-  const { texts, unit, onMove, onChange } = props;
+  const { texts, unit, still, onMove, onChange } = props;
   if (texts.length === 0) return null;
   const [{ style }] = texts;
   const { differ, all } = across(
@@ -92,10 +95,11 @@ export function StyleRows({ part, ...props }: StyleProps & { part: StylePart }) 
     get: (s: TextStyle) => string | null | undefined,
     change: (c: string) => StylePatch,
     none?: { on: boolean; patch: StylePatch },
+    own = COLORS,
   ) => (
     <ColorRow
       label={label}
-      colors={COLORS}
+      colors={own}
       value={differ(get) ? null : (get(style) ?? null)}
       none={none && { on: none.on, onPick: () => onChange(none.patch) }}
       onMove={(c) => onMove(change(c))}
@@ -164,6 +168,14 @@ export function StyleRows({ part, ...props }: StyleProps & { part: StylePart }) 
             (v) => ({ lineSpacing: v / 100 }),
           )}
         />
+        {!still &&
+          colors(
+            'Letters sharpen from',
+            (s) => s.arriveFrom,
+            (c) => ({ arriveFrom: c }),
+            { on: all((s) => !s.arriveFrom), patch: { arriveFrom: null } },
+            [ARRIVE_FROM, ...COLORS],
+          )}
       </>
     );
   if (part === 'box') {

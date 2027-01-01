@@ -9,7 +9,6 @@ import { editClip, readoutTime, setClipTransform, transformAtPlayhead, useEditor
 import type { Asset, Clip, Mask } from "../../lib/types";
 import { MaskGlyph } from "../MaskGlyph";
 import { Button, Checkbox, IconButton, Menu, PresetTile, Section, Segmented, Slider, gridKeys, lockedProps, useLockReason } from "../ui";
-import { summaryOf, useFold } from "./folds";
 import { QUIET } from "./Header";
 
 type Value = "x" | "y" | "width" | "height" | "rotation" | "feather";
@@ -17,11 +16,6 @@ type Value = "x" | "y" | "width" | "height" | "rotation" | "feather";
 const ROW = 32;
 const pct = (v: number) => String(Math.round(v));
 const shapeKeys = gridKeys("button");
-
-const said = (masks: Mask[]) =>
-  masks.length > 1
-    ? summaryOf([`${masks.length} masks`])
-    : summaryOf(masks.flatMap((m) => [maskName(m.kind).toLowerCase(), ...(isSubtracted(m) ? ["subtracted"] : []), ...(m.feather > 0 ? [`feather ${pct(m.feather * 100)} %`] : []), ...(m.invert ? ["inverted"] : [])]));
 
 /** The clip's masks from the first to the last, each a row to choose, move and remove it. */
 function MaskList({ clip, masks, chosen }: { clip: Clip; masks: Mask[]; chosen: number }) {
@@ -113,7 +107,7 @@ function MaskList({ clip, masks, chosen }: { clip: Clip; masks: Mask[]; chosen: 
 
 /**
  * Masks (videos and images): shapes that show only part of the picture, applied from the first to the last, each adding
- * to what shows or taking away from it. While the section is open the preview's handles are the chosen mask's. Width and
+ * to what shows or taking away from it. While it shows the preview's handles are the chosen mask's. Width and
  * height read in shares of the picture's shorter side, so equal values are round or square; the project keeps them in
  * shares of its width and height.
  */
@@ -125,8 +119,7 @@ export function MaskSection({ clip, asset }: { clip: Clip; asset: Asset }) {
   const picked = useChosenMask(clip.id, masks.length);
   const chosen = drawing?.index === null ? -1 : picked;
   const mask = masks[chosen] as Mask | undefined;
-  const fold = useFold("mask", said(masks), masks.length > 0);
-  useMaskSection(clip.id, fold.open);
+  useMaskSection(clip.id);
   const [menu, setMenu] = useState<{ x: number; y: number; keyboard: boolean; change: boolean } | null>(null);
   const full = tooManyMasks(masks.length);
   const side = maskSides(asset);
@@ -140,7 +133,6 @@ export function MaskSection({ clip, asset }: { clip: Clip; asset: Asset }) {
   return (
     <Section
       title="Mask"
-      fold={fold}
       actions={
         masks.length > 0 && (
           <Button
@@ -158,7 +150,7 @@ export function MaskSection({ clip, asset }: { clip: Clip; asset: Asset }) {
     >
       {masks.length > 0 && <MaskList clip={clip} masks={masks} chosen={chosen} />}
       {masks.length === 0 && (
-        <div role="group" aria-label="Mask shape" className="grid grid-cols-4 gap-2" onKeyDown={shapeKeys}>
+        <div role="group" aria-label="Mask shape" className="grid grid-cols-[repeat(auto-fill,minmax(58px,1fr))] gap-2" onKeyDown={shapeKeys}>
           {MASK_SHAPES.map(({ kind, label, title }) => (
             <PresetTile key={kind} short label={label} title={title} mark={kind} selected={!!drawing && kind === "path"} onClick={() => addShape(clip.id, kind, asset)}>
               <span className="absolute inset-0 flex items-center justify-center text-fg">
@@ -188,8 +180,8 @@ export function MaskSection({ clip, asset }: { clip: Clip; asset: Asset }) {
             </Button>
           </div>
           {clip.keyframes.length > 0 && <p className="text-[12px] text-muted">The mask follows the transform keyframes</p>}
-          <Slider label="Position X" name="Mask position X" neutral={0} value={mask.x * 100} min={-100} max={100} step={0.5} unit="%" format={(v) => v.toFixed(1)} onChange={(v) => set("x", v / 100)} />
-          <Slider label="Position Y" name="Mask position Y" neutral={0} value={mask.y * 100} min={-100} max={100} step={0.5} unit="%" format={(v) => v.toFixed(1)} onChange={(v) => set("y", v / 100)} />
+          <Slider label="Position X" name="Mask position X" neutral={0} value={mask.x * 100} min={-100} max={100} step={0.5} unit="%" format={(v) => String(Math.round(v * 10) / 10)} onChange={(v) => set("x", v / 100)} />
+          <Slider label="Position Y" name="Mask position Y" neutral={0} value={mask.y * 100} min={-100} max={100} step={0.5} unit="%" format={(v) => String(Math.round(v * 10) / 10)} onChange={(v) => set("y", v / 100)} />
           {hasWidth(mask.kind) && <Slider label="Width" name="Mask width" value={mask.width * side.width * 100} min={1} max={400} step={1} unit="%" format={pct} onChange={(v) => set("width", v / 100 / side.width)} />}
           {hasHeight(mask.kind) && (
             <Slider label={hasWidth(mask.kind) ? "Height" : "Thickness"} name={hasWidth(mask.kind) ? "Mask height" : "Mask thickness"} value={mask.height * side.height * 100} min={1} max={400} step={1} unit="%" format={pct} onChange={(v) => set("height", v / 100 / side.height)} />

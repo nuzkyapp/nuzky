@@ -485,24 +485,30 @@ FOLD = ("const b = [...document.querySelectorAll('aside[aria-label=Inspector] se
         ".find((b) => b.querySelector('h3')?.textContent === arguments[0]);")
 
 
-MORE = ("const m = document.querySelector('aside[aria-label=Inspector] button[data-more]');"
-        " if (m?.getAttribute('aria-expanded') === 'false') m.click(); return m?.getAttribute('aria-expanded') === 'true';")
+# The page of a video's or image's inspector each section is on.
+PAGE_OF = {'Transform': 'basic', 'Crop and shape': 'shape', 'Mask': 'shape', 'Background': 'cutout', 'Cut out object': 'cutout',
+           'Chroma key': 'cutout', 'Motion': 'motion', 'Animation': 'motion', 'Stabilization': 'fix', 'Enhance': 'fix', 'Eye contact': 'fix',
+           'Voice changer': 'audio', 'Equalizer': 'audio', 'Echo and rooms': 'audio'}
 
 
-def open_more(r):
-    """Opens More at the foot of the inspector's tab, where the seldom needed sections wait, and says whether it is open."""
-    return wait(lambda: r.s.run(MORE), 10)
+def open_page(r, page):
+    """Chooses a page in the inspector's rail and says whether it shows."""
+    return wait(lambda: r.s.run("""const t = document.querySelector(`[role=tablist][aria-label="Clip settings"] [data-tab="${arguments[0]}"]`);
+        if (t?.getAttribute('aria-selected') === 'false') t.click(); return t?.getAttribute('aria-selected') === 'true';""", page), 10)
 
 
-def unfold(r, title):
-    """Opens the inspector's folded section `title`, such as Crop and shape, opening More first when it waits there,
-    and says whether it is open."""
-    if not wait(lambda: r.s.run(FOLD + ' return !!b', title), 3):
-        open_more(r)
-        if not wait(lambda: r.s.run(FOLD + ' return !!b', title), 10):
-            return False
-    r.s.run(FOLD + " if (b.getAttribute('aria-expanded') === 'false') b.click()", title)
-    return wait(lambda: r.s.run(FOLD + " return b?.getAttribute('aria-expanded') === 'true'", title), 5)
+def open_section(r, title):
+    """Opens the page with the inspector's section `title`, such as Crop and shape, and the section where it folds, and
+    says whether it shows."""
+    if r.s.run("return document.querySelector('[role=tablist][aria-label=\"Clip settings\"] [data-tab=effects]') !== null") and PAGE_OF[title] == 'audio':
+        open_page(r, 'effects')
+    else:
+        open_page(r, PAGE_OF[title])
+    shows = lambda: r.s.run("return [...document.querySelectorAll('aside[aria-label=Inspector] section h3')].some((h) => h.textContent === arguments[0])", title)
+    if not wait(shows, 10):
+        return False
+    r.s.run(FOLD + " if (b?.getAttribute('aria-expanded') === 'false') b.click()", title)
+    return wait(lambda: r.s.run(FOLD + " return b?.getAttribute('aria-expanded') !== 'false'", title), 5)
 
 
 def preview_rect(r):
@@ -1077,7 +1083,7 @@ def system_locale(r, name):
 
 
 # The word timing models recognition downloads on first use; linked so no flow reaches the network.
-ALIGN_MODELS = ('wav2vec2-xls-r-300m-cs-250-q8_0.gguf', 'wav2vec2-base-960h.gguf')
+ALIGN_MODELS = ('wav2vec2-xls-r-300m-cs-250-q8_0.gguf', 'wav2vec2-base-960h.gguf', 'omniasr-ctc-300m-v2-q8_0.gguf')
 
 
 def transcript_pool():
@@ -1106,6 +1112,14 @@ def keep_transcripts(r):
             part = target.with_name(f'.{record.name}.{os.getpid()}')
             shutil.copyfile(record, part)
             os.replace(part, target)
+
+
+def pick_language(r, code, button='[data-spoken-language]'):
+    """Picks a language in the searchable list that `button` opens."""
+    r.s.run('document.querySelector(arguments[0]).click()', button)
+    option = "const o = document.querySelector(`[role=option][data-code='${arguments[0]}']`); if (!o) return false; o.click(); return true"
+    if not wait(lambda: r.s.run(option, code), 5):
+        raise AssertionError(f'{code} is not in the list of languages')
 
 
 def link_models(r, names=('ggml-small.bin', 'ggml-silero-v5.1.2.bin')):

@@ -1,10 +1,9 @@
-import { ArrowDown, ArrowUp, Trash2 } from 'lucide-react-native';
+import { ArrowDown, ArrowUp, Trash2, Undo2 } from 'lucide-react-native';
 import { useMemo, useState } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import Svg, { Circle, Path, Polygon, Rect } from 'react-native-svg';
-import { create } from 'zustand';
 
-import { masksOf, transformAtPlayhead } from '../../../../src/lib/keyframes';
+import { flipsOf } from '../../../../src/lib/flip';
 import {
   MASK_SHAPES,
   addMask,
@@ -25,25 +24,37 @@ import {
 import { maskCorners } from '../../../../src/lib/maskShape';
 import type { EditCmd, Mask, MaskKind } from '../../../../src/lib/types';
 import { fail } from '../../engine';
+import { color, font } from '../../theme';
 import type { Clip, Project } from '../../types';
 import { changeClips } from '../clipActions';
 import { HeadButton, Slide, Switch, Tiles, useReadout, type Tile } from '../controls';
+import {
+  cancelDrawing,
+  chooseMask,
+  finishDrawing,
+  masksAt,
+  startDrawing,
+  undoPoint,
+  useChosenMask,
+  useDrawingSays,
+  useMasks,
+} from '../MaskPen';
 import { ChipRow, PanelTabs } from '../parts';
 import type { Item } from '../state';
 import { ToolPanel } from '../ToolPanel';
 import { placed, useKeyframeNote } from './Transform';
 
-/** The mask tool, while whose panel is open the fingers on the preview move, size and turn the chosen mask. */
-export const MASK = 'mask';
-
-const useChosen = create<{ clipId: string; index: number }>(() => ({ clipId: '', index: 0 }));
-
-/** Which of the clip's `count` masks the panel and the fingers change: the first until another one is chosen. */
-export const useChosenMask = (clipId: string | undefined, count: number) =>
-  useChosen((s) => Math.min(s.clipId === clipId ? s.index : 0, count - 1));
+/** A shape somebody drew, for the tile that draws one. */
+const DRAWN: Mask['points'] = [
+  [0.1, 0.3],
+  [0.55, 0],
+  [1, 0.35],
+  [0.75, 1],
+  [0, 0.85],
+];
 
 function Glyph({ kind, tint }: { kind: MaskKind; tint: string }) {
-  const corners = maskCorners({ kind });
+  const corners = maskCorners({ kind, points: DRAWN });
   const shape = { fill: tint, fillOpacity: 0.25, stroke: tint, strokeWidth: 1.5 };
   const half = { fill: tint, fillOpacity: 0.25 };
   return (
@@ -59,39 +70,76 @@ function Glyph({ kind, tint }: { kind: MaskKind; tint: string }) {
   );
 }
 
-const TILES: Tile<MaskKind>[] = MASK_SHAPES.filter(({ kind }) => kind !== 'path').map(({ kind, label }) => ({
-  id: kind,
-  label,
-  draw: (tint) => <Glyph kind={kind} tint={tint} />,
-}));
-const ROWS = [TILES.slice(0, 3), TILES.slice(3)];
+const COLUMNS = 4;
+
+/** The shapes in two rows; `again` while the chosen mask is a drawn one, which Draw replaces. */
+function shapeRows(again: boolean) {
+  const tiles = MASK_SHAPES.map(({ kind, label }): Tile<MaskKind> => ({
+    id: kind,
+    label: kind === 'path' && again ? 'Draw again' : label,
+    name: kind === 'path' ? `${again ? 'Draw again' : 'Draw'}, by touch on the video. The other shapes need no drawing` : undefined,
+    draw: (tint) => <Glyph kind={kind} tint={tint} />,
+  }));
+  return [tiles.slice(0, COLUMNS), tiles.slice(COLUMNS)];
+}
 
 type Tab = 'size' | 'place' | 'edge' | 'mode';
 type Value = 'x' | 'y' | 'width' | 'height' | 'rotation' | 'feather';
 
 /** Shows only the part of the picture inside its shapes, each adding to what the ones before it show or taking away from
- * it; their size, place and edge follow the keyframes. A shape drawn on the computer keeps its points here. */
+ * it; their size, place and edge follow the keyframes. Draw takes the points of a shape of one's own on the preview. */
 export function MaskPanel({ project, item }: { project: Project; item: Item }) {
   const { clip } = item;
   const ids = [clip.id];
   const [tabbed, setTabbed] = useState<Tab>('size');
   const [adding, setAdding] = useState(false);
-  const shownMasks = useReadout((tUs) => JSON.stringify(masksOf(transformAtPlayhead(clip, tUs))));
+  const shownMasks = useReadout((tUs) => JSON.stringify(masksAt(clip, tUs)));
   const masks = useMemo(() => JSON.parse(shownMasks) as Mask[], [shownMasks]);
   const chosen = useChosenMask(clip.id, masks.length);
   const note = useKeyframeNote(project, clip);
+  const drawing = useMasks((s) => s.drawing);
+  const says = useDrawingSays(clip);
   const { content } = clip;
   const asset = content.type === 'media' ? project.assets.find((a) => a.id === content.assetId) : undefined;
   if (!asset) return null;
   const mask = adding ? undefined : masks[chosen];
+  if (drawing)
+    return (
+      <ToolPanel
+        title="Draw a mask"
+        done={false}
+        right={
+          <>
+            <HeadButton
+              label="Undo"
+              name="Take the last point back"
+              Icon={Undo2}
+              always
+              why={drawing.points.length === 0 ? 'There is no point to take back.' : null}
+              onPress={undoPoint}
+            />
+            <HeadButton label="Cancel" always onPress={cancelDrawing} />
+            <HeadButton label="Done" onPress={finishDrawing} />
+          </>
+        }>
+        <Text accessibilityLiveRegion="polite" style={styles.says}>
+          {says}
+        </Text>
+      </ToolPanel>
+    );
+  const flips = flipsOf(clip);
   const side = maskSides(asset);
   const tab = mask && !hasHeight(mask.kind) && tabbed === 'size' ? 'place' : tabbed;
   const choose = (index: number) => {
     setAdding(false);
-    useChosen.setState({ clipId: clip.id, index });
+    chooseMask(clip.id, index);
   };
   const change = (build: (clip: Clip) => EditCmd[]) => void changeClips(ids, ({ clip }) => build(clip)).catch(fail);
   const pick = (kind: MaskKind) => {
+    if (kind === 'path') {
+      startDrawing(clip, mask ? chosen : null);
+      return setAdding(false);
+    }
     if (mask) {
       if (mask.kind !== kind) change((c) => maskShape(c, chosen, kind));
       return;
@@ -114,7 +162,7 @@ export function MaskPanel({ project, item }: { project: Project; item: Item }) {
       max={max}
       step={step}
       format={turn ? (v) => `${v}°` : undefined}
-      change={(v) => placed((t) => maskValues(t, chosen, { [key]: v / per }))}
+      change={(v) => placed((t) => maskValues(t, chosen, { [key]: v / per }, flips))}
     />
   );
   const full = tooManyMasks(masks.length);
@@ -141,8 +189,9 @@ export function MaskPanel({ project, item }: { project: Project; item: Item }) {
           onPick={choose}
         />
       )}
-      {mask?.kind !== 'path' &&
-        ROWS.map((tiles, i) => <Tiles key={i} label="Mask shape" tiles={tiles} value={mask?.kind} onPick={pick} />)}
+      {shapeRows(mask?.kind === 'path').map((tiles, i) => (
+        <Tiles key={i} label="Mask shape" tiles={tiles} columns={COLUMNS} value={mask?.kind} onPick={pick} />
+      ))}
       {mask && (
         <>
           <PanelTabs
@@ -199,4 +248,5 @@ export function MaskPanel({ project, item }: { project: Project; item: Item }) {
 
 const styles = StyleSheet.create({
   order: { flexDirection: 'row', gap: 10 },
+  says: { color: color.muted, fontFamily: font.regular, fontSize: 14, lineHeight: 20 },
 });

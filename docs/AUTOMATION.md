@@ -79,7 +79,7 @@ After connecting by hand, turn on **Agent access** in Settings › AI. Until you
 With `--project` and Nuzky closed, the server does everything itself: it cuts, adds captions and exports. You need two things first:
 
 - **A project file.** Make one in Nuzky and close it, or with `nuzky new`.
-- **A speech model**, for anything that works with words. Transcribe any video once in Nuzky's Transcript tab and it is there, or run `nuzky speech-models download large-v3-turbo-q5_0 en` with the language you speak. Without the app nobody can be asked about a download, so tools that lack a model answer `MODEL_MISSING` and say how to get it. The tools that recognise speech, `transcribe` and `measure_template`, do download one thing without asking, with or without the app: the model that times English or Czech words (207 or 373 MB), unless it is there.
+- **A speech model**, for anything that works with words. Transcribe any video once in Nuzky's Transcript tab and it is there, or run `nuzky speech-models download large-v3-turbo-q5_0 en` with the language you speak. Without the app nobody can be asked about a download, so tools that lack a model answer `MODEL_MISSING` and say how to get it. The tools that recognise speech, `transcribe` and `measure_template`, do download one thing without asking, with or without the app: the model that times the words (207 MB for English, 373 MB for Czech, 360 MB for all other languages together), unless it is there.
 
 While the server runs, it holds the project. Opening it for writing a second time fails with `PROJECT_BUSY`.
 

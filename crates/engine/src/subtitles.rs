@@ -98,6 +98,7 @@ mod tests {
             box_radius: BOX_RADIUS,
             max_lines: None,
             even_lines: false,
+            language: None,
             arrive_from: None,
         };
         let content = ClipContent::Text { text: text.into(), style, transform: Default::default(), words: Vec::new() };

@@ -5,10 +5,9 @@ import type { ElevenLabsAccount, VoiceInfo } from '../../src/lib/types';
 import { call, message, result } from './engine';
 
 /** The user's ElevenLabs account; `undefined` until it was looked for, null when none is connected. */
-export const useElevenLabs = create<{ account: ElevenLabsAccount | null | undefined; voices: VoiceInfo[]; voice: string | null }>(() => ({
+export const useElevenLabs = create<{ account: ElevenLabsAccount | null | undefined; voices: VoiceInfo[] }>(() => ({
   account: undefined,
   voices: [],
-  voice: null,
 }));
 
 const set = useElevenLabs.setState;
@@ -42,7 +41,7 @@ export async function connectElevenLabs(key: string): Promise<string | null> {
 export async function disconnectElevenLabs() {
   await call('disconnectElevenLabs');
   looks++;
-  set({ account: null, voices: [], voice: null });
+  set({ account: null, voices: [] });
 }
 
 export async function loadVoices() {

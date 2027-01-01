@@ -1,5 +1,6 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { AlertTriangle, Check, ChevronDown, Loader2 } from "lucide-react";
+import { useAnchored } from "../lib/anchored";
 import { api } from "../lib/api";
 import { fontCss, useFontFamilies } from "../lib/fonts";
 import { DEFAULT_FONT, WEIGHT_NAMES } from "../lib/textStyle";
@@ -108,10 +109,8 @@ function FontMenu({
   const { fonts, error } = useFontFamilies();
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
-  const [pos, setPos] = useState<CSSProperties>({ visibility: "hidden" });
-  const ref = useRef<HTMLDivElement>(null);
+  const { ref, search, pos } = useAnchored(anchor, { width: MENU_W, height: MENU_H, onClose });
   const list = useRef<HTMLDivElement>(null);
-  const search = useRef<HTMLInputElement>(null);
   const id = useId();
   const family = value ?? DEFAULT_FONT;
   const single = weights.length === 1 ? `${family} has only one weight` : undefined;
@@ -163,34 +162,6 @@ function FontMenu({
   useEffect(() => {
     if (follow.current) list.current?.querySelector(`[data-i="${active}"]`)?.scrollIntoView({ block: "nearest" });
   }, [active, items]);
-
-  // Below the button when there is room, otherwise above; always inside the window.
-  useLayoutEffect(() => {
-    const r = anchor.getBoundingClientRect();
-    const width = Math.max(r.width, MENU_W);
-    const left = Math.max(8, Math.min(r.left, window.innerWidth - width - 8));
-    const below = window.innerHeight - r.bottom - 12;
-    const above = r.top - 12;
-    if (below >= 240 || below >= above) setPos({ left, width, top: r.bottom + 4, maxHeight: Math.min(MENU_H, below) });
-    else setPos({ left, width, bottom: window.innerHeight - r.top + 4, maxHeight: Math.min(MENU_H, above) });
-  }, [anchor]);
-
-  // After positioning: a hidden field cannot take focus.
-  useEffect(() => {
-    if (pos.visibility !== "hidden") search.current?.focus();
-  }, [pos]);
-
-  useEffect(() => {
-    const outside = (e: Event) => !ref.current?.contains(e.target as Node) && !anchor.contains(e.target as Node) && onClose();
-    window.addEventListener("pointerdown", outside, true);
-    window.addEventListener("resize", onClose);
-    window.addEventListener("blur", onClose);
-    return () => {
-      window.removeEventListener("pointerdown", outside, true);
-      window.removeEventListener("resize", onClose);
-      window.removeEventListener("blur", onClose);
-    };
-  }, [anchor, onClose]);
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     follow.current = true;

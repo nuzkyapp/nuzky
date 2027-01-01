@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Measures the caption models with Nuzky's own recognition, for docs/research/2026-12-23-caption-models.md.
+"""Measures the caption models with Nuzky's own recognition, for docs/research/2026-12-23-caption-models.md and
+2027-01-03-more-languages.md.
 
   scripts/speech-models-bench.py fetch <folder> [languages]   the first test recordings of FLEURS, joined per language
   scripts/speech-models-bench.py words <folder> <models> [languages]   words each model gets wrong in a language
@@ -28,8 +29,10 @@ LANGUAGES = dict(
     pt='pt_br', ro='ro_ro', ru='ru_ru', sd='sd_in', sl='sl_si', sn='sn_zw', so='so_so', sr='sr_rs', sv='sv_se', sw='sw_ke',
     ta='ta_in', te='te_in', tg='tg_tj', th='th_th', tl='fil_ph', tr='tr_tr', ur='ur_pk', uz='uz_uz', vi='vi_vn', yo='yo_ng',
     yue='yue_hant_hk', zh='cmn_hans_cn')
-# Written without spaces between words, so their characters are compared.
-SPACELESS = {'ja', 'km', 'lo', 'my', 'th', 'yue', 'zh'}
+# Written without spaces between words, or as Korean with spaces people put differently, so their characters are compared.
+SPACELESS = {'ja', 'km', 'ko', 'lo', 'my', 'th', 'yue', 'zh'}
+# Whisper writes Serbian in the Latin alphabet, FLEURS in the Cyrillic one; the two match letter by letter.
+SERBIAN = str.maketrans(dict(zip('абвгдђежзијклљмнњопрстћуфхцчџш', 'a b v g d đ e ž z i j k l lj m n nj o p r s t ć u f h c č dž š'.split())))
 # Vowel points that Arabic and Hebrew leave out at will.
 POINTS = re.compile('[\u0591-\u05bd\u05bf-\u05c7\u0640\u064b-\u0652\u0670\u200d]')
 RECORDINGS, SPEED_RECORDINGS, RUNS, RATE, LEVEL_DB = 60, 8, 5, 16_000, -20
@@ -79,6 +82,8 @@ def words(text, language):
     """Lower-case words without punctuation, characters where no spaces part the words; the apostrophe and the hyphen split
     words on both sides alike. The vowel signs of Hindi, Thai and others belong to their letters, and a digit counts the
     same in every script."""
+    if language == 'sr':
+        text = text.lower().translate(SERBIAN)
     text = POINTS.sub('', unicodedata.normalize('NFKC', text).lower()).replace('\u200c', ' ' if language == 'fa' else '')
     plain = ''.join(str(unicodedata.digit(c)) if c.isdigit() else c if c.isalnum() or unicodedata.category(c)[0] == 'M' else ' '
                     for c in text)

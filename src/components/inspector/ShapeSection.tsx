@@ -2,12 +2,11 @@ import { useShallow } from "zustand/react/shallow";
 import { flipCrop, flipsOf } from "../../lib/flip";
 import { RotateCcw } from "lucide-react";
 import { NO_CROP, NO_SHAPE } from "../../lib/presets";
-import { EDGES, cornerEdits, cornersOf, isCropped, uncropEdits, withEdge, type Corners } from "../../lib/crop";
+import { EDGES, cornerEdits, cornersOf, uncropEdits, withEdge, type Corners } from "../../lib/crop";
 import { cancelCrop, finishCrop, typeCrop, useCropping } from "../../lib/cropUi";
 import { editClip, readoutTime, setClipTransform, transformAtPlayhead, useCanvasUnit, useEditor } from "../../lib/store";
 import type { Clip, Crop, Shape } from "../../lib/types";
 import { ColorInput, IconButton, NumberInput, Section, Segmented, Slider } from "../ui";
-import { summaryOf, useFold } from "./folds";
 import { QUIET } from "./Header";
 
 type Media = Extract<Clip["content"], { type: "media" }>;
@@ -29,7 +28,7 @@ export function CropFields({ clip }: { clip: Clip }) {
     else void setClipTransform(clip.id, (t) => ({ crop: cut(t.crop) }), `${clip.id}:crop:${edge}`);
   };
   return (
-    <div className="grid grid-cols-2 gap-2" role="group" aria-label="Crop">
+    <div className="grid grid-cols-[repeat(auto-fill,minmax(104px,1fr))] gap-2" role="group" aria-label="Crop">
       {EDGES.map((e) => (
         <span key={e.key} className="relative flex items-center">
           <span aria-hidden className={`pointer-events-none absolute left-2 text-[12px] ${crop[e.key] > 0 ? "text-fg" : "text-muted"}`}>
@@ -67,14 +66,10 @@ export function ShapeSection({ clip, content }: { clip: Clip; content: Media }) 
     void editClip(clip.id, (c) => uncropEdits(c, NO_SHAPE));
   };
   const kind = cornersOf(shape.radius);
-  const cropped = isCropped(clip);
-  const said = summaryOf([kind !== "rectangle" && kind, cropped && "cropped", shape.borderWidth > 0 && "border", shape.shadow > 0 && "shadow"].filter((p): p is string => !!p));
-  const fold = useFold("shape", said, said !== "None");
 
   return (
     <Section
       title="Crop and shape"
-      fold={fold}
       actions={
         <IconButton label="Reset crop and shape" className={QUIET} disabled={plain} onClick={reset}>
           <RotateCcw size={14} />

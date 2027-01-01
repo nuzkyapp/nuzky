@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use anyhow::{Context, Result, ensure};
-use nuzky_engine::{model::Asset, speech::Word};
+use nuzky_engine::{edit::TimeRange, model::Asset, speech::Word};
 use serde::{Deserialize, Serialize};
 
 const SAMPLE_BYTES: u64 = 1024 * 1024;
@@ -44,6 +44,9 @@ pub struct Record {
     /// clear or, as before 24 Dec 2026 and on a processor, not looked for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heard: Option<String>,
+    /// Where the word timing model hears words recognition left out, so that the voice there is no hesitation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unwritten: Vec<TimeRange>,
 }
 
 impl Record {
@@ -209,6 +212,7 @@ mod tests {
             segments: vec![],
             alignment: None,
             heard: None,
+            unwritten: Vec::new(),
         };
         store.put(&asset, &record).unwrap();
         let copy = dir.join("copy");
@@ -261,6 +265,7 @@ mod tests {
             segments: vec![],
             alignment: None,
             heard: None,
+            unwritten: Vec::new(),
         };
         store.put(&asset, &record).unwrap();
         asset.path = copy.to_string_lossy().into();

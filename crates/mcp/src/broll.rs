@@ -164,7 +164,7 @@ pub fn suggest(project: &Project, words: &[TimelineWord], range: Option<[usize; 
                 start_us,
                 end_us,
                 duration_us,
-                text: words[from..=to].iter().map(|w| w.text.trim()).collect::<Vec<_>>().join(" "),
+                text: nuzky_engine::writing::join(words[from..=to].iter().map(|w| w.text.trim())),
                 asset_id: found.asset.id.clone(),
                 asset_name: found.asset.name.clone(),
                 said,

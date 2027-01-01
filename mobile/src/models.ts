@@ -2,11 +2,11 @@ import { Alert } from 'react-native';
 import { create } from 'zustand';
 
 import { ELEVENLABS } from '../../src/lib/onlineWords';
-import { RETIRED_MODEL, SPEECH_LANGUAGES, languageName } from '../../src/lib/transcript';
+import { RETIRED_MODEL, languageName } from '../../src/lib/transcript';
 import type { ExportModels } from '../../src/lib/types';
-import { showActionSheet } from './ActionSheet';
 import { call, message, result, runJob, startJob, useEngine, waitJob } from './engine';
 import { say, sayWhy } from './Messages';
+import { askLanguage } from './languages';
 import { lookOnline } from './onlineSpeech';
 import { onCellular, setSettings, useSettings } from './settings';
 import type { SpeechModels, VisionModels, VisionSet } from './types';
@@ -78,20 +78,16 @@ export function chooseLanguage(closed?: () => void) {
     closed?.();
     return sayWhy('Wait until the captions model is downloaded, then change the language.');
   }
-  showActionSheet(
-    {
-      title: 'Spoken language',
-      options: [...SPEECH_LANGUAGES.map(([, name]) => name), 'Cancel'],
-      cancelButtonIndex: SPEECH_LANGUAGES.length,
-      userInterfaceStyle: 'dark',
-    },
-    (i) => {
-      closed?.();
-      if (i >= SPEECH_LANGUAGES.length) return;
-      setSettings({ speechLanguage: SPEECH_LANGUAGES[i][0], speechLanguageChosen: true });
+  askLanguage({
+    title: 'Spoken language',
+    value: useSettings.getState().speechLanguage,
+    auto: true,
+    onPick: (speechLanguage) => {
+      setSettings({ speechLanguage, speechLanguageChosen: true });
       refreshModels().catch((e) => useEngine.setState({ error: message(e) }));
     },
-  );
+    onClose: closed,
+  });
 }
 
 /** Deletes a captions model from the phone, and what was downloaded of it. */

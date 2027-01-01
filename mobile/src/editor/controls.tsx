@@ -79,11 +79,14 @@ export function Switch({
   on,
   detail,
   warn,
+  within,
   onChange,
 }: {
   label: string;
   on: boolean[];
   detail?: string;
+  /** It stands among controls that are dimmed together while the AI edits. */
+  within?: boolean;
   /** The detail tells of a problem the switch solves. */
   warn?: boolean;
   onChange: (on: boolean) => void;
@@ -91,7 +94,7 @@ export function Switch({
   const lock = useLock();
   const all = on.every(Boolean);
   return (
-    <View style={[styles.row, !!lock && styles.off]}>
+    <View style={[styles.row, !!lock && !within && styles.off]}>
       <Text style={styles.label}>{label}</Text>
       {warn && <TriangleAlert size={14} color={color.warn} />}
       {detail && <Text style={styles.mixed}>{detail}</Text>}
@@ -154,18 +157,27 @@ export function Dimmed({ why, children }: { why: string | null; children: ReactN
   );
 }
 
-export type Tile<T> = { id: T; label: string; draw: (tint: string) => ReactNode };
+export type Tile<T> = {
+  id: T;
+  label: string;
+  /** What a screen reader says instead of the label. */
+  name?: string;
+  draw: (tint: string) => ReactNode;
+};
 
-/** Choices drawn as tiles that share the row, each with its name, the chosen one in `accent`. */
+/** Choices drawn as tiles that share the row, each with its name, the chosen one in `accent`. With `columns` a row of
+ * fewer keeps the width of the others. */
 export function Tiles<T>({
   label,
   tiles,
   value,
+  columns = tiles.length,
   onPick,
 }: {
   label: string;
   tiles: readonly Tile<T>[];
   value: T | undefined;
+  columns?: number;
   onPick: (id: T) => void;
 }) {
   const lock = useLock();
@@ -177,7 +189,7 @@ export function Tiles<T>({
           <Pressable
             key={tile.label}
             accessibilityRole="radio"
-            accessibilityLabel={tile.label}
+            accessibilityLabel={tile.name ?? tile.label}
             accessibilityHint={lock ?? undefined}
             accessibilityState={{ selected: on, disabled: !!lock }}
             onPress={() => (lock ? sayWhy(lock) : onPick(tile.id))}
@@ -194,6 +206,9 @@ export function Tiles<T>({
           </Pressable>
         );
       })}
+      {Array.from({ length: columns - tiles.length }, (_, i) => (
+        <View key={i} style={styles.noTile} />
+      ))}
     </View>
   );
 }
@@ -220,6 +235,8 @@ const styles = StyleSheet.create({
     borderColor: 'transparent',
     backgroundColor: color.raised,
   },
+  /** As wide as a tile, whose sides and edge count into its width. */
+  noTile: { flex: 1, paddingHorizontal: 4, borderWidth: 1.5, borderColor: 'transparent' },
   tileOn: { backgroundColor: color.accentTint, borderColor: color.accent },
   drawing: { height: 22, justifyContent: 'center', alignItems: 'center' },
   tileLabel: { color: color.fg, fontFamily: font.medium, fontSize: 11 },

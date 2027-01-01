@@ -4,6 +4,7 @@ import { useEditor } from "../../lib/store";
 import { formatTime } from "../../lib/time";
 import { openTimelineOf } from "../../lib/timelineViews";
 import { paragraphs } from "../../lib/transcript";
+import { joinWords } from "../../lib/writing";
 import type { HeardWord } from "../../lib/types";
 
 /** Scrolled this close to the end, the text stays at the end as it grows. */
@@ -33,7 +34,7 @@ export function HeardText({ words }: { words: HeardWord[] }) {
   const follows = useRef(true);
   const paras = useMemo(() => {
     const said = words.map((w) => ({ ...w, kind: "word" }));
-    return paragraphs(said).map(([from, to]) => ({ from, startUs: words[from].startUs, text: words.slice(from, to).map((w) => w.text).join(" ") }));
+    return paragraphs(said).map(([from, to]) => ({ from, startUs: words[from].startUs, text: joinWords(words.slice(from, to).map((w) => w.text)) }));
   }, [words]);
   const toEnd = () => {
     if (box.current && follows.current) box.current.scrollTop = box.current.scrollHeight;

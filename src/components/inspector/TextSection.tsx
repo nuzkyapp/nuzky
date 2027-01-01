@@ -545,14 +545,8 @@ export function MoreStyle({ style, styles, setStyle, unit = 1 }: StyleProps) {
       {box && (
         <>
           <ColorInput label="Box color" mixed={differ((s) => s.background?.slice(0, 7))} value={box} onChange={(v) => setStyle(boxColorPatch(v), "bgColor")} />
-          <div className="grid grid-cols-2 gap-2">
-            <div className="min-w-0">
-              <Slider label="Box opacity" narrow mixed={differ((s) => s.background && Math.round(boxOpacity(s.background) * 100))} value={boxOpacity(box) * 100} min={0} max={100} step={1} unit="%" format={percent} onChange={(v) => setStyle(boxOpacityPatch(v / 100), "bgOpacity")} />
-            </div>
-            <div className="min-w-0">
-              <Slider label="Corners" name="Box corners" narrow mixed={differ((s) => s.boxRadius ?? BOX_RADIUS)} value={(style.boxRadius ?? BOX_RADIUS) * 100} min={0} max={100} step={1} unit="%" format={percent} onChange={(v) => setStyle({ boxRadius: v / 100 }, "boxRadius")} />
-            </div>
-          </div>
+          <Slider label="Box opacity" mixed={differ((s) => s.background && Math.round(boxOpacity(s.background) * 100))} value={boxOpacity(box) * 100} min={0} max={100} step={1} unit="%" format={percent} onChange={(v) => setStyle(boxOpacityPatch(v / 100), "bgOpacity")} />
+          <Slider label="Corners" name="Box corners" mixed={differ((s) => s.boxRadius ?? BOX_RADIUS)} value={(style.boxRadius ?? BOX_RADIUS) * 100} min={0} max={100} step={1} unit="%" format={percent} onChange={(v) => setStyle({ boxRadius: v / 100 }, "boxRadius")} />
         </>
       )}
       <Checkbox toggle label="Letters sharpen one by one" {...on((s) => !!s.arriveFrom)} onChange={(v) => setStyle((s) => ({ arriveFrom: v ? (s.arriveFrom ?? ARRIVE_FROM) : null }), "arrive")} />
@@ -561,21 +555,10 @@ export function MoreStyle({ style, styles, setStyle, unit = 1 }: StyleProps) {
       {shadow && (
         <>
           <ColorInput label="Color" name="Shadow color" mixed={shadowDiffers("color")} value={shadow.color} onChange={(color) => setShadow({ color }, "shadowColor")} />
-          {/* A cell each, so stacked sliders' pull towards the one above leaves these rows level. */}
-          <div className="grid grid-cols-2 gap-2">
-            <div className="min-w-0">
-              <Slider label="Opacity" name="Shadow opacity" narrow mixed={shadowDiffers("opacity")} value={shadow.opacity * 100} min={0} max={100} step={1} unit="%" format={percent} onChange={(v) => setShadow({ opacity: v / 100 }, "shadowOpacity")} />
-            </div>
-            <div className="min-w-0">
-              <Slider label="Blur" name="Shadow blur" narrow mixed={shadowDiffers("blur")} value={shadow.blur} min={0} max={100} step={1} unit="%" format={percent} onChange={(blur) => setShadow({ blur }, "shadowBlur")} />
-            </div>
-            <div className="min-w-0">
-              <Slider label="Distance" name="Shadow distance" narrow mixed={shadowDiffers("distance")} value={shadow.distance} min={0} max={100} step={1} format={percent} onChange={(distance) => setShadow({ distance }, "shadowDistance")} />
-            </div>
-            <div className="min-w-0">
-              <Slider label="Angle" name="Shadow angle" narrow mixed={shadowDiffers("angle")} value={shadow.angle} min={-180} max={180} step={1} unit="°" format={percent} parse={degrees} onChange={(angle) => setShadow({ angle }, "shadowAngle")} />
-            </div>
-          </div>
+          <Slider label="Opacity" name="Shadow opacity" mixed={shadowDiffers("opacity")} value={shadow.opacity * 100} min={0} max={100} step={1} unit="%" format={percent} onChange={(v) => setShadow({ opacity: v / 100 }, "shadowOpacity")} />
+          <Slider label="Blur" name="Shadow blur" mixed={shadowDiffers("blur")} value={shadow.blur} min={0} max={100} step={1} unit="%" format={percent} onChange={(blur) => setShadow({ blur }, "shadowBlur")} />
+          <Slider label="Distance" name="Shadow distance" mixed={shadowDiffers("distance")} value={shadow.distance} min={0} max={100} step={1} format={percent} onChange={(distance) => setShadow({ distance }, "shadowDistance")} />
+          <Slider label="Angle" name="Shadow angle" mixed={shadowDiffers("angle")} value={shadow.angle} min={-180} max={180} step={1} unit="°" format={percent} parse={degrees} onChange={(angle) => setShadow({ angle }, "shadowAngle")} />
         </>
       )}
     </>

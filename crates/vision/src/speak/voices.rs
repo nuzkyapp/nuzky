@@ -398,8 +398,6 @@ pub const VOICES: &[Voice] = &[
         terms: None,
         sample: include_bytes!("../../../../assets/voices/en-emma.ogg"),
     },
-    // Phones have neither the memory nor the room for the Czech voices.
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     Voice {
         id: Cow::Borrowed("cs-klara"),
         name: Cow::Borrowed("Klára"),
@@ -414,7 +412,6 @@ pub const VOICES: &[Voice] = &[
         terms: None,
         sample: include_bytes!("../../../../assets/voices/cs-klara.ogg"),
     },
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     Voice {
         id: Cow::Borrowed("cs-marek"),
         name: Cow::Borrowed("Marek"),

@@ -160,6 +160,10 @@ impl<'a> Speech<'a> {
             "NOTHING_TO_DUB: Dubbing needs a video or a voiceover where somebody speaks."
         );
         files.extend(also);
+        // Before ElevenLabs charges for it: the captions of the speech become captions of the dub.
+        if project.tracks.iter().any(Track::is_speech_captions) {
+            crate::transcript::ensure_drawn(Some(&request.to))?;
+        }
         Ok(Self { project, files })
     }
 
@@ -348,6 +352,7 @@ pub fn keep(dubbed: &Dubbed, request: &Request, transcripts: &TranscriptStore) -
                 segments,
                 alignment: Some(MADE.into()),
                 heard: None,
+                unwritten: Vec::new(),
             };
             transcripts.put(&asset, &record)?;
         }

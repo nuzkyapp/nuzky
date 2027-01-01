@@ -1,5 +1,6 @@
-//! The subject model with the same result in less memory: its two hungriest steps, taken in parts and added up, which
-//! is what they compute anyway. Works on the ONNX file's bytes, so the model that is downloaded stays as it is.
+//! Models in less memory: the subject model with the same result, its two hungriest steps taken in parts and added up,
+//! which is what they compute anyway, and the voice separation model for a shorter sound. Works on the ONNX file's bytes,
+//! so the model that is downloaded stays as it is.
 
 /// A field of a protobuf message: its number, its bytes with the tag and its content.
 struct Field<'a> {
@@ -61,7 +62,9 @@ pub(crate) fn put(out: &mut Vec<u8>, number: u64, body: &[u8]) {
 const GRAPH: u64 = 7;
 const NODE: u64 = 1;
 const INITIALIZER: u64 = 5;
+const INPUT: u64 = 11;
 const OUTPUT: u64 = 12;
+const FLOAT: u8 = 1;
 
 struct Node<'a> {
     inputs: Vec<&'a str>,
@@ -104,14 +107,29 @@ impl Added {
         put(&mut self.0, NODE, &body);
     }
 
-    fn numbers(&mut self, name: &str, values: &[i64]) {
-        const INT64: u8 = 7;
-        let mut body = vec![1 << 3];
-        put_varint(&mut body, values.len() as u64);
-        body.extend_from_slice(&[2 << 3, INT64]);
+    fn tensor(&mut self, name: &str, dims: &[i64], kind: u8, raw: &[u8]) {
+        let mut body = Vec::new();
+        for &dim in dims {
+            body.push(1 << 3);
+            put_varint(&mut body, dim as u64);
+        }
+        body.extend_from_slice(&[2 << 3, kind]);
         put(&mut body, 8, name.as_bytes());
-        put(&mut body, 9, &values.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>());
+        put(&mut body, 9, raw);
         put(&mut self.0, INITIALIZER, &body);
+    }
+
+    fn table(&mut self, name: &str, dims: &[i64], values: &[i64]) {
+        const INT64: u8 = 7;
+        self.tensor(name, dims, INT64, &values.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>());
+    }
+
+    fn numbers(&mut self, name: &str, values: &[i64]) {
+        self.table(name, &[values.len() as i64], values);
+    }
+
+    fn zeros(&mut self, name: &str, dims: &[i64]) {
+        self.tensor(name, dims, FLOAT, &vec![0; dims.iter().product::<i64>() as usize * 4]);
     }
 
     /// The channels `from..to` of `input`, its second dimension.
@@ -216,4 +234,165 @@ pub fn lean(bytes: &[u8], side: usize) -> Option<Vec<u8>> {
         if field.number == GRAPH { put(&mut out, GRAPH, &changed) } else { out.extend_from_slice(field.whole) }
     }
     Some(out)
+}
+
+/// Frames the voice separation model hears in `windows` of its windows of 64, whose last one is 52 short.
+pub const fn frames_in(windows: usize) -> usize {
+    windows * 64 - 52
+}
+
+/// How many windows the voice separation model is built for.
+const WINDOWS: i64 = 18;
+/// It looks at the sound coarser in time in two steps, each taken in parts of 32 frames.
+const PART: i64 = 32;
+
+fn numbers_in(raw: &[u8]) -> Vec<i64> {
+    raw.as_chunks::<8>().0.iter().map(|bytes| i64::from_le_bytes(*bytes)).collect()
+}
+
+/// The voice separation model in `bytes` for a sound of `windows` windows instead of 18, or none when it is not built as
+/// expected. Its weights, in a file of their own, hold for any length; only the sizes written into the graph change.
+pub fn shorter(bytes: &[u8], windows: usize) -> Option<Vec<u8>> {
+    let model = fields(bytes)?;
+    let graph = fields(model.iter().find(|f| f.number == GRAPH)?.body)?;
+    let windows = i64::try_from(windows).ok().filter(|windows| (4..=WINDOWS).contains(windows))?;
+    let frames = windows * 64 - 52;
+    let (half, quarter) = (frames / 2, frames / 4);
+    let part = quarter / 9;
+    let sized = |value: i64| match value {
+        1100 => frames,
+        14_300 => 13 * frames,
+        1152 => 64 * windows,
+        550 => half,
+        275 => quarter,
+        other => other,
+    };
+    let split = |value: i64| match value {
+        256 => 8 * part,
+        PART => part,
+        19 => quarter - 8 * part,
+        38 => half - 16 * part,
+        6 => half - 17 * part,
+        other => other,
+    };
+
+    let mut added = Added::default();
+    let mut left_out = std::collections::HashSet::new();
+    let (mut by_window, mut ends) = (Vec::new(), Vec::new());
+    for (k, field) in graph.iter().enumerate().filter(|(_, field)| field.number == INITIALIZER) {
+        let (mut dims, mut name, mut raw) = (Vec::new(), "", None);
+        for part in fields(field.body)? {
+            match part.number {
+                1 => {
+                    let mut at = 0;
+                    while at < part.body.len() {
+                        dims.push(varint(part.body, &mut at)? as i64);
+                    }
+                }
+                8 => name = std::str::from_utf8(part.body).ok()?,
+                9 => raw = Some(part.body),
+                _ => {}
+            }
+        }
+        if name.starts_with("zero_columns_") {
+            let [groups, heads, rows, columns] = dims[..] else { return None };
+            added.zeros(name, &[groups, heads, split(rows), columns]);
+        } else if name.ends_with("/positions") {
+            let [rows, length] = dims[..] else { return None };
+            let (rows, length) = (sized(rows), sized(length));
+            added.table(name, &[rows, length], &(0..rows).flat_map(|_| 0..length).collect::<Vec<_>>());
+        } else if let Some(raw) = raw
+            && dims.len() == 1
+            && raw.len() as i64 == dims[0] * 8
+        {
+            let values = numbers_in(raw);
+            if values == [WINDOWS] {
+                ends.push(name);
+            }
+            let changed: Vec<i64> = match values[..] {
+                [a, b, count, 64, 64] if count == WINDOWS || count == WINDOWS + 1 => {
+                    if count > WINDOWS {
+                        by_window.push(name);
+                    }
+                    vec![a, b, count - WINDOWS + windows, 64, 64]
+                }
+                _ if name.ends_with("/sizes") => values.iter().map(|&value| split(value)).collect(),
+                _ => values.iter().map(|&value| sized(value)).collect(),
+            };
+            if changed == values {
+                continue;
+            }
+            added.numbers(name, &changed);
+        } else {
+            continue;
+        }
+        left_out.insert(k);
+    }
+
+    let mut nodes = Vec::new();
+    for (k, field) in graph.iter().enumerate().filter(|(_, field)| field.number == NODE) {
+        nodes.push((k, Node::read(field.body)?));
+    }
+    added.numbers("short/windows", &[windows]);
+    // The last two windows know where the sound ends, the others do not differ past the first.
+    added.numbers("short/kept", &(0..windows - 2).chain([WINDOWS - 2, WINDOWS - 1]).collect::<Vec<_>>());
+    let in_windows: std::collections::HashSet<&str> = nodes
+        .iter()
+        .filter(|(_, node)| node.kind == "Reshape" && node.inputs.get(1).is_some_and(|shape| by_window.contains(shape)))
+        .map(|(_, node)| node.output)
+        .collect();
+    let mut biases = std::collections::HashSet::new();
+    for (k, node) in &nodes {
+        if node.kind == "Slice" && in_windows.contains(node.inputs[0]) && ends.contains(&node.inputs[2]) {
+            let mut inputs = node.inputs.clone();
+            inputs[2] = "short/windows";
+            added.node("Slice", &inputs, node.output, &node.attributes);
+        } else if node.kind == "Add" && node.inputs[1].ends_with(".window_bias_1100") {
+            let bias = format!("short/{}", node.inputs[1]);
+            if biases.insert(node.inputs[1]) {
+                added.node("Gather", &[node.inputs[1], "short/kept"], &bias, &[]);
+            }
+            added.node("Add", &[node.inputs[0], &bias], node.output, &node.attributes);
+        } else {
+            continue;
+        }
+        left_out.insert(*k);
+    }
+    if biases.is_empty() {
+        return None;
+    }
+
+    let mut changed = Vec::with_capacity(bytes.len() + added.0.len());
+    for (k, field) in graph.iter().enumerate() {
+        if field.number == INPUT || field.number == OUTPUT {
+            let name = fields(field.body)?.iter().find(|f| f.number == 1)?.body;
+            put(&mut changed, field.number, &value(name, &[1, 2050, frames, 2]));
+        } else if !left_out.contains(&k) {
+            changed.extend_from_slice(field.whole);
+        }
+    }
+    changed.extend_from_slice(&added.0);
+    let mut out = Vec::with_capacity(changed.len() + 1024);
+    for field in &model {
+        if field.number == GRAPH { put(&mut out, GRAPH, &changed) } else { out.extend_from_slice(field.whole) }
+    }
+    Some(out)
+}
+
+/// What a graph says of an input or output of 32-bit numbers.
+fn value(name: &[u8], dims: &[i64]) -> Vec<u8> {
+    let mut shape = Vec::new();
+    for &dim in dims {
+        let mut body = vec![1 << 3];
+        put_varint(&mut body, dim as u64);
+        put(&mut shape, 1, &body);
+    }
+    let mut tensor = vec![1 << 3, FLOAT];
+    put(&mut tensor, 2, &shape);
+    let mut kind = Vec::new();
+    put(&mut kind, 1, &tensor);
+    let mut out = Vec::new();
+    put(&mut out, 1, name);
+    put(&mut out, 2, &kind);
+    out
 }

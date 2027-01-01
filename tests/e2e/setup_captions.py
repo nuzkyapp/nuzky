@@ -7,7 +7,7 @@ Nuzky chooses again and the captions made with it stay. Who used the model Fast 
 can be deleted. Czech is only the test's system language here."""
 import json, os, subprocess, time
 
-from e2e.harness import CLI, FIXTURES, MODELS, flow, missing_locale, press, share_recognition_lock, system_locale, wait
+from e2e.harness import CLI, FIXTURES, MODELS, flow, missing_locale, pick_language, press, share_recognition_lock, system_locale, wait
 from e2e.home import focus_card, make, resize, wait_library
 from e2e.setup import BOX, CLICK, FOCUS_TEXT, relaunch
 from e2e.speech_model import TIMING as CS_TIMING, TIMING_PATH as CS_TIMING_PATH, Models
@@ -16,12 +16,16 @@ SMALL, TURBO, VAD = 'ggml-small.bin', 'ggml-large-v3-turbo-q5_0.bin', 'ggml-sile
 EN_TIMING = 'wav2vec2-base-960h.gguf'
 # The addresses the app asks Hugging Face for, as in src-tauri/src/jobs.rs and ALIGN_MODELS in crates/analysis/src/align.rs.
 EN_TIMING_PATH = f'/cstr/wav2vec2-base-960h-GGUF/resolve/7c025ea07cffc65b211b360e5865dfe59df7e8af/{EN_TIMING}'
+# The one for every language but Czech and English.
+TIMING = 'omniasr-ctc-300m-v2-q8_0.gguf'
+TIMING_PATH = f'/cstr/omniASR-CTC-300M-v2-GGUF/resolve/fc3e3765175be5aaf0c9e75ed25a7e8843ef04d5/{TIMING}'
 SMALL_PATH = f'/ggerganov/whisper.cpp/resolve/main/{SMALL}'
 PATHS = {SMALL_PATH: MODELS / SMALL,
          f'/ggerganov/whisper.cpp/resolve/main/{TURBO}': MODELS / TURBO,
          f'/ggml-org/whisper-vad/resolve/main/{VAD}': MODELS / VAD,
          CS_TIMING_PATH: MODELS / CS_TIMING,
-         EN_TIMING_PATH: MODELS / EN_TIMING}
+         EN_TIMING_PATH: MODELS / EN_TIMING,
+         TIMING_PATH: MODELS / TIMING}
 FREE_MB = 100
 STEP = """const d = document.querySelector('[aria-labelledby=setup-title]');
 if (!d) return null;
@@ -29,14 +33,14 @@ const panel = d.querySelector('[role=tabpanel]'), f = document.activeElement;
 const lines = (el) => el.innerText.split('\\n').map((l) => l.trim()).filter((l) => l && !/^\\d$/.test(l));
 return {
   panel: panel.querySelector('h3')?.textContent ?? null,
-  language: panel.querySelector('select')?.value ?? null,
+  language: panel.querySelector('[data-spoken-language]')?.dataset.spokenLanguage ?? null,
   cards: [...panel.querySelectorAll('[role=radiogroup] label')].map((l) => ({id: l.querySelector('input').value,
     checked: l.querySelector('input').checked, lines: lines(l)})),
   text: panel.innerText, status: panel.querySelector('[role=status]')?.innerText ?? null,
   alert: panel.querySelector('[role=alert]')?.innerText ?? null,
   buttons: [...d.querySelectorAll('footer button')].map((b) => b.textContent.trim()),
   rail: [...d.querySelectorAll('[role=tablist] [role=tab]')].map(lines), count: d.querySelector('#setup-count').textContent,
-  focus: f?.getAttribute('role') === 'tab' ? 'tab' : f?.tagName === 'INPUT' ? 'radio ' + f.value : f?.tagName === 'SELECT' ? 'select'
+  focus: f?.getAttribute('role') === 'tab' ? 'tab' : f?.tagName === 'INPUT' ? 'radio ' + f.value : f?.dataset.spokenLanguage ? 'language'
     : f?.textContent.trim() || f?.getAttribute('aria-label') || f?.tagName,
 };"""
 # The footer and the chosen model in view inside the dialog, and the dialog inside the window.
@@ -45,8 +49,7 @@ const inside = (el) => { const e = el.getBoundingClientRect(); return e.width > 
 const out = [...d.querySelectorAll('footer button'), d.querySelector('[role=radiogroup] label:has(input:checked)')].filter((el) => !inside(el)).map((el) => el.innerText);
 if (b.top < 0 || b.bottom > innerHeight || b.left < 0 || b.right > innerWidth) out.push('the dialog leaves the window');
 return out;"""
-SET_LANGUAGE = """const s = document.querySelector('[aria-labelledby=setup-title] select');
-s.value = arguments[0]; s.dispatchEvent(new Event('change', {bubbles: true}));"""
+LANGUAGE = '[aria-labelledby=setup-title] [data-spoken-language]'
 SETUP = "window.__nuzky.api.speechSetup(arguments[0]).then((s) => JSON.stringify(s))"
 CHOSEN = "return window.__nuzky.speech.getState().model"
 
@@ -160,19 +163,18 @@ def run(r):
     out = small_window(r, 'captions-step-1024')
     r.check('in a 1024 x 640 window the chosen model and the footer stay in the dialog', out == [], out)
 
-    r.s.run(SET_LANGUAGE, 'de')
+    pick_language(r, 'de', LANGUAGE)
     d = wait(lambda: (d := step(r)) and d['language'] == 'de' and d['buttons'][0] != f'Download {full} MB' and d, 5)
-    without = mb(file, VAD)
-    r.check('in German, which has no word timing model, one sentence says cuts can land slightly off and Download leaves it out',
-            d and 'In German, a cut between words can land slightly off.' in d['text'] and d['buttons'][0] == f'Download {without} MB'
-            and f'Download gets the {label} model ({mb(file)} MB) and the voice detector (1 MB).' in d['text'], d)
+    r.check('in German Download gets the word timing model of the other languages',
+            d and 'slightly off' not in d['text'] and d['buttons'][0] == f'Download {mb(file, VAD, TIMING)} MB'
+            and f'Download gets the {label} model ({mb(file)} MB), the German word timing model ({mb(TIMING)} MB), and the voice detector (1 MB).' in d['text'], d)
     r.shot('captions-step-german')
-    r.s.run(SET_LANGUAGE, 'cs')
+    pick_language(r, 'cs', LANGUAGE)
     r.check('Czech is picked again', wait(lambda: (step(r) or {}).get('language') == 'cs', 5))
     r.s.run(f"document.querySelector('{BOX} [role=tab][aria-selected=true]').focus()")
 
     press('Tab')
-    r.check('Tab goes from the rail to the spoken language', wait(lambda: step(r)['focus'] == 'select', 3), step(r)['focus'])
+    r.check('Tab goes from the rail to the spoken language', wait(lambda: step(r)['focus'] == 'language', 3), step(r)['focus'])
     press('Tab')
     r.check('then to the chosen model', wait(lambda: step(r)['focus'] == f'radio {recommended}', 3), step(r)['focus'])
     for _ in range(3):
@@ -228,13 +230,13 @@ def run(r):
     r.check('a partial file stays to resume', part.exists() and 0 < part.stat().st_size < (MODELS / SMALL).stat().st_size)
     d = wait(lambda: (d := step(r)) and d['buttons'][0] == 'Resume download' and d['focus'] == 'Resume download' and d, 5)
     r.check('the step says it stopped and offers Resume download, which takes the focus', d and 'Stopped' in (d['status'] or ''), step(r))
-    r.s.run(SET_LANGUAGE, 'de')
+    pick_language(r, 'de', LANGUAGE)
     left = round((MODELS / SMALL).stat().st_size / 1048576 - part.stat().st_size / 1048576)
-    rest = f'Download gets the rest of the Balanced model ({left} MB) and the voice detector (1 MB).'
+    rest = f'Download gets the rest of the Balanced model ({left} MB), the German word timing model ({mb(TIMING)} MB), and the voice detector (1 MB).'
     d = wait(lambda: (d := step(r)) and rest in d['text'] and d, 5)
     r.check('in another language the line says only the rest of Balanced is left, and adds up to Download',
-            d and d['buttons'][0] == f'Download {left + 1} MB', step(r))
-    r.s.run(SET_LANGUAGE, 'cs')
+            d and d['buttons'][0] == f'Download {left + mb(TIMING) + 1} MB', step(r))
+    pick_language(r, 'cs', LANGUAGE)
     r.check('back in Czech it offers Resume download again', wait(lambda: (d := step(r)) and d['buttons'][0] == 'Resume download', 5), step(r))
     r.s.run(FOCUS_TEXT, 'Resume download', f'{BOX} footer')
 
@@ -259,7 +261,7 @@ def run(r):
             d and d['count'] == '1 of 4 done' and d['buttons'] == ['Next'] and 'Downloaded' in card(d, 'small')['lines'], d)
     r.shot('done')
 
-    r.s.run(SET_LANGUAGE, 'en')
+    pick_language(r, 'en', LANGUAGE)
     d = wait(lambda: (d := step(r)) and d['buttons'][0] == f'Download {mb(EN_TIMING)} MB' and d, 5)
     r.check('in English only its word timing model is left to download, and the line says so',
             d and f'Download gets the English word timing model ({mb(EN_TIMING)} MB).' in d['text'], step(r))
@@ -278,7 +280,7 @@ def run(r):
     r.s.run(f"document.querySelector('{BOX} #setup-tab-captions').click()")
     r.check('Captions model shows the failure with Try again', wait(lambda: (d := step(r)) and d['cards'] and d['alert']
             and 'word timing model could not be downloaded' in d['alert'] and d['buttons'][0] == 'Try again', 5), step(r))
-    r.s.run(SET_LANGUAGE, 'cs')
+    pick_language(r, 'cs', LANGUAGE)
     r.check('Czech has nothing left to download', wait(lambda: (d := step(r)) and d['language'] == 'cs' and d['buttons'] == ['Next'], 5), step(r))
 
     make(r, 'reel.nuzky', 'First reel', [FIXTURES / 'first-reel.mov'], 0)
@@ -318,13 +320,13 @@ def on_processor(r):
     wait_library(r)
     d = open_setup(r, first_start=False)
     r.check('on the processor, in Czech, Recommended marks Most accurate and the step says that it takes longer there',
-            d and 'Balanced gets too many words wrong in Czech. Most accurate takes longer on this computer' in d['text']
+            d and 'Most accurate takes longer on this computer.' in d['text']
             and marked(d) == ['large-v3-turbo-q5_0'], d)
     r.shot('processor-czech')
     pick = lambda model: r.s.run(f"document.querySelector('{BOX} input[value=\"{model}\"]').closest('label').click()")
     pick('large-v3-turbo-q5_0')
     r.check('a click picks Most accurate', wait(lambda: r.s.run(CHOSEN) == 'large-v3-turbo-q5_0', 3), r.s.run(CHOSEN))
-    r.s.run(SET_LANGUAGE, 'en')
+    pick_language(r, 'en', LANGUAGE)
     d = wait(lambda: (d := step(r)) and d['language'] == 'en' and marked(d) == ['small'] and d, 5)
     time.sleep(0.4)
     r.check('in English Recommended moves to Balanced, which is much quicker there',
@@ -338,7 +340,7 @@ def on_processor(r):
     r.check('after a restart the step starts in English on Balanced, which Recommended marks', d and d['language'] == 'en'
             and marked(d) == ['small'] and card(d, 'small')['checked'], d)
     r.shot('processor-english')
-    r.s.run(SET_LANGUAGE, 'cs')
+    pick_language(r, 'cs', LANGUAGE)
     d = wait(lambda: (d := step(r)) and d['language'] == 'cs' and marked(d) == ['large-v3-turbo-q5_0'] and d, 5)
     r.check('in Czech Recommended moves to Most accurate', d, step(r))
     in_settings(r)

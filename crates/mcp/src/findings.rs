@@ -50,7 +50,7 @@ pub(crate) fn retakes(found: &Retakes) -> Value {
         .map(|review| json!({"sentences": attempts(&review.sentences), "reason": review.reason}))
         .collect();
     json!({"groups": groups, "fillers": fillers(&found.fillers), "unfinished": fillers(&found.unfinished),
-        "review": review, "suggested_delete": found.suggested_delete})
+        "review": review, "maybe_fillers": fillers(&found.maybe), "suggested_delete": found.suggested_delete})
 }
 
 pub(crate) fn takes(groups: &[TakeGroup]) -> Vec<Value> {

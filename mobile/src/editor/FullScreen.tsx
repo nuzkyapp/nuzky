@@ -12,9 +12,9 @@ import { placeCanvas } from './layers';
 import { RunPill } from './panels/Ai';
 import { PlayheadSlider } from './panels/Slider';
 import { togglePlay } from './playback';
-import { MuteButton, SafeZone, SafeZoneButton, SpeedButton } from './PreviewButtons';
+import { LoopButton, MuteButton, SafeZone, SafeZoneButton, SpeedButton } from './PreviewButtons';
 
-/** The video alone on black, with play and a scrubber, its sound, speed and safe zone, and Stop while the AI edits it; it
+/** The video alone on black, with play and a scrubber, its sound, speed, loop and safe zone, and Stop while the AI edits it; it
  * turns with the phone. */
 export function FullScreen({ project, durationUs, onClose }: { project: Project; durationUs: number; onClose: () => void }) {
   const insets = useSafeAreaInsets();
@@ -43,6 +43,7 @@ export function FullScreen({ project, durationUs, onClose }: { project: Project;
       </View>
       <View style={[styles.top, { top: insets.top + 8, right: insets.right + 16 }]}>
         <SafeZoneButton project={project} size={44} />
+        <LoopButton size={44} />
         <SpeedButton size={44} />
         <MuteButton size={44} />
         <Glass radius={22} solid="#1c1c20b8">

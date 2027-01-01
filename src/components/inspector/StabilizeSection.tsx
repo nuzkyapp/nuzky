@@ -1,12 +1,11 @@
 import { AlertTriangle } from "lucide-react";
 import { api, plainError } from "../../lib/api";
-import { setStabilize, stabilizeOf, stopStabilizing, useEditor, useJobs } from "../../lib/store";
+import { STABILIZE_STRENGTH, stabilizeOf } from "../../lib/stabilize";
+import { setStabilize, stopStabilizing, useEditor, useJobs } from "../../lib/store";
 import { useSettled } from "../../lib/settled";
 import type { Clip, Stabilizing } from "../../lib/types";
 import { Button, ProgressBar, Section, Segmented, Slider, Switch } from "../ui";
-import { useFold } from "./folds";
 
-const DEFAULT_STRENGTH = 0.5;
 const askStabilizing = (ids: string, epoch: string | undefined) => api.stabilizing(ids.split("\n"), epoch);
 
 /**
@@ -14,14 +13,14 @@ const askStabilizing = (ids: string, epoch: string | undefined) => api.stabilizi
  * (`crates/engine/src/stabilize.rs`). The camera's motion is measured once per file in the background; meanwhile the
  * preview shows the clips as recorded and the section says how far it is.
  */
-export function StabilizeSection({ clips, fold = false }: { clips: Clip[]; fold?: boolean }) {
+export function StabilizeSection({ clips }: { clips: Clip[] }) {
   const project = useEditor((s) => s.snap!.project);
   const ids = clips.map((c) => c.id);
   const settings = clips.map(stabilizeOf);
   const first = settings.find((s) => s.type !== "none");
   const on = settings.every((s) => s.type !== "none");
   const kind = on && settings.every((s) => s.type === first?.type) ? first!.type : null;
-  const strengths = settings.flatMap((s) => (s.type === "smooth" ? [s.strength ?? DEFAULT_STRENGTH] : []));
+  const strengths = settings.flatMap((s) => (s.type === "smooth" ? [s.strength ?? STABILIZE_STRENGTH] : []));
   const paths = clips.flatMap((c) => {
     if (c.content.type !== "media" || stabilizeOf(c).type === "none") return [];
     const assetId = c.content.assetId;
@@ -34,21 +33,18 @@ export function StabilizeSection({ clips, fold = false }: { clips: Clip[]; fold?
   const zoom = Math.max(1, ...results.map((r) => r.zoom));
   const restless = kind === "tripod" && results.some((r) => !r.still);
 
-  const status = job?.progress != null ? `measuring${job.progress > 0 ? ` ${Math.round(job.progress * 100)}%` : ""}` : job?.failed != null ? "not measured" : waiting ? "waiting" : null;
-  const said = !first ? "Off" : kind === null ? "Mixed" : kind === "tripod" ? "Tripod" : strengths.every((s) => s === strengths[0]) ? `Smooth ${Math.round(strengths[0] * 100)} %` : "Smooth";
-  const folding = useFold("stabilize", [said, status].filter(Boolean).join(" · "), !!first);
 
   return (
-    <Section title="Stabilization" fold={fold ? folding : undefined}>
+    <Section title="Stabilization">
       <div className="flex items-center justify-between gap-2">
         <span className="text-[12px] text-muted">Take out the camera shake</span>
-        <Switch label="Stabilization" checked={on} onChange={(v) => setStabilize(ids, v ? { type: "smooth", strength: DEFAULT_STRENGTH } : { type: "none" })} />
+        <Switch label="Stabilization" checked={on} onChange={(v) => setStabilize(ids, v ? { type: "smooth", strength: STABILIZE_STRENGTH } : { type: "none" })} />
       </div>
       {first && (
         <Segmented
           label="How the camera moves"
           value={kind}
-          onChange={(id) => id !== kind && setStabilize(ids, id === "tripod" ? { type: "tripod" } : { type: "smooth", strength: strengths[0] ?? DEFAULT_STRENGTH })}
+          onChange={(id) => id !== kind && setStabilize(ids, id === "tripod" ? { type: "tripod" } : { type: "smooth", strength: strengths[0] ?? STABILIZE_STRENGTH })}
           options={[
             { id: "smooth", label: "Smooth", title: "The camera moves as it did, without the shake" },
             { id: "tripod", label: "Tripod", title: "The picture stands still" },

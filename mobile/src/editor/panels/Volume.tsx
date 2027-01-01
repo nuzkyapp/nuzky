@@ -9,6 +9,7 @@ import { Switch } from '../controls';
 import { useLock, type Item } from '../state';
 import { ToolPanel } from '../ToolPanel';
 import { Slider } from './Slider';
+import { SplitSound } from './SplitSound';
 
 const MAX = 2;
 export const DUCK_DB = 12;
@@ -47,9 +48,9 @@ function useSoundOnlyIn(assetId: string | undefined) {
   return side;
 }
 
-/** A clip's volume, going quieter while someone speaks (ducking), and one sound in both ears; a sound says its level in
- * dB. */
-export function VolumePanel({ item }: { project: Project; item: Item }) {
+/** A clip's volume, going quieter while someone speaks (ducking), one sound in both ears, and splitting its voice from
+ * the rest; a sound says its level in dB. */
+export function VolumePanel({ project, item }: { project: Project; item: Item }) {
   const lock = useLock();
   const content = item.clip.content.type === 'media' ? item.clip.content : null;
   const saved = content?.volume ?? 1;
@@ -95,6 +96,7 @@ export function VolumePanel({ item }: { project: Project; item: Item }) {
       {mono !== 'off' && (
         <PanelTabs label="Mono from" tabs={MONO_FROM} value={mono} onChange={(from) => (lock ? sayWhy(lock) : run({ mono: from }))} />
       )}
+      <SplitSound key={item.clip.id} project={project} clip={item.clip} />
     </ToolPanel>
   );
 }

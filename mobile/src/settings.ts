@@ -74,6 +74,8 @@ export type Settings = {
   previewMuted: boolean;
   /** The speed Play plays the editor's preview at. */
   previewSpeed: number;
+  /** The editor's preview plays on from the start when the video ends. */
+  previewLoop: boolean;
   /** The preview of a vertical video shows what Reels and TikTok cover of it. */
   safeZone: boolean;
   /** The intro that runs or was skipped, null without one. */
@@ -90,6 +92,8 @@ export type Settings = {
   aiConsent: Partial<Record<AiProvider, boolean>>;
   /** Who made the last sound, to be chosen first again. */
   soundMaker: 'openrouter' | 'elevenlabs' | null;
+  /** The voice text was read aloud with last, by its id. */
+  readVoice: string | null;
   /** The languages chosen for a voice or a dub, the last one first. */
   languages: string[];
   /** Colours picked lately, the last one first, as `#rrggbb`. */
@@ -139,6 +143,7 @@ const DEFAULTS: Settings = {
   saveToAlbum: true,
   previewMuted: false,
   previewSpeed: 1,
+  previewLoop: false,
   safeZone: false,
   intro: null,
   drawNextMove: false,
@@ -147,6 +152,7 @@ const DEFAULTS: Settings = {
   aiChoices: {},
   aiConsent: {},
   soundMaker: null,
+  readVoice: null,
   languages: [],
   recentColors: [],
   layouts: [],

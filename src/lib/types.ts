@@ -1843,6 +1843,10 @@ export type FontFamilies = {
    * Those of `system` that only a team gave this computer.
    */
   teams: Array<string>,
+  /**
+   * Codes of the caption languages no font here has the letters of.
+   */
+  undrawnLanguages: Array<string>,
 };
 
 /**
@@ -3030,6 +3034,10 @@ export type ScreenRecording = {
    * The window recorded, or null for the whole screen.
    */
   window: ScreenWindow | null,
+  /**
+   * Whether its clicks are kept for zooms, which Wayland does not let an app see.
+   */
+  clicks: boolean,
   /**
    * It stopped but could not be added to the project, such as while the AI edits; Stop adds it again.
    */
@@ -4714,6 +4722,11 @@ export type TextStyle = {
    */
   evenLines?: boolean,
   /**
+   * The language of captions whose letters it changes (`draws_by_language`): the capital of i is İ in Turkish, and
+   * Chinese and Japanese draw the same characters a little differently.
+   */
+  language?: string | null,
+  /**
    * `#rrggbb` the letters sharpen out of one by one, each word as it is said.
    */
   arriveFrom?: string | null,
@@ -5146,6 +5159,10 @@ export type TranscriptWord = {
    * What recognition wrote, when the user corrected the word.
    */
   original?: string,
+  /**
+   * It may only fill the sentence, as "also" set apart by commas in German: the app points at it and never cuts it.
+   */
+  maybeFiller?: boolean,
 };
 
 export type Transform = {
@@ -5370,6 +5387,10 @@ export type VoiceInfo = {
 
 export type VoiceTerms = {
   name: string,
+  /**
+   * The whole licence.
+   */
+  url: string,
   /**
    * What the person has to do.
    */

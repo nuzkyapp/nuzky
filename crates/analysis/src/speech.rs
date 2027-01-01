@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use anyhow::{Context, Result, ensure};
 use nuzky_engine::model::Asset;
 pub use nuzky_engine::speech::Word;
+use nuzky_engine::writing;
 use serde::{Deserialize, Serialize};
 use whisper_rs::{
     FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperError, WhisperState,
@@ -95,6 +96,9 @@ pub struct Transcript {
     /// The language Whisper clearly hears in it, whatever was requested.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heard: Option<String>,
+    /// Where the word timing model hears words the text lacks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unwritten: Vec<Range>,
 }
 
 /// The language speech is recognised in: the one asked for, or with "auto" the one Whisper hears.
@@ -152,7 +156,13 @@ pub fn transcribe_by_region<'a>(
         }
     };
     ensure!(audio.iter().all(|s| s.is_finite()), "Speech audio contains non-finite samples");
-    let mut transcript = Transcript { language: language.into(), words: Vec::new(), segments: Vec::new(), heard: None };
+    let mut transcript = Transcript {
+        language: language.into(),
+        words: Vec::new(),
+        segments: Vec::new(),
+        heard: None,
+        unwritten: Vec::new(),
+    };
     if audio.is_empty() {
         progress(1.0);
         return Ok((transcript, Vec::new()));
@@ -358,7 +368,13 @@ impl<'a> Recogniser<'a> {
         let state = self.state.as_ref().expect("recognise comes first");
         let language =
             whisper_rs::get_lang_str(state.full_lang_id_from_state()).context("Missing detected language")?;
-        let mut said = Transcript { language: language.into(), words: Vec::new(), segments: Vec::new(), heard: None };
+        let mut said = Transcript {
+            language: language.into(),
+            words: Vec::new(),
+            segments: Vec::new(),
+            heard: None,
+            unwritten: Vec::new(),
+        };
         let end_token = self.context().token_eot();
         append_segments(state, end_token, mapping, alone, &mut said, &cancelled)?;
         let (mut tokens, mut sure) = (0, 0.0);
@@ -483,7 +499,13 @@ pub(crate) fn recognise_again(
     cancelled: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(f32),
 ) -> Result<Transcript> {
-    let mut transcript = Transcript { language: language.into(), words: Vec::new(), segments: Vec::new(), heard: None };
+    let mut transcript = Transcript {
+        language: language.into(),
+        words: Vec::new(),
+        segments: Vec::new(),
+        heard: None,
+        unwritten: Vec::new(),
+    };
     let hint = hint_tokens(recogniser.context(), names);
     recogniser.new_state()?;
     recognise_regions(recogniser, audio, pieces, &hint, &mut transcript, cancelled, progress, &mut |_, _| {})?;
@@ -609,7 +631,10 @@ fn append_segments(
             let end = data.t1.max(data.t0).max(0).saturating_mul(10_000);
             words.push(token.to_bytes().context("Reading speech token")?, start, end, data.p);
         }
-        let compact_words = words.finish();
+        let mut compact_words = words.finish();
+        if transcript.language == "zh" {
+            compact_words.iter_mut().for_each(|word| word.text = writing::simplified(&word.text));
+        }
         let mut segment_words = Vec::new();
         for mut word in compact_words {
             let range = match (alone, mapping) {
@@ -628,7 +653,7 @@ fn append_segments(
                 transcript.segments.push(Segment {
                     start_us: first.start_us,
                     end_us: last.end_us,
-                    text: group.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" "),
+                    text: writing::join(group.iter().map(|w| &w.text)),
                 });
             }
         }
@@ -723,11 +748,17 @@ fn original_range(mapping: &[Mapping], start_us: i64, end_us: i64) -> Option<Ran
 #[derive(Default)]
 struct WordBuilder {
     bytes: Vec<u8>,
+    /// The tokens of the word being built.
+    tokens: Vec<Token>,
+    words: Vec<Word>,
+}
+
+struct Token {
+    /// Where its text ends in the word.
+    until: usize,
     start: i64,
     end: i64,
     probability: f64,
-    tokens: usize,
-    words: Vec<Word>,
 }
 
 impl WordBuilder {
@@ -739,13 +770,9 @@ impl WordBuilder {
             // Quotation marks are not heard, so a quote token gives no time to the word it opens.
             let content = part.trim_ascii();
             if content.iter().any(|&b| b != b'"') {
-                if self.bytes.is_empty() {
-                    self.start = start;
-                }
-                self.end = end;
                 self.bytes.extend(content.iter().filter(|&&b| b != b'"'));
-                self.probability += if probability.is_finite() { probability.clamp(0.0, 1.0) as f64 } else { 0.0 };
-                self.tokens += 1;
+                let probability = if probability.is_finite() { probability.clamp(0.0, 1.0) as f64 } else { 0.0 };
+                self.tokens.push(Token { until: self.bytes.len(), start, end, probability });
             }
             if part.last().is_some_and(u8::is_ascii_whitespace) {
                 self.flush();
@@ -759,15 +786,24 @@ impl WordBuilder {
         }
         // Tokens can split a Czech UTF-8 character; decode only after joining bytes.
         let text = String::from_utf8_lossy(&self.bytes).into_owned();
-        self.words.push(Word {
-            start_us: self.start,
-            end_us: self.end,
-            text,
-            probability: (self.probability / self.tokens.max(1) as f64) as f32,
-        });
+        // Bytes that are not text make it longer, and then no phrase is known by its tokens.
+        let ends = if text.len() == self.bytes.len() { writing::phrase_ends(&text) } else { Vec::new() };
+        let (mut from, mut first) = (0, 0);
+        for end in ends.into_iter().chain([text.len()]) {
+            // A token that reaches into the next phrase gives its time to both.
+            let last = self.tokens.partition_point(|token| token.until < end).min(self.tokens.len() - 1);
+            let tokens = &self.tokens[first..=last];
+            self.words.push(Word {
+                start_us: tokens[0].start,
+                end_us: tokens[tokens.len() - 1].end,
+                text: text[from..end].to_owned(),
+                probability: (tokens.iter().map(|token| token.probability).sum::<f64>() / tokens.len() as f64) as f32,
+            });
+            first = if self.tokens[last].until == end { (last + 1).min(self.tokens.len() - 1) } else { last };
+            from = end;
+        }
         self.bytes.clear();
-        self.probability = 0.0;
-        self.tokens = 0;
+        self.tokens.clear();
     }
 
     fn finish(mut self) -> Vec<Word> {
@@ -917,5 +953,15 @@ mod tests {
         assert_eq!(words[0].text, "Příklad.");
         assert!((words[0].probability - 0.9).abs() < 1e-6);
         assert_eq!(words[1].text, "Ahoj");
+    }
+
+    #[test]
+    fn writing_without_spaces_is_heard_phrase_by_phrase() {
+        let mut builder = WordBuilder::default();
+        for (i, token) in ["今日", "は", "天", "気で", "す。"].into_iter().enumerate() {
+            builder.push(token.as_bytes(), i as i64 * 100, i as i64 * 100 + 100, 1.0);
+        }
+        let words: Vec<_> = builder.finish().into_iter().map(|w| (w.start_us, w.end_us, w.text)).collect();
+        assert_eq!(words, [(0, 200, "今日は".into()), (200, 500, "天気です。".into())]);
     }
 }

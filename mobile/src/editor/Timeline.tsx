@@ -1,4 +1,4 @@
-import { EyeOff, Music2, Plus, VolumeX } from 'lucide-react-native';
+import { EyeOff, Lock, Music2, Plus, VolumeX } from 'lucide-react-native';
 import * as Haptics from 'expo-haptics';
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import {
@@ -768,7 +768,7 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
         </ScrollView>
         {tracks.map((track) => {
           const row = rows.get(track.id);
-          return row && (track.hidden || track.muted) && <TrackFlag key={track.id} track={track} row={row} compact={compact} />;
+          return row && (track.hidden || track.muted || track.locked) && <TrackFlag key={track.id} track={track} row={row} compact={compact} />;
         })}
       </Animated.ScrollView>
       <View pointerEvents="none" style={[styles.playhead, compact && styles.playheadCompact, { left: half - 1, bottom: bottomInset }]} />
@@ -838,7 +838,7 @@ function Ruler({
   );
 }
 
-/** Says at the lane's visible left edge that its track is hidden or muted; pressing it shows or plays the track again. It
+/** Says at the lane's visible left edge that its track is hidden, muted or locked; pressing it shows, plays or unlocks the track again. It
  * hides while the dock or a panel covers part of it. */
 function TrackFlag({ track, row, compact }: { track: Track; row: Row; compact?: boolean }) {
   const lock = useLock();
@@ -847,6 +847,7 @@ function TrackFlag({ track, row, compact }: { track: Track; row: Row; compact?: 
   const flags = [
     track.hidden && { Icon: EyeOff, label: `Show ${track.name}`, change: { hidden: false } },
     track.muted && { Icon: VolumeX, label: `Unmute ${track.name}`, change: { muted: false } },
+    track.locked && { Icon: Lock, label: `Unlock ${track.name}`, change: { locked: false } },
   ].filter((flag) => !!flag);
   if (!clear) return null;
   return (

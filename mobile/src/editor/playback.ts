@@ -1,10 +1,12 @@
 import { useFocusEffect } from 'expo-router';
 import { useCallback } from 'react';
 
+import { projectDuration } from '../../../src/lib/project';
 import { SPEEDS, speedLabel } from '../../../src/lib/speeds';
 import { showActionSheet } from '../ActionSheet';
 import { call, useEngine } from '../engine';
 import { setSettings, useSettings } from '../settings';
+import { useVoiceover, type Phase } from './voiceover';
 
 /** How this phone plays and shows the preview: none of it is part of the project or the export. */
 
@@ -30,6 +32,25 @@ export function chooseSpeed() {
       setSettings({ previewSpeed: speed });
       if (useEngine.getState().transport.playing) call('play', { rate: speed }).catch(() => {});
     },
+  );
+}
+
+/** While a voiceover is being taken the end of the video is the end of the take. */
+const TAKING: Phase[] = ['countdown', 'recording', 'stopping'];
+
+/** While the editor is in front and Loop is on, the preview that reached the end of the video plays on from its start. */
+export function useLoopedPreview() {
+  useFocusEffect(
+    useCallback(
+      () =>
+        useEngine.subscribe(({ snapshot, transport }, before) => {
+          if (transport.playing || !before.transport.playing || !snapshot) return;
+          if (snapshot.sessionEpoch !== before.snapshot?.sessionEpoch || transport.turnedUs < projectDuration(snapshot.project)) return;
+          const { previewLoop, previewSpeed } = useSettings.getState();
+          if (previewLoop && !TAKING.includes(useVoiceover.getState().phase)) call('play', { rate: previewSpeed }).catch(() => {});
+        }),
+      [],
+    ),
   );
 }
 

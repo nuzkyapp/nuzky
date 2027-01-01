@@ -448,7 +448,7 @@
           "name": "list_speech_models",
           "summary": "The models `transcribe` can use, with their size and how many words each gets wrong. Only the person downloads or removes one.",
           "unstable": "Added after Nuzky 0.1.21.",
-          "output": "`models` with their `id`, and `used_without_model`, the one `transcribe` takes by itself.",
+          "output": "`models` with their `id`, and `used_without_model`, the one `transcribe` takes by itself. In Korean `words_wrong_percent` counts characters.",
           "arguments": {},
           "result": {
             "language": "auto",
@@ -456,7 +456,7 @@
               {
                 "download_mb": 0,
                 "downloaded": true,
-                "good_in": ["en", "de", "es", "it"],
+                "good_in": ["en", "de", "es", "it", "ko", "pt", "ru"],
                 "id": "small",
                 "name": "Balanced",
                 "recommended": false,
@@ -484,7 +484,7 @@
         },
         {
           "name": "transcribe",
-          "summary": "Recognise what is said, with a time for every word. Needed once for each recording before anything that works with words. It runs on this device unless the user has ElevenLabs transcribe, which charges their account and needs their agreement to the price. The first time for English or Czech it also downloads a model that times the words (207 or 373 MB) without asking, unless it is there.",
+          "summary": "Recognise what is said, with a time for every word. Needed once for each recording before anything that works with words. It runs on this device unless the user has ElevenLabs transcribe, which charges their account and needs their agreement to the price. The first time in a language it also downloads a model that times the words (207 to 373 MB, one for all languages but English and Czech) without asking, unless it is there.",
           "changes": ["nuzky"],
           "output": "A job. Its result lists each file with the number of words and the language. Read them with `get_transcript`. `skipped` lists files that cannot be read and, with ElevenLabs, those never sent there, such as library music (`NOT_A_RECORDING`).",
           "errors": ["CANCELLED", "MODEL_WEAK", "PRICE_UNCONFIRMED", "ELEVENLABS_NOT_CONNECTED", "ELEVENLABS_KEY", "KEY_NOT_ALLOWED", "OUT_OF_CREDITS", "ANSWER_LOST"],
@@ -531,6 +531,7 @@
           "arguments": {"kind": "retakes"},
           "result": {
             "fillers": [],
+            "maybe_fillers": [],
             "groups": [
               {
                 "keep": 1,
@@ -697,7 +698,7 @@
           "summary": "Finished captions of the speech, placed clear of faces and in the look you choose. Calling it again replaces them.",
           "changes": ["project"],
           "output": "How many captions there are and their texts.",
-          "errors": ["TRANSCRIPT_MISSING", "NO_CAPTIONS", "AMBIGUOUS_CAPTIONS", "INVALID_GROUPING", "TIMELINE_NOT_OPEN"],
+          "errors": ["LANGUAGE_NOT_DRAWN", "TRANSCRIPT_MISSING", "NO_CAPTIONS", "AMBIGUOUS_CAPTIONS", "INVALID_GROUPING", "TIMELINE_NOT_OPEN"],
           "arguments": {"run_id": "RUN_ID", "style_preset": "karaoke", "project_name": "Cut a short video"},
           "result": {
             "caption_count": 9,
@@ -710,7 +711,7 @@
           "summary": "Captions in a second language. The first call reads the sentences; you translate them; the second call places them.",
           "changes": ["project"],
           "output": "First `key` and `sentences`; then the new `track_id` and its captions.",
-          "errors": ["INVALID_LANGUAGE", "UNKNOWN_TRACK"],
+          "errors": ["LANGUAGE_NOT_DRAWN", "INVALID_LANGUAGE", "UNKNOWN_TRACK"],
           "arguments": {
             "language": "cs",
             "run_id": "RUN_ID",
@@ -1085,7 +1086,7 @@
           "unstable": "Added after Nuzky 0.1.21. The languages and the price can change.",
           "changes": ["project", "nuzky"],
           "output": "A job. Its result names the timeline that plays the dub, and `voice_replaced` says when ElevenLabs did not copy a voice.",
-          "errors": ["PRICE_UNCONFIRMED", "INVALID_LANGUAGE", "SAME_LANGUAGE", "NOTHING_TO_DUB", "SONG_OR_SPEECH", "ELEVENLABS_NOT_CONNECTED", "ELEVENLABS_KEY", "KEY_NOT_ALLOWED", "PLAN_NEEDED", "OUT_OF_CREDITS", "DUB_FAILED", "DUB_OUTDATED"],
+          "errors": ["LANGUAGE_NOT_DRAWN", "PRICE_UNCONFIRMED", "INVALID_LANGUAGE", "SAME_LANGUAGE", "NOTHING_TO_DUB", "SONG_OR_SPEECH", "ELEVENLABS_NOT_CONNECTED", "ELEVENLABS_KEY", "KEY_NOT_ALLOWED", "PLAN_NEEDED", "OUT_OF_CREDITS", "DUB_FAILED", "DUB_OUTDATED"],
           "arguments": {"run_id": "RUN_ID", "language": "en", "price_agreed": true},
           "result": {
             "job_id": "JOB_ID",
@@ -1100,7 +1101,7 @@
           "changes": ["project", "nuzky"],
           "unstable": "Added after Nuzky 0.1.21. The voices and their names can change.",
           "output": "A job. Its result says when the speech ends and what it talks over.",
-          "errors": ["UNKNOWN_VOICE", "NO_OWN_VOICE", "WHICH_OWN_VOICE", "VOICE_NOT_DOWNLOADED", "VOICE_NOT_HERE", "VOICE_LOST", "VOICE_STOPPED", "TEXT_TOO_LONG", "NOTHING_TO_SAY", "MODEL_MISSING"],
+          "errors": ["LANGUAGE_NOT_DRAWN", "UNKNOWN_VOICE", "NO_OWN_VOICE", "WHICH_OWN_VOICE", "VOICE_NOT_DOWNLOADED", "VOICE_NOT_HERE", "VOICE_LOST", "VOICE_STOPPED", "TEXT_TOO_LONG", "NOTHING_TO_SAY", "MODEL_MISSING"],
           "arguments": {
             "run_id": "RUN_ID",
             "text": "Thanks for watching.",
@@ -1419,7 +1420,7 @@
         },
         {
           "name": "measure_template",
-          "summary": "Measure how a finished video is edited, to cut another one like it. It keeps numbers, never the picture or the words. The first time for English or Czech it also downloads the model that times words (207 or 373 MB) without asking, also without `--allow-write`.",
+          "summary": "Measure how a finished video is edited, to cut another one like it. It keeps numbers, never the picture or the words. The first time in a language it also downloads the model that times words (207 to 373 MB, one for all languages but English and Czech) without asking, also without `--allow-write`.",
           "changes": ["nuzky"],
           "output": "A job. Its result has the measured `rules`; use them with `use_template`.",
           "errors": ["UNREADABLE", "CANCELLED"],
@@ -1852,6 +1853,7 @@
     "INVALID_URL": "Give a whole https address.",
     "INVALID_WORD_INDEX": "There is no word with this number.",
     "INVALID_WORD_RANGE": "A range of words is outside the transcript.",
+    "LANGUAGE_NOT_DRAWN": "This device has no font with the letters of the captions' language. The message names one to add.",
     "LANGUAGE_NOT_SPOKEN": "The voice does not speak the language of the text. The message names one that does.",
     "MASK_NOT_READY": "The outline of the person is being made. The message names a job; wait for it, then call again.",
     "MATTE_NOT_READY": "The person, object or eyes in the clips are being found. The message names a job; wait for it, then call again.",

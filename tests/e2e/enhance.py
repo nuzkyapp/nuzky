@@ -4,7 +4,7 @@ in the background with Stop while the timeline is edited, only of the part that 
 the original stays and comes back at once. An agent compares and enhances over MCP."""
 import json, subprocess, time
 
-from e2e.harness import CLI, FIXTURES, MODELS, Bridge, flow, press, preview_crop, preview_rect, unfold, wait
+from e2e.harness import CLI, FIXTURES, MODELS, Bridge, flow, press, preview_crop, preview_rect, open_section, wait
 from e2e.speech_model import Models
 
 MODEL = {'/Phips/2xNomosUni_compact_multijpg/resolve/4774921957bcbd222e7e4861728b02ebb3502c31/2xNomosUni_compact_multijpg.safetensors':
@@ -52,7 +52,7 @@ def enhance(r):
     r.s.call("window.__nuzky.store.getState().edit({type: 'setCanvas', width: 1920, height: 1080, fps: 30, background: null, backgroundBlur: null})")
     r.focus_clip(clip)
     r.seek(1_500_000)
-    r.check('Enhance is a folded section of the Video tab', unfold(r, 'Enhance'))
+    r.check('Enhance is a section of the Fix page', open_section(r, 'Enhance'))
     section = lambda: r.s.run(SECTION + " return s?.innerText ?? ''")
     toggle = lambda: r.s.run(SECTION + " s.querySelector('[role=switch]').click()")
     press_button = lambda name: r.s.run(SECTION + " [...s.querySelectorAll('button')].find((b) => b.textContent.trim() === arguments[0]).click()", name)

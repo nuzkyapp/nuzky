@@ -5,7 +5,7 @@ section says so and leads there. It is kept or taken out in the preview and the 
 frame makes only the frames nearer to it again, and an agent marks it over MCP."""
 import json, subprocess
 
-from e2e.harness import CLI, FIXTURES, MODELS, Bridge, flow, preview_crop, preview_rect, unfold, wait
+from e2e.harness import CLI, FIXTURES, MODELS, Bridge, flow, preview_crop, preview_rect, open_section, wait
 from e2e.speech_model import Models
 
 BASE = '/clickup/edgetam-video-onnx/resolve/f469adda8846e60f50e030c6860667d38464bbc8/'
@@ -61,7 +61,7 @@ def cutout(r):
     r.focus_clip(clip)
     r.seek(1_000_000)
 
-    r.check('Cut out object is a folded section of the Video tab', unfold(r, 'Cut out object'))
+    r.check('Cut out object is a section of the Cutout page', open_section(r, 'Cut out object'))
     r.check('it says how large its model is before the download', wait(lambda: '70 MB' in section(), 10), section())
     show = lambda name: (r.s.run(SECTION + " s.scrollIntoView({block: 'center'})"), r.shot(name))
     show('model')

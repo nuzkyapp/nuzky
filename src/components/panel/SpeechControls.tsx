@@ -6,11 +6,12 @@ import { useSettings } from "../../lib/settings";
 import { chooseElevenLabs, pickModel } from "../../lib/onlineSpeech";
 import { ELEVENLABS, isOnline } from "../../lib/onlineWords";
 import { setSpeechLanguage, useSpeech } from "../../lib/speech";
-import { SPEECH_LANGUAGES, SPEECH_MODEL_IDS } from "../../lib/transcript";
+import { SPEECH_MODEL_IDS, experimentalNote, isExperimental } from "../../lib/transcript";
 import { useEditor } from "../../lib/store";
 import type { JobEvent, OnlineSpeech, SpeechModel } from "../../lib/types";
 import { Button, Field, ProgressBar } from "../ui";
 import { LogsButton } from "../Feedback";
+import { LanguagePicker } from "../LanguagePicker";
 import { accountPage } from "../WebPage";
 
 /**
@@ -76,14 +77,8 @@ export function SpeechFields({ disabled, online }: { disabled: boolean; online: 
   const on = !!online?.on;
   return (
     <>
-      <Field label="Spoken language">
-        <Select value={language} disabled={disabled} onChange={(e) => setSpeechLanguage(e.target.value)}>
-          {SPEECH_LANGUAGES.map(([id, name]) => (
-            <option key={id} value={id}>
-              {name}
-            </option>
-          ))}
-        </Select>
+      <Field label="Spoken language" hint={isExperimental(language) ? experimentalNote(language) : undefined}>
+        <LanguagePicker label="Spoken language" value={language} disabled={disabled} onChange={setSpeechLanguage} />
       </Field>
       <Field label="Accuracy" hint={!on && slow && model === SPEECH_MODEL_IDS[SPEECH_MODEL_IDS.length - 1] ? "Takes longer on this computer, which has no graphics card strong enough for it." : undefined}>
         {modelsError && models.length === 0 ? (

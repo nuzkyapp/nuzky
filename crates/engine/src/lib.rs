@@ -34,6 +34,7 @@ pub mod plugin_effects;
 pub mod pointer;
 pub mod proxy;
 pub mod recap;
+pub mod recording;
 pub mod render;
 pub mod replace;
 pub mod retime;
@@ -50,6 +51,7 @@ pub mod timelines;
 mod vaapi;
 pub mod voice;
 pub mod worker;
+pub mod writing;
 
 pub use model::Project;
 pub use render::{DecodeStalled, FramePending, Pending, Renderer, Wait, Whole};

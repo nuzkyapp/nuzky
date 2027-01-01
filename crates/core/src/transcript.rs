@@ -30,6 +30,10 @@ pub struct Word {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     original: Option<String>,
+    /// It may only fill the sentence, as "also" set apart by commas in German: the app points at it and never cuts it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    maybe_filler: Option<bool>,
 }
 
 /// The timeline's speech as it is now, from the transcripts of its media files.
@@ -132,6 +136,7 @@ fn view_at(host: &Host, tightness: Tightness, speed: PauseSpeed) -> Result<Trans
                 end_us: w.end_us,
                 text: w.text.clone(),
                 original: derived.original(w).map(str::to_owned),
+                maybe_filler: found.maybe.iter().any(|f| f.from <= i && i <= f.to).then_some(true),
             })
             .collect(),
         pauses,
@@ -389,7 +394,8 @@ pub fn text(project: &Project, transcripts: &TranscriptStore, timed: bool) -> Re
     let derived = transcript::derive(project, transcripts)?;
     let words = &derived.words;
     ensure!(!words.is_empty(), "There is no transcript yet. Transcribe the timeline first.");
-    let ends_sentence = |text: &str| text.trim_end_matches(['"', '”', '»', ')']).ends_with(['.', '!', '?', '…']);
+    let ends_sentence =
+        |text: &str| text.trim_end_matches(['"', '”', '»', ')']).ends_with(['.', '!', '?', '…', '。', '！', '？', '؟']);
     let mut starts = vec![0];
     for i in 1..words.len() {
         let (last, from) = (&words[i - 1], *starts.last().unwrap());
@@ -406,7 +412,7 @@ pub fn text(project: &Project, transcripts: &TranscriptStore, timed: bool) -> Re
         .iter()
         .zip(ends)
         .map(|(&from, to)| {
-            let said = words[from..to].iter().map(|w| w.text.trim()).collect::<Vec<_>>().join(" ");
+            let said = nuzky_engine::writing::join(words[from..to].iter().map(|w| w.text.trim()));
             if timed { format!("{} {said}", timecode(words[from].start_us)) } else { said }
         })
         .collect();
@@ -508,6 +514,7 @@ pub mod fixtures {
             segments: vec![],
             alignment: None,
             heard: None,
+            unwritten: Vec::new(),
         };
         store.put(asset, &record).unwrap();
     }

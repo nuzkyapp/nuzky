@@ -15,9 +15,10 @@ use cosmic_text::{
 
 use crate::gpu::Image;
 use crate::model::{
-    CaptionWord, KEYWORD_COLOR, LETTER_SPACING, LINE_SPACING, LetterCase, MAX_CANVAS_SIDE, TextAlign, TextStyle,
-    key_words, max_stroke_width, parse_color, unit_of, word_ranges,
+    CAPTION_LANGUAGES, CaptionLanguage, CaptionWord, KEYWORD_COLOR, LETTER_SPACING, LINE_SPACING, LetterCase,
+    MAX_CANVAS_SIDE, TextAlign, TextStyle, key_words, max_stroke_width, parse_color, unit_of, word_ranges,
 };
+use crate::writing;
 
 // Physical raster limits also bound legacy files, zoomed text, many lines and cache retention.
 const MAX_GLYPH_PX: f32 = 2048.0;
@@ -116,6 +117,15 @@ static BUNDLED_FONTS: std::sync::LazyLock<Vec<&'static [u8]>> = std::sync::LazyL
         .collect()
 });
 
+/// Bundled families of one heavy, narrow weight, without Greek and Cyrillic, and the one drawn for such a text.
+const NARROW_FAMILIES: [&str; 2] = ["Anton", "Bebas Neue"];
+const NARROW_STAND_IN: &str = "Oswald";
+
+/// A Latin, Greek or Cyrillic letter, all of which a bundled font has.
+fn has_bundled_letters(c: char) -> bool {
+    c.is_alphabetic() && matches!(c, '\u{41}'..='\u{52f}' | '\u{1e00}'..='\u{1fff}')
+}
+
 const EMOJI_FONT: &[u8] = include_bytes!("../../../assets/fonts/notocoloremoji/NotoColorEmoji.ttf");
 const EMOJI_FAMILY: &str = "Noto Color Emoji";
 
@@ -150,6 +160,31 @@ impl Fallback for EmojiFirst {
 /// Text without a chosen font, or with one this computer lacks, uses this bundled family, so a project
 /// looks the same on every machine.
 pub const DEFAULT_FAMILY: &str = "Inter";
+
+fn names(db: &cosmic_text::fontdb::Database) -> impl Iterator<Item = String> {
+    db.faces().flat_map(|face| face.families.iter().map(|(name, _)| name.clone()))
+}
+
+/// The fonts of a phone for writing no bundled font has. fontdb looks for none there, and a phone has hundreds.
+fn phone_fonts() -> Vec<PathBuf> {
+    let under = |folder: PathBuf, names: &[&str]| {
+        let found = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path());
+        found
+            .filter(|path| {
+                path.file_name().is_some_and(|file| names.iter().any(|n| file.to_string_lossy().starts_with(n)))
+            })
+            .collect::<Vec<_>>()
+    };
+    if cfg!(target_os = "ios") {
+        // The simulator sees the Mac's files, and its own under this root.
+        let root = PathBuf::from(std::env::var_os("SIMULATOR_ROOT").unwrap_or_else(|| "/".into()));
+        under(root.join("System/Library/Fonts/Core"), &["HiraginoKakuGothic", "AppleSDGothicNeo", "SFArabic.ttf"])
+    } else if cfg!(target_os = "android") {
+        under("/system/fonts".into(), &["NotoSansCJK", "NotoNaskhArabicUI", "NotoSansArabic", "NotoNaskhArabic-"])
+    } else {
+        Vec::new()
+    }
+}
 
 /// Counts the changes to the fonts in `added_fonts_dir`.
 static FONTS: AtomicU64 = AtomicU64::new(0);
@@ -264,6 +299,8 @@ pub struct TextRenderer {
     /// The `fonts_version` that `fonts` was read at.
     version: u64,
     families: HashSet<String>,
+    /// Those of them that only draw writing no bundled font has, on a phone, which offers no fonts of the system.
+    unlisted: HashSet<String>,
     /// The weights each family has, as ranges, by family name.
     weights: HashMap<String, Vec<(u16, u16)>>,
     swash: SwashCache,
@@ -283,10 +320,17 @@ impl TextRenderer {
     pub fn new() -> Self {
         let version = fonts_version();
         let (locale, mut db) = FontSystem::new().into_locale_and_db();
+        let installed: HashSet<String> = names(&db).collect();
+        for file in phone_fonts() {
+            if let Err(error) = db.load_font_file(&file) {
+                log::warn!("Captions in some languages lack a font, {} cannot be read: {error}", file.display());
+            }
+        }
+        let unlisted = names(&db).filter(|name| !installed.contains(name)).collect();
         if let Some(dir) = added_fonts_dir() {
             db.load_fonts_dir(dir);
         }
-        Self { version, ..Self::with_fonts(locale, db) }
+        Self { version, unlisted, ..Self::with_fonts(locale, db) }
     }
 
     /// Reads the fonts again when one was added since.
@@ -303,6 +347,7 @@ impl TextRenderer {
             fonts,
             version: fonts_version(),
             families,
+            unlisted: HashSet::new(),
             weights: HashMap::new(),
             swash: SwashCache::new(),
             cache: HashMap::new(),
@@ -313,8 +358,13 @@ impl TextRenderer {
 
     /// Bundled families first, then installed families, each group sorted and unique.
     pub fn font_families(&self) -> Vec<String> {
-        let system: BTreeSet<&str> =
-            self.families.iter().map(String::as_str).filter(|name| !BUNDLED_FONT_FAMILIES.contains(name)).collect();
+        let system: BTreeSet<&str> = self
+            .families
+            .iter()
+            .filter(|name| !self.unlisted.contains(*name))
+            .map(String::as_str)
+            .filter(|name| !BUNDLED_FONT_FAMILIES.contains(name))
+            .collect();
         BUNDLED_FONT_FAMILIES.iter().copied().chain(system).map(str::to_owned).collect()
     }
 
@@ -352,6 +402,100 @@ impl TextRenderer {
             self.weights.insert(name.to_owned(), ranges);
         }
         &self.weights[name]
+    }
+
+    /// The family and weight all of `text` is drawn in: those of `style`, or of a bundled font when the style's lacks some
+    /// of its letters. Otherwise a Greek word in Anton would be drawn in two fonts, letter by letter, and the second
+    /// one differ between computers.
+    fn drawn_in(&mut self, text: &str, style: &TextStyle) -> (Option<String>, Weight) {
+        let asked = style.font_family.as_deref().filter(|name| self.has_family(name)).map(str::to_owned);
+        let others = text.chars().any(|c| c > '\u{17f}' && has_bundled_letters(c));
+        if !others || self.covers(asked.as_deref().unwrap_or(DEFAULT_FAMILY), text) {
+            let weight = self.draw_weight(self.family(asked.as_deref()), style.weight());
+            return (asked, weight);
+        }
+        let asked = asked.unwrap_or_default();
+        let narrow = NARROW_FAMILIES.contains(&asked.as_str());
+        let stand_in = match narrow && self.covers(NARROW_STAND_IN, text) {
+            true => NARROW_STAND_IN,
+            false => DEFAULT_FAMILY,
+        };
+        let wanted = if narrow { 700 } else { style.weight() };
+        let weight = self.draw_weight(Family::Name(stand_in), wanted);
+        (Some(stand_in.to_owned()), weight)
+    }
+
+    /// The codes of the caption languages this device has no font for.
+    pub fn undrawn_languages(&mut self) -> Vec<&'static str> {
+        let undrawn = |language: &&CaptionLanguage| !self.can_draw(&language.native, &language.code);
+        CAPTION_LANGUAGES.iter().filter(undrawn).map(|language| language.code.as_str()).collect()
+    }
+
+    /// Whether every letter of `text` is drawn, by a bundled font or by one of this device.
+    fn can_draw(&mut self, text: &str, language: &str) -> bool {
+        self.refresh();
+        let style = TextStyle { language: Some(language.into()), ..crate::edit::caption_presets()[0].style.clone() };
+        let drawn: Vec<Range<usize>> = self.script_runs(text, &style).into_iter().map(|(run, ..)| run).collect();
+        text.char_indices().all(|(at, c)| Script::of(c).is_none() || drawn.iter().any(|run| run.contains(&at)))
+    }
+
+    /// The stretches of `text` in writing no bundled font has, each with the one installed family and the weight all of
+    /// it is drawn in. Left to fall back letter by letter, a Chinese caption came out in three fonts.
+    fn script_runs(&mut self, text: &str, style: &TextStyle) -> Vec<(Range<usize>, String, Weight)> {
+        let mut runs: Vec<(Range<usize>, Script)> = Vec::new();
+        for (at, c) in text.char_indices() {
+            let end = at + c.len_utf8();
+            match (Script::of(c), runs.last_mut()) {
+                (Some(script), Some((range, same))) if *same == script && range.end == at => range.end = end,
+                (Some(script), _) => runs.push((at..end, script)),
+                (None, Some((range, _))) if c == JOINER && range.end == at => range.end = end,
+                (None, _) => {}
+            }
+        }
+        let kana = text.chars().any(|c| matches!(c, '\u{3041}'..='\u{30ff}'));
+        let mut chosen: HashMap<Script, Option<(String, Weight)>> = HashMap::new();
+        let mut drawn = Vec::new();
+        for (range, script) in runs {
+            let choice = chosen.entry(script).or_insert_with(|| {
+                let letters: String = text.chars().filter(|&c| Script::of(c) == Some(script)).collect();
+                let japanese = kana || style.language.as_deref() == Some("ja");
+                let here = script.families(japanese).iter().filter(|name| self.has_family(name));
+                let family = here.copied().find(|name| self.draws(name, &letters))?;
+                let weight = if style.weight() == 400
+                    && style.font_family.as_deref().is_some_and(|name| NARROW_FAMILIES.contains(&name))
+                {
+                    700
+                } else {
+                    style.weight()
+                };
+                Some((family.to_owned(), self.draw_weight(Family::Name(family), weight)))
+            });
+            if let Some((family, weight)) = choice {
+                drawn.push((range, family.clone(), *weight));
+            }
+        }
+        drawn
+    }
+
+    /// Whether `family` has every character of `text`, in outlines that can be drawn: the Chinese font of newer iPhones
+    /// keeps them in a format of its own, which comes out empty.
+    fn draws(&self, family: &str, text: &str) -> bool {
+        use cosmic_text::skrifa::{FontRef, MetadataProvider};
+        let db = self.fonts.db();
+        let face = db.faces().find(|face| face.families.iter().any(|(name, _)| name == family));
+        let all = face.and_then(|face| {
+            db.with_face_data(face.id, |data, index| {
+                let font = FontRef::from_index(data, index).ok()?;
+                let charmap = font.charmap();
+                Some(font.outline_glyphs().format().is_some() && text.chars().all(|c| charmap.map(c).is_some()))
+            })
+        });
+        all.flatten().unwrap_or(false)
+    }
+
+    /// Whether `family` has every Latin, Greek and Cyrillic letter of `text`.
+    fn covers(&self, family: &str, text: &str) -> bool {
+        self.draws(family, &text.chars().filter(|&c| has_bundled_letters(c)).collect::<String>())
     }
 
     fn draw_weight(&mut self, family: Family, wanted: u16) -> Weight {
@@ -520,14 +664,14 @@ impl TextRenderer {
         wrap: f32,
         align: Align,
     ) -> (Buffer, Vec<usize>, Option<Vec<usize>>) {
-        let letter_spacing = finite_clamp(style.letter_spacing, *LETTER_SPACING.start(), *LETTER_SPACING.end());
+        let letter_spacing = letter_spacing(text, style);
         let line_spacing = finite_clamp(style.line_spacing, *LINE_SPACING.start(), *LINE_SPACING.end()) * size;
         let line_height = size * 1.2 + line_spacing;
         let mut buffer = Buffer::new(&mut self.fonts, Metrics::new(size, line_height));
         let one_line = style.max_lines == Some(1);
         buffer.set_size(Some(wrap), Some((MAX_TEXT_LINES * line_height).max(MAX_LAYOUT_SIDE)));
-        let family = self.family(style.font_family.as_deref());
-        let weight = self.draw_weight(family, style.weight());
+        let (family, weight) = self.drawn_in(text, style);
+        let family = family.as_deref().map_or(Family::SansSerif, Family::Name);
         let mut attrs = Attrs::new().family(family).weight(weight);
         if letter_spacing != 0.0 {
             // As in CSS: spaced letters do not join into ligatures, so "ffi" spreads like the letters around it.
@@ -536,17 +680,38 @@ impl TextRenderer {
             attrs = attrs.letter_spacing(letter_spacing).font_features(features);
         }
         let text = if text.trim().is_empty() { " " } else { text };
-        let (text, shown_to_typed) = cased(text, style.letter_case);
+        let (text, shown_to_typed) =
+            cased(text, style.letter_case, matches!(style.language.as_deref(), Some("tr" | "az")));
+        let (text, shown_to_typed) =
+            if one_line { (text, shown_to_typed) } else { kept_together(text, shown_to_typed) };
         buffer.set_wrap(if one_line { Wrap::None } else { Wrap::Word });
         buffer.set_text(&text, &attrs, Shaping::Advanced, Some(align));
         let requests = emoji_requests(&text);
-        if !requests.is_empty() {
+        let joiners: Vec<_> = match letter_spacing != 0.0 {
+            true => text.match_indices(JOINER).map(|(at, joiner)| at..at + joiner.len()).collect(),
+            false => Vec::new(),
+        };
+        let scripts = self.script_runs(&text, style);
+        if !requests.is_empty() || !joiners.is_empty() || !scripts.is_empty() {
             // Per line of `set_text`, which splits lines as `LineIter` does; `set_rich_text` splits them otherwise.
             let emoji = attrs.clone().family(Family::Name(EMOJI_FAMILY));
             for ((range, _), line) in LineIter::new(&text).zip(buffer.lines.iter_mut()) {
                 let mut list = AttrsList::new(&attrs);
+                for (run, family, weight) in
+                    scripts.iter().filter(|(run, ..)| range.start <= run.start && run.end <= range.end)
+                {
+                    let drawn = attrs.clone().family(Family::Name(family)).weight(*weight);
+                    list.add_span(run.start - range.start..run.end - range.start, &drawn);
+                }
                 for run in requests.iter().filter(|run| range.start <= run.start && run.end <= range.end) {
                     list.add_span(run.start - range.start..run.end - range.start, &emoji);
+                }
+                // What is not drawn takes no room either.
+                for joiner in joiners.iter().filter(|at| range.start <= at.start && at.end <= range.end) {
+                    let at = joiner.start - range.start..joiner.end - range.start;
+                    let none = list.get_span(at.start).letter_spacing(0.0);
+                    let none = cosmic_text::AttrsOwned::new(&none);
+                    list.add_span(at, &none.as_attrs());
                 }
                 line.set_attrs_list(list);
             }
@@ -580,7 +745,7 @@ impl TextRenderer {
         let size = finite_clamp(style.font_size, 1.0, MAX_GLYPH_PX / MIN_RASTER_SCALE);
         let stroke = outline(style, size);
         let max_width = finite_clamp(max_width / wanted, 1.0, MAX_LAYOUT_SIDE);
-        let letter_spacing = finite_clamp(style.letter_spacing, *LETTER_SPACING.start(), *LETTER_SPACING.end());
+        let letter_spacing = letter_spacing(text, style);
         let line_spacing = finite_clamp(style.line_spacing, *LINE_SPACING.start(), *LINE_SPACING.end()) * size;
         let shadow = style.shadow.as_ref().map(|shadow| shadow.in_pixels(size));
         let text_pad = text_pad(style, size);
@@ -1029,8 +1194,8 @@ fn emoji_requests(text: &str) -> Vec<Range<usize>> {
 }
 
 /// `text` as `case` draws it and, when that changed it, the byte of `text` each of its bytes comes from, so
-/// karaoke and key words still find their words.
-fn cased(text: &str, case: LetterCase) -> (std::borrow::Cow<'_, str>, Option<Vec<usize>>) {
+/// karaoke and key words still find their words. `dotted_i` takes the capitals of i and ı as Turkish does.
+fn cased(text: &str, case: LetterCase, dotted_i: bool) -> (std::borrow::Cow<'_, str>, Option<Vec<usize>>) {
     if case == LetterCase::None {
         return (text.into(), None);
     }
@@ -1039,17 +1204,156 @@ fn cased(text: &str, case: LetterCase) -> (std::borrow::Cow<'_, str>, Option<Vec
     let mut word_start = true;
     for (at, c) in text.char_indices() {
         let before = shown.len();
-        match case {
-            LetterCase::Upper => shown.extend(c.to_uppercase()),
-            LetterCase::Lower => shown.extend(c.to_lowercase()),
-            _ if word_start && c.is_alphabetic() => shown.extend(c.to_uppercase()),
-            _ => shown.push(c),
+        match (case, c) {
+            (LetterCase::Upper, _) if greek_capital(c).is_some() => shown.extend(greek_capital(c)),
+            (LetterCase::Lower, 'I') if dotted_i => shown.push('ı'),
+            (LetterCase::Lower, 'İ') => shown.push('i'),
+            (LetterCase::Lower, _) => shown.extend(c.to_lowercase()),
+            _ if case != LetterCase::Upper && !(word_start && c.is_alphabetic()) => shown.push(c),
+            (_, 'i') if dotted_i => shown.push('İ'),
+            _ => shown.extend(c.to_uppercase()),
         }
         word_start = c.is_whitespace() || (word_start && !c.is_alphanumeric());
         typed.resize(typed.len() + shown.len() - before, at);
     }
     typed.push(text.len());
     (shown.into(), Some(typed))
+}
+
+/// The capital of an accented Greek letter in a text all in capitals, which leaves the accent out.
+fn greek_capital(c: char) -> Option<char> {
+    Some(match c {
+        'ά' | 'Ά' => 'Α',
+        'έ' | 'Έ' => 'Ε',
+        'ή' | 'Ή' => 'Η',
+        'ί' | 'Ί' => 'Ι',
+        'ό' | 'Ό' => 'Ο',
+        'ύ' | 'Ύ' => 'Υ',
+        'ώ' | 'Ώ' => 'Ω',
+        'ΐ' => 'Ϊ',
+        'ΰ' => 'Ϋ',
+        _ => return None,
+    })
+}
+
+/// Whether this device has the letters of caption language `code`. Only writing no bundled font has is looked for.
+pub fn draws_language(code: &str) -> bool {
+    let Some(language) = CAPTION_LANGUAGES.iter().find(|language| language.code == code) else { return true };
+    !language.native.chars().any(|c| Script::of(c).is_some()) || TextRenderer::new().can_draw(&language.native, code)
+}
+
+/// Writing that no bundled font has, drawn in a font of the computer.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Script {
+    /// Chinese characters and kana, with their punctuation.
+    Cjk,
+    Hangul,
+    Arabic,
+}
+
+impl Script {
+    fn of(c: char) -> Option<Self> {
+        match c {
+            _ if is_hangul(c) => Some(Self::Hangul),
+            _ if is_joined(c) => Some(Self::Arabic),
+            _ if writing::is_cjk(c) => Some(Self::Cjk),
+            _ => None,
+        }
+    }
+
+    /// The sans serif families macOS and iOS, Windows, Android and Linux have for it, the first choice first.
+    fn families(self, japanese: bool) -> &'static [&'static str] {
+        match (self, japanese) {
+            (Self::Cjk, true) => &[
+                "Hiragino Sans",
+                "Yu Gothic",
+                "Meiryo",
+                "Noto Sans CJK JP",
+                "Noto Sans JP",
+                "IPAexGothic",
+                "Hiragino Sans GB",
+                "MS Gothic",
+            ],
+            (Self::Cjk, false) => &[
+                "PingFang SC",
+                "Hiragino Sans GB",
+                "Microsoft YaHei",
+                "Noto Sans CJK SC",
+                "Noto Sans SC",
+                "Source Han Sans SC",
+                "WenQuanYi Micro Hei",
+                "Heiti SC",
+                "SimHei",
+            ],
+            (Self::Hangul, _) => {
+                &["Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans CJK KR", "Noto Sans KR", "NanumGothic"]
+            }
+            (Self::Arabic, _) => &[
+                "SF Arabic",
+                ".SF Arabic",
+                "Geeza Pro",
+                "Segoe UI",
+                "Noto Sans Arabic",
+                "Noto Naskh Arabic",
+                "Tahoma",
+                "DejaVu Sans",
+            ],
+        }
+    }
+}
+
+/// How far apart the letters of `text` are drawn, in sizes of its font: no further where its writing joins them.
+fn letter_spacing(text: &str, style: &TextStyle) -> f32 {
+    match text.chars().any(is_joined) {
+        true => 0.0,
+        false => finite_clamp(style.letter_spacing, *LETTER_SPACING.start(), *LETTER_SPACING.end()),
+    }
+}
+
+/// Whether the letters of `c`'s writing join each other, so nothing may stand between them.
+fn is_joined(c: char) -> bool {
+    matches!(c, '\u{600}'..='\u{8ff}' | '\u{fb50}'..='\u{fdff}' | '\u{fe70}'..='\u{feff}')
+}
+
+fn is_hangul(c: char) -> bool {
+    matches!(c, '\u{1100}'..='\u{11ff}' | '\u{3130}'..='\u{318f}' | '\u{ac00}'..='\u{d7af}')
+}
+
+/// Keeps what stands around it on one line.
+const JOINER: char = '\u{2060}';
+
+/// `text` with its lines breaking only where a reader expects it: between Korean words and between the phrases of Chinese
+/// and Japanese, where a line could otherwise end after any character. `typed` is the byte typed of each byte.
+fn kept_together(
+    text: std::borrow::Cow<'_, str>,
+    typed: Option<Vec<usize>>,
+) -> (std::borrow::Cow<'_, str>, Option<Vec<usize>>) {
+    if !text.chars().any(|c| is_hangul(c) || writing::is_cjk(c)) {
+        return (text, typed);
+    }
+    let mut shown = String::with_capacity(text.len() * 2);
+    let mut from = Vec::with_capacity(text.len() * 2);
+    let of = |at: usize| typed.as_ref().map_or(at, |typed| typed[at]);
+    for word in text.split_inclusive(char::is_whitespace) {
+        let start = word.as_ptr() as usize - text.as_ptr() as usize;
+        let ends = writing::phrase_ends(word.trim_end());
+        let mut before: Option<char> = None;
+        for (at, c) in word.char_indices() {
+            let apart = before.is_none() || c.is_whitespace() || ends.contains(&at);
+            let wide = |c: char| is_hangul(c) || writing::is_cjk(c);
+            // Korean letters typed one by one, as in the name of a file of a Mac, are drawn as one.
+            let part = writing::continues(c) || matches!(c, '\u{1160}'..='\u{11ff}');
+            if !apart && !part && (wide(c) || before.is_some_and(wide)) {
+                shown.push(JOINER);
+                from.resize(shown.len(), of(start + at));
+            }
+            shown.push(c);
+            from.resize(shown.len(), of(start + at));
+            before = Some(c);
+        }
+    }
+    from.push(of(text.len()));
+    (shown.into(), Some(from))
 }
 
 /// `mask` moved by whole pixels, dropping what moves past an edge.
@@ -1366,6 +1670,7 @@ mod tests {
             box_radius: BOX_RADIUS,
             max_lines: None,
             even_lines: false,
+            language: None,
             arrive_from: None,
         }
     }
@@ -1400,6 +1705,11 @@ mod tests {
     #[test]
     fn legacy_text_styles_render_with_bounded_allocations() {
         let mut renderer = bundled_renderer();
+        // Spacing moves no joined letters apart, so it must not take its width off the line either.
+        let wide = |renderer: &mut TextRenderer, letter_spacing| {
+            renderer.render("مرحبا", &TextStyle { letter_spacing, ..style("Inter") }, 1.0, 900.0).image.width
+        };
+        assert_eq!(wide(&mut renderer, 0.0), wide(&mut renderer, 0.3));
         let mut canvas = crate::Project::new("old project").canvas;
         canvas.width = 64;
         canvas.height = 64;

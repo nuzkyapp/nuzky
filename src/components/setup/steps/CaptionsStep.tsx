@@ -5,11 +5,12 @@ import { useSetup } from "../../../lib/setup";
 import { chooseElevenLabs, pickModel, useOnlineLook } from "../../../lib/onlineSpeech";
 import { followModel, setSpeechLanguage, useSpeech } from "../../../lib/speech";
 import { ELEVENLABS } from "../../../lib/onlineWords";
-import { RETIRED_MODEL, SPEECH_LANGUAGES, SPEECH_MODEL_IDS, languageName } from "../../../lib/transcript";
+import { RETIRED_MODEL, SPEECH_MODEL_IDS, SPOKEN_LANGUAGES, countedIn, experimentalNote, isExperimental, languageName } from "../../../lib/transcript";
 import { useEditor } from "../../../lib/store";
 import type { OnlineSpeech, SpeechModel, SpeechSetup } from "../../../lib/types";
 import { ElevenLabsLogo } from "../../ElevenLabsLogo";
-import { JobError, Select } from "../../panel/SpeechControls";
+import { LanguagePicker } from "../../LanguagePicker";
+import { JobError } from "../../panel/SpeechControls";
 import { AiLock, Button, Field, useLockReason } from "../../ui";
 import { StepActions, StepDownload, useDownloadFocus, useInSettings } from "../StepActions";
 
@@ -19,6 +20,9 @@ const STOP = "Stop downloading the speech model";
 /** What the last Download asked for, so Try again and Resume download only offer to go on with that. */
 let asked: { model: string; language: string } | null = null;
 
+/** More names than this do not fit the card. */
+const MOST_NAMED = 5;
+
 const LIST = new Intl.ListFormat("en", { type: "conjunction" });
 
 type Facts = SpeechSetup["models"][number];
@@ -26,20 +30,23 @@ type Facts = SpeechSetup["models"][number];
 const readSetup = async (language: string) => ({ ...(await api.speechSetup(language)), spoken: language });
 
 /** How many words the model gets wrong in `language` and how much quicker than Most accurate it is, as Nuzky measured. */
-const note = ({ wordsWrong, quicker }: Facts) => [wordsWrong !== null && `${Math.round(wordsWrong)}% of words wrong`, quicker && `${quicker}× quicker`].filter(Boolean).join(" · ");
+const note = ({ wordsWrong, quicker }: Facts, language: string) => [wordsWrong !== null && `${Math.round(wordsWrong)}% of ${countedIn(language)} wrong`, quicker && `${quicker}× quicker`].filter(Boolean).join(" · ");
 
 /** The same with room for whole phrases, in Settings. */
 const wholeNote = ({ wordsWrong, quicker }: Facts, language: string) =>
-  [wordsWrong !== null && `${Math.round(wordsWrong)}% of words wrong in ${languageName(language)}`, quicker && `${quicker}× quicker than Most accurate`].filter(Boolean).join(" · ");
+  [wordsWrong !== null && `${Math.round(wordsWrong)}% of ${countedIn(language)} wrong in ${languageName(language)}`, quicker && `${quicker}× quicker than Most accurate`].filter(Boolean).join(" · ");
 
-/** The languages the model is good in. */
-const goodIn = ({ goodIn }: Facts) =>
-  goodIn.length === SPEECH_LANGUAGES.length - 1 ? "Good in every language here" : `Good in ${LIST.format(goodIn.map(languageName))}`;
+/** The languages the model is good in, by name while they are few. */
+const goodIn = ({ goodIn }: Facts) => {
+  const names = goodIn.map(languageName);
+  if (names.length === SPOKEN_LANGUAGES.length) return "Good in every language here";
+  return names.length > MOST_NAMED ? `Good in ${names.length} of the ${SPOKEN_LANGUAGES.length} languages here` : `Good in ${LIST.format(names)}`;
+};
 
 /** What recognising without a strong graphics card means for the language: a quicker model, or a wait where that one fails. */
-const slowly = ({ gpu, recommended }: SpeechSetup, language: string) =>
+const slowly = ({ gpu, recommended }: SpeechSetup) =>
   recommended === SPEECH_MODEL_IDS[SPEECH_MODEL_IDS.length - 1]
-    ? `Balanced gets too many words wrong in ${language}. Most accurate takes longer on this computer, ${gpu ? "whose graphics card has little memory for it" : "which has no graphics card for it"}.`
+    ? "Most accurate takes longer on this computer."
     : gpu
       ? "This computer's graphics card has little memory for the largest model."
       : "Balanced is much quicker on this computer.";
@@ -75,7 +82,7 @@ function Dot({ on, value, blocked, onPick }: { on: boolean; value: string; block
 }
 
 /** ElevenLabs as one of the choices: it runs there, needs no download and charges the user's account. */
-function OnlineChoice({ online, language, blocked, manage }: { online: OnlineSpeech | null; language: string; blocked: string | null; manage: boolean }) {
+function OnlineChoice({ online, language, blocked }: { online: OnlineSpeech | null; language: string; blocked: string | null }) {
   const good = online?.excellentIn === language;
   return (
     <label title={blocked ?? undefined} className={`${CARD} ${cardLook(!!online?.on)}`} data-online-choice>
@@ -86,10 +93,9 @@ function OnlineChoice({ online, language, blocked, manage }: { online: OnlineSpe
           <span className="text-[13px] font-medium text-fg">ElevenLabs</span>
           <span className="tabular ml-auto text-[12px] text-muted">$0.20 an hour</span>
         </span>
-        {good && <span className={`block text-[12px] leading-4 ${manage ? "mb-0.5 text-fg/85" : "text-muted"}`}>5% or fewer words wrong in {languageName(language)}, by its own tests</span>}
         <span className="flex gap-2 text-[12px] leading-4 text-muted">
-          <span className="min-w-0 flex-1">Gets the sound of your recordings, charges your account</span>
-          <span className="shrink-0">No download</span>
+          <span className="min-w-0 flex-1">{good && "5% or fewer words wrong"}</span>
+          <span className="shrink-0">Online</span>
         </span>
       </span>
     </label>
@@ -235,26 +241,24 @@ function Step({ manage }: { manage: boolean }) {
       <div className="-mx-1 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-1 pt-3">
         <Field
           label="Spoken language"
-          hint={
-            setup.language === "auto"
-              ? "Cuts between words are the most exact in Czech and English."
-              : language === "auto"
-                ? `Nuzky hears what each video is spoken in, and goes with ${name} when it can't tell.`
-                : setup.wordTimingMb === null
-                  ? `In ${name}, a cut between words can land slightly off.`
-                  : undefined
-          }
+          hint={[
+            isExperimental(setup.language) && experimentalNote(setup.language),
+            language === "auto" && setup.language !== "auto" && `Nuzky hears what each video is spoken in, and goes with ${name} when it can't tell.`,
+            setup.language !== "auto" && setup.wordTimingMb === null && `In ${name}, a cut between words can land slightly off.`,
+          ]
+            .filter(Boolean)
+            .join(" ") || undefined}
         >
-          <Select value={language} disabled={!!(lock ?? busy)} title={lock ?? busy ?? undefined} onChange={(e) => {
+          <LanguagePicker
+            label="Spoken language"
+            value={language}
+            disabled={!!(lock ?? busy)}
+            title={lock ?? busy ?? undefined}
+            onChange={(code) => {
               setRemoved(null);
-              setSpeechLanguage(e.target.value);
-            }}>
-            {SPEECH_LANGUAGES.map(([id, name]) => (
-              <option key={id} value={id}>
-                {name}
-              </option>
-            ))}
-          </Select>
+              setSpeechLanguage(code);
+            }}
+          />
         </Field>
         <div role="radiogroup" aria-label="Model" className="flex flex-col gap-1.5">
           {models.map((m) => {
@@ -277,7 +281,7 @@ function Step({ manage }: { manage: boolean }) {
                     </span>
                     {manage && <span className="tabular mb-0.5 block text-[12px] leading-4 text-fg/85 empty:hidden">{wholeNote(facts, setup.language)}</span>}
                     <span className="flex items-center gap-2 text-[12px] leading-4 text-muted">
-                      <span className="tabular min-w-0 flex-1">{manage ? goodIn(facts) : note(facts)}</span>
+                      <span className="tabular min-w-0 flex-1">{manage ? goodIn(facts) : note(facts, setup.language)}</span>
                       {m.downloaded ? (
                         <span className="flex shrink-0 items-center gap-1 text-fg">
                           <Check size={12} strokeWidth={3} className="text-ok" /> Downloaded
@@ -304,7 +308,7 @@ function Step({ manage }: { manage: boolean }) {
               </div>
             );
           })}
-          <OnlineChoice online={online} language={setup.language} blocked={lock ?? busy} manage={manage} />
+          <OnlineChoice online={online} language={setup.language} blocked={lock ?? busy} />
         </div>
         {manage && !on && chosen && <p className="text-[12px] text-muted">{chosen}</p>}
         {manage && setup.retiredMb !== null && (
@@ -326,7 +330,7 @@ function Step({ manage }: { manage: boolean }) {
           </div>
         ) : (
           (!setup.gpu || setup.smallCard) && (
-            <p className="text-[12px] text-muted">{slowly(setup, name)}</p>
+            <p className="text-[12px] text-muted">{slowly(setup)}</p>
           )
         )}
       </div>

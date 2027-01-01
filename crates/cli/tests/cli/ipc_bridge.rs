@@ -58,6 +58,7 @@ impl App {
                     box_radius: nuzky_engine::model::BOX_RADIUS,
                     max_lines: None,
                     even_lines: false,
+                    language: None,
                     arrive_from: None,
                 },
                 duration_us: None,

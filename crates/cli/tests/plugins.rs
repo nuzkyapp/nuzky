@@ -624,6 +624,7 @@ fn transcribe(f: &Fixture) {
         segments: vec![],
         alignment: None,
         heard: None,
+        unwritten: Vec::new(),
     };
     store.put(&asset, &record).unwrap();
 }

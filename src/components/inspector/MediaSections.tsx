@@ -85,7 +85,7 @@ export function ColorSection({ clip, content }: { clip: Clip; content: Graded })
 
 const GROUPS: { name: string; keys: (keyof Adjust)[] }[] = [
   { name: "Light", keys: ["exposure", "brightness", "contrast", "highlights", "shadows"] },
-  { name: "Colour", keys: ["saturation", "temperature", "tint"] },
+  { name: "Color", keys: ["saturation", "temperature", "tint"] },
 ];
 const FINISH: (keyof Adjust)[] = ["fade", "vignette"];
 const changedIn = (adjust: Adjust, keys: (keyof Adjust)[]) => keys.filter((k) => Math.round(adjust[k] * 100) !== 0);
@@ -99,7 +99,7 @@ function AdjustRow({ clip, adjust, k }: { clip: Clip; adjust: Adjust; k: keyof A
 }
 
 /**
- * Light and Colour of a clip's Adjust, then Finish (Fade, Vignette) folded under them. While a slider moves, the
+ * Light and Color of a clip's Adjust, then Finish (Fade, Vignette) folded under them. While a slider moves, the
  * preview before the change shows beside the preview now.
  */
 export function AdjustSection({ clip, content }: { clip: Clip; content: Graded }) {

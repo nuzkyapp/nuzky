@@ -11,6 +11,7 @@ import { PEEK_WORDS, type PeekMark } from "../../lib/peek";
 import { flipsOf } from "../../lib/flip";
 import { move as glide } from "../../lib/glide";
 import { labelWidth } from "../../lib/textWidth";
+import { spaced } from "../../lib/writing";
 import { silentSong } from "../../lib/songs";
 import type { Animation, Asset, Clip, Filmstrip, Track } from "../../lib/types";
 import { BeatTicks } from "./BeatTicks";
@@ -19,12 +20,8 @@ import { Waveform } from "./Waveform";
 /** The leading words of `text` that fit whole in `room` px; null when not even the first does. */
 export function fitWords(text: string, room: number) {
   if (labelWidth(text, 400) <= room) return text;
-  const words = text.split(" ");
-  for (let n = words.length - 1; n > 0; n--) {
-    const part = words.slice(0, n).join(" ");
-    if (labelWidth(part, 400) <= room) return part;
-  }
-  return null;
+  const ends = [...text].flatMap((_, i, all) => (i > 0 && (all[i] === " " || (all[i - 1] !== " " && !spaced(all[i - 1], all[i]))) ? [all.slice(0, i).join("")] : []));
+  return ends.findLast((part) => labelWidth(part, 400) <= room) ?? null;
 }
 
 const EDGE = 9;

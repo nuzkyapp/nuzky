@@ -1,14 +1,16 @@
 import { useEffect, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
+import type { Choice } from '../../../../src/lib/soundChoices';
 import { result, edit, message, useEngine } from '../../engine';
 import { color, font } from '../../theme';
 import type { Clip, Project } from '../../types';
 import { Progress } from '../../ui';
 import { Switch } from '../controls';
-import { SliderRow } from '../parts';
+import { PanelTabs, SliderRow } from '../parts';
 import { useLock, type Item } from '../state';
 import { ToolPanel } from '../ToolPanel';
+import { EFFECT_TABS, SoundEffect, effectOf } from './SoundEffects';
 
 /** What Reduce echo and Even out volume start at when turned on. */
 export const DEREVERB = 0.8;
@@ -64,11 +66,28 @@ function useMatchGain(clip: Clip) {
   return gain?.key === key ? gain.db : null;
 }
 
-/** The voice settings of a clip with sound, in the order the sound goes through them. Playback keeps the sound it has
- * until a setting's own is prepared. */
-export function VoicePanel({ item }: { project: Project; item: Item }) {
-  const lock = useLock();
+/** Whether any of the settings that clean a clip's voice up is on. */
+export const cleansUp = ({ content: c }: Clip) =>
+  c.type === 'media' && (c.cleanVoice || (c.dereverb ?? 0) > 0 || (c.leveler ?? 0) > 0 || !!c.normalize);
+
+/** What cleans up the voice of a clip with sound, and what changes the sound on purpose; it opens at what the clip has. */
+export function VoicePanel({ project, item }: { project: Project; item: Item }) {
   const { clip } = item;
+  const [tab, setTab] = useState<'clean' | Choice['group']>(() => (cleansUp(clip) ? 'clean' : (effectOf(clip) ?? 'clean')));
+  return (
+    <ToolPanel title="Voice">
+      <PanelTabs label="Voice" value={tab} onChange={setTab} tabs={[{ id: 'clean', label: 'Clean up' }, ...EFFECT_TABS]} />
+      <View style={styles.tab}>
+        {tab === 'clean' ? <CleanUp clip={clip} /> : <SoundEffect key={tab} project={project} items={[item]} group={tab} />}
+      </View>
+    </ToolPanel>
+  );
+}
+
+/** The settings that clean a voice up, in the order the sound goes through them. Playback keeps the sound it has until a
+ * setting's own is prepared. */
+function CleanUp({ clip }: { clip: Clip }) {
+  const lock = useLock();
   const matched = useMatchGain(clip);
   if (clip.content.type !== 'media') return null;
   const c = clip.content;
@@ -95,7 +114,7 @@ export function VoicePanel({ item }: { project: Project; item: Item }) {
     );
   };
   return (
-    <ToolPanel title="Voice">
+    <>
       <Switch label="Clean voice" on={[c.cleanVoice]} onChange={(on) => run({ cleanVoice: on })} />
       {c.cleanVoice && (
         <Preparing
@@ -132,11 +151,13 @@ export function VoicePanel({ item }: { project: Project; item: Item }) {
           meanwhile="It plays at its own level; turn Even out volume and Match loudness off to export."
         />
       )}
-    </ToolPanel>
+    </>
   );
 }
 
 const styles = StyleSheet.create({
+  /** As tall as Clean up with nothing on, so the video above keeps its size between the tabs. */
+  tab: { minHeight: 4 * 32 + 3 * 8, gap: 8 },
   preparing: { gap: 6, height: 27, paddingLeft: 2 },
   line: { color: color.muted, fontFamily: font.regular, fontSize: 12, lineHeight: 17, fontVariant: ['tabular-nums'] },
   failed: { color: color.danger },

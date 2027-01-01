@@ -1,10 +1,6 @@
 import type { ReactNode } from "react";
-import { create } from "zustand";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { Summary } from "../ui";
-
-export const useMoreOpen = create<Record<string, boolean>>(() => ({}));
-export const openMore = (id: string) => useMoreOpen.setState({ [id]: true });
 
 export function MoreFold({ title, summary, open, onToggle, children }: { title: string; summary: string[]; open: boolean; onToggle: () => void; children: ReactNode }) {
   return (

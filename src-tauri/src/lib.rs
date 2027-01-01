@@ -1167,11 +1167,14 @@ fn set_agent_access(on: bool, at_launch: bool) -> CmdResult<connect::Access> {
 /// Families the engine can draw: bundled ones ship with Nuzky, system ones are installed on this computer.
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
 pub struct FontFamilies {
     bundled: Vec<String>,
     system: Vec<String>,
     /// Those of `system` that only a team gave this computer.
     teams: Vec<String>,
+    /// Codes of the caption languages no font here has the letters of.
+    undrawn_languages: Vec<&'static str>,
 }
 
 #[tauri::command]
@@ -1183,7 +1186,7 @@ fn list_fonts(state: State<'_, AppState>) -> FontFamilies {
     let (bundled, system): (Vec<String>, Vec<String>) =
         renderer.font_families().into_iter().partition(|name| BUNDLED_FONT_FAMILIES.contains(&name.as_str()));
     let teams = nuzky_mcp::team_looks::only_of_teams(renderer, &system);
-    FontFamilies { bundled, system, teams }
+    FontFamilies { bundled, system, teams, undrawn_languages: renderer.undrawn_languages() }
 }
 
 /// The weights a text in `family` can pick; a family this computer lacks gives those of the font drawn instead.
@@ -1666,7 +1669,7 @@ pub fn run() {
             log::warn!("The nuzky command still starts another AppImage: {error:#}");
         }
     });
-    nuzky_vision::separate::install(nuzky_analysis::models_dir);
+    nuzky_vision::separate::install(nuzky_analysis::models_dir, nuzky_vision::separate::COMPUTER);
     let (builder, context) = (tauri::Builder::default(), tauri::generate_context!());
     #[cfg(all(target_os = "macos", debug_assertions))]
     let (builder, context) = test_bridge::prepare(builder, context);

@@ -136,6 +136,7 @@ fn title(start: i64, duration: i64) -> Clip {
         box_radius: BOX_RADIUS,
         max_lines: None,
         even_lines: false,
+        language: None,
         arrive_from: None,
     };
     let transform = Transform { y: 0.3, ..Transform::default() };

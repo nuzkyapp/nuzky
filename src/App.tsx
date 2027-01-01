@@ -54,6 +54,7 @@ import { checkForUpdates, startUpdates, useUpdates } from "./lib/updates";
 import { startWelcome, useWelcome } from "./lib/welcome";
 import { startWhatsNew } from "./lib/whatsNew";
 import { importOwn, useSounds } from "./lib/sounds";
+import { countExport } from "./lib/star";
 import { useStickers } from "./lib/stickers";
 import { useGallery } from "./lib/gallery";
 import { listenEffects, listenPlugins, loadEffectIssues, runPlugin, usePlugins, warnExported } from "./lib/plugins";
@@ -345,6 +346,7 @@ function onJob(job: JobEvent) {
   // A cover shows the background once the person behind whom it goes is found, and the eyes and a steady picture once they are measured.
   if ((job.kind === "matte" || job.kind === "eyes" || job.kind === "stabilize" || job.kind === "enhance" || job.kind === "object") && job.status === "done") useCover.setState((s) => ({ masks: s.masks + 1 }));
   if (job.kind === "export" || job.id.startsWith("cover-export:")) endExport(job);
+  countExport(job);
   // The dialog closes once an export starts, so a toast reports the result; a failure the open dialog shows itself.
   if (job.kind === "export" && job.id === exportJobId) {
     if (job.status === "done") toast({ kind: "success", text: finishedText(job.files), action: job.output ? { label: "Show in folder", run: () => showInFolder(job.output!) } : undefined });

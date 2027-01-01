@@ -30,6 +30,7 @@ use crate::transcript::{Derived, download_failed, missing_model_bytes};
 /// The transcript's `model` and `alignment` of speech Nuzky made: nothing recognised it, the voice gave its times.
 const MADE: &str = "read-aloud";
 const NAME_CHARS: usize = 32;
+const PHONE: bool = cfg!(any(target_os = "ios", target_os = "android"));
 /// Held in the models folder by whoever reads with a natural voice.
 pub(crate) const NATURAL_TURN: &str = ".natural-voice.lock";
 
@@ -189,7 +190,7 @@ pub fn files(voice: &Voice) -> Vec<Model> {
 
 /// Why the voice cannot speak on this computer; it is not downloaded then.
 pub fn unavailable(voice: &Voice) -> Option<String> {
-    voice.apart().then(|| speak::unavailable(voice.is_own())).flatten()
+    if voice.apart() { speak::unavailable(voice.is_own()) } else { speak::too_large(voice) }
 }
 
 /// Fails for a voice that cannot speak here, before anything of it is downloaded.
@@ -310,7 +311,7 @@ pub struct Made {
 /// How far reading aloud is.
 #[derive(Clone, Copy, Debug)]
 pub enum Reading {
-    /// Another natural voice reads on this computer, and this one waits for it.
+    /// Another voice reads on this device, and this one waits for it: a natural one, on a phone any.
     Waiting,
     /// The share of the text that is read.
     At(f32),
@@ -346,6 +347,18 @@ pub fn make(
     } else if voice.apart() {
         speak_naturally(text, voice, &folder, cancel, progress)
     } else {
+        // A phone has the memory for one voice at a time, whether a person or an agent asks for it.
+        let _turn = PHONE
+            .then(|| {
+                std::fs::create_dir_all(&folder)?;
+                crate::transcript::recognition_slot(&folder.join("voice.lock"), cancel, |waiting| {
+                    progress(if waiting { Reading::Waiting } else { Reading::At(0.0) });
+                })
+            })
+            .transpose()?;
+        if PHONE && let Some(words) = words() {
+            return Ok(Made { path, words });
+        }
         speak::speak(text, voice, &nuzky_analysis::models_dir(), &folder, None, cancel, &mut |part| {
             progress(Reading::At(part))
         })
@@ -487,7 +500,7 @@ fn record(made: &Made, asset: &Asset, voice: &Voice, transcripts: &TranscriptSto
     let segments = words
         .split_inclusive(|word| word.text.ends_with(['.', '!', '?', '…', '。', '！', '？']))
         .filter_map(|said| {
-            let text = said.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+            let text = nuzky_engine::writing::join(said.iter().map(|w| &w.text));
             Some(Segment { start_us: said.first()?.start_us, end_us: said.last()?.end_us, text })
         })
         .collect();
@@ -501,6 +514,7 @@ fn record(made: &Made, asset: &Asset, voice: &Voice, transcripts: &TranscriptSto
         segments,
         alignment: Some(MADE.into()),
         heard: None,
+        unwritten: Vec::new(),
     })
 }
 
@@ -691,6 +705,12 @@ pub fn with_newest<T>(
             done => return done,
         }
     }
+}
+
+/// Refuses a voice whose words would become captions this device cannot draw, before anybody pays for the reading.
+pub fn check_captions(project: &Project, place: &Place, captions: bool, voice: &Voice) -> Result<()> {
+    let again = matches!(place, Place::Instead(id) if captioned(project, id));
+    if captions || again { crate::transcript::ensure_drawn(Some(&voice.language)) } else { Ok(()) }
 }
 
 /// Whether reading the clip `id` again changes captions too, those made from what it says.

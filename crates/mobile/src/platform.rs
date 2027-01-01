@@ -149,7 +149,7 @@ pub fn memory() -> Option<u64> {
     }
 }
 
-/// How many gigabytes of memory a phone needs for a speech model of `bytes`, when this one has less: beside the model
+/// How many gigabytes of memory a phone needs for a model of `bytes`, when this one has less: beside a speech model
 /// recognition holds the sound and about as much again, and the system ends an app that takes more than about half of
 /// the phone's memory.
 pub fn lacks_memory(bytes: u64) -> Option<u64> {
@@ -226,6 +226,14 @@ impl Drop for MemoryWatch {
             watcher.join().ok();
         }
     }
+}
+
+/// Why a voice that takes `mb` of memory while it reads does not read on this phone: an app may take about half of the
+/// memory, and the open project needs some of it.
+pub fn lacks_memory_to_read(mb: u32) -> Option<String> {
+    const LARGE: u32 = 800;
+    (mb > LARGE && memory().is_some_and(|memory| memory < 5_000_000_000))
+        .then(|| "This voice needs a phone with 6 GB of memory.".into())
 }
 
 /// When the system last said that memory runs short.

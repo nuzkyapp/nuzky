@@ -18,7 +18,7 @@ return {step: document.querySelector('[data-intro-move]')?.dataset.introMove ?? 
   captions: p.tracks.filter((t) => t.id !== 'main').reduce((sum, t) => sum + t.clips.length, 0), song: !!document.querySelector('[data-song-lane]'),
   words: i.words.state, draws: n.nextMove.getState().on, text: document.body.innerText};"""
 
-MENU = "return !!document.querySelector('[role=menu][aria-label=\"You speak\"]')"
+MENU = "return !!document.querySelector('[role=listbox][aria-label=\"You speak\"]')"
 
 
 def talk(r):

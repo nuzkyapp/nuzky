@@ -18,9 +18,9 @@ const running = (s: { jobs: Record<string, Job> }) => {
   return shown;
 };
 
-/** Turns off what looks for the person or the eyes, or measures the camera's motion, in the clips that show the file at `path`. */
-const turnOff = (project: Project, path: string | undefined, off: { background: { type: 'none' } } | { eyeContact: false } | { stabilize: { type: 'none' } } | { cutout: { type: 'none' } }) => {
-  const assets = new Set(project.assets.filter((a) => a.path === path).map((a) => a.id));
+/** Turns off what looks for the person or the eyes, or measures the camera's motion, in the clips that show the files at `paths`. */
+export const turnOff = (project: Project, paths: (string | undefined)[], off: { background: { type: 'none' } } | { eyeContact: false } | { stabilize: { type: 'none' } } | { cutout: { type: 'none' } }) => {
+  const assets = new Set(project.assets.filter((a) => paths.includes(a.path)).map((a) => a.id));
   const clips = project.tracks.flatMap((t) => t.clips).filter((c) => c.content.type === 'media' && assets.has(c.content.assetId));
   return edit(clips.map((c) => ({ type: 'updateClip', clipId: c.id, ...off })));
 };
@@ -45,10 +45,10 @@ export function Preparing({ project, children }: { project: Project; children: R
     ? { label: 'Stop', run: () => stopWork(work) }
     : {
         proxy: { label: 'Stop, and play the original file', run: () => call('cancel', { id: job.id }) },
-        matte: { label: 'Turn Background off', run: () => turnOff(project, job.subject, { background: { type: 'none' } }) },
-        eyes: { label: 'Turn Eye contact off', run: () => turnOff(project, job.subject, { eyeContact: false }) },
-        stabilize: { label: 'Turn Stabilization off', run: () => turnOff(project, job.subject, { stabilize: { type: 'none' } }) },
-        object: { label: 'Clear Cut out object', run: () => turnOff(project, job.subject, { cutout: { type: 'none' } }) },
+        matte: { label: 'Turn Background off', run: () => turnOff(project, [job.subject], { background: { type: 'none' } }) },
+        eyes: { label: 'Turn Eye contact off', run: () => turnOff(project, [job.subject], { eyeContact: false }) },
+        stabilize: { label: 'Turn Stabilization off', run: () => turnOff(project, [job.subject], { stabilize: { type: 'none' } }) },
+        object: { label: 'Clear Cut out object', run: () => turnOff(project, [job.subject], { cutout: { type: 'none' } }) },
       }[job.kind];
   const ask = () => {
     if (!stop) return say([what, percent].filter(Boolean).join(' · '));

@@ -15,9 +15,11 @@ use nuzky_engine::speech::TimelineWord;
 use serde::Serialize;
 
 use crate::false_starts::{FalseStart, false_starts, said_twice, stopped_short};
+use crate::thinking::{Spoken, may_mean};
 
 /// A pause this long ends a sentence, as in get_transcript.
 const SENTENCE_GAP_US: i64 = 600_000;
+const SENTENCE_ENDS: [char; 8] = ['.', '!', '?', '…', '。', '！', '？', '؟'];
 /// A pause this long after "jakoby" or "prostě" sets it apart from the rest of the sentence.
 const FILLER_PAUSE_US: i64 = 150_000;
 const CLEAN_CUT_GAP_US: i64 = 40_000;
@@ -46,8 +48,6 @@ pub(crate) const STOPS_SHORT: &str = "stops on a word no clause ends on, where a
 /// Recognition writes an ellipsis for a thought given up and for a pause in a sentence that goes on alike.
 pub(crate) const TRAILS_OFF: &str = "trails off: given up, or only a pause before the sentence goes on";
 
-/// Hesitation sounds, Czech and English, without diacritics.
-const SOUNDS: &[&str] = &["ehm", "hm", "hmm", "hmmm", "eh", "ee", "eee", "em", "mmm", "um", "umm", "uh", "uhm", "erm"];
 /// Fillers only when a comma or a pause sets them apart: "Jakoby, potom…" but not "Jakoby to
 /// nešlo". "No" is left out because it often answers or negates; "so" and "well" carry meaning.
 const SET_APART: &[&str] = &["jakoby", "proste", "vlastne", "like"];
@@ -239,6 +239,9 @@ pub struct Retakes {
     /// of a sentence ("I didn't I didn't notice").
     pub unfinished: Vec<Filler>,
     pub review: Vec<Review>,
+    /// Words that may only fill their sentence, for a person or an agent to decide: nothing of them is in
+    /// `suggested_delete`.
+    pub maybe: Vec<Filler>,
     /// Every group's `delete`, every filler and every unfinished attempt, sorted and merged.
     pub suggested_delete: Vec<[usize; 2]>,
 }
@@ -327,10 +330,11 @@ fn broken_off(words: &[TimelineWord], k: usize, last: usize) -> bool {
 }
 
 /// `words` are timeline words in timeline order, numbered as get_transcript numbers them.
-/// `languages` are the recognised languages of their files: filler words are only looked for in
-/// Czech and English, and in files missing from it.
+/// `languages` are the recognised languages of their files: hesitation sounds are those of the language, and words that
+/// may mean something are cut only in Czech and English, and in files missing from it; in others `maybe` has them.
 pub fn retakes(words: &[TimelineWord], languages: &HashMap<String, String>) -> Retakes {
-    let mut sentences = sentences(words, languages);
+    let spoken = Spoken(languages);
+    let mut sentences = sentences(words, spoken);
     let said = sentences.len();
     let mut filler = vec![false; words.len()];
     for s in &sentences {
@@ -426,7 +430,7 @@ pub fn retakes(words: &[TimelineWord], languages: &HashMap<String, String>) -> R
     let given_up = joined.iter().flat_map(|members| &members[..members.len() - 1]);
     let given_up: Vec<[usize; 2]> = given_up.map(|&k| [sentences[k].from, sentences[k].to]).collect();
     // Clauses broken off after a few words, too short for the comparisons above.
-    for FalseStart { from, to, said_again } in false_starts(words) {
+    for FalseStart { from, to, said_again } in false_starts(words, spoken) {
         if groups.iter().flat_map(|g| &g.delete).chain(&given_up).any(|&[a, b]| a <= to && from <= b) {
             continue;
         }
@@ -457,24 +461,25 @@ pub fn retakes(words: &[TimelineWord], languages: &HashMap<String, String>) -> R
     let kept: Vec<[usize; 2]> =
         groups.iter().map(|g| &g.sentences[g.keep]).map(|attempt| [attempt.from, attempt.to]).collect();
     let repeat_stays = |cut: &[usize; 2]| {
-        let again = (cut[1] + 1..words.len()).find(|&k| !sound(&words[k]));
+        let again = (cut[1] + 1..words.len()).find(|&k| !spoken.sound(&words[k]));
         kept.iter().all(|k| apart(cut, k) || again.is_some_and(|again| (k[0]..=k[1]).contains(&again)))
     };
     let trailing = trailing_off(words).into_iter().filter(|cut| grouped.iter().all(|other| apart(cut, other)));
     let (mut again, trailing): (Vec<_>, Vec<_>) =
-        trailing.partition(|&cut| said_again(words, cut) && repeat_stays(&cut));
+        trailing.partition(|&cut| said_again(words, cut, spoken) && repeat_stays(&cut));
     let clear = |cut: &[usize; 2], taken: &[[usize; 2]]| grouped.iter().chain(taken).all(|other| apart(cut, other));
-    let twice: Vec<_> = said_twice(words).into_iter().filter(|cut| clear(cut, &again) && repeat_stays(cut)).collect();
+    let twice: Vec<_> =
+        said_twice(words, spoken).into_iter().filter(|cut| clear(cut, &again) && repeat_stays(cut)).collect();
     again.extend(twice);
     again.sort_unstable();
     let first = |r: &Review| [r.sentences[0].from, r.sentences[0].to];
     review.retain(|r| r.reason != BROKEN_OFF || clear(&first(r), &again));
     let reviewed: Vec<[usize; 2]> = review.iter().map(first).collect();
     let trailing = trailing.into_iter().map(|cut| (cut, TRAILS_OFF));
-    for (cut, reason) in trailing.chain(stopped_short(words).into_iter().map(|cut| (cut, STOPS_SHORT))) {
+    for (cut, reason) in trailing.chain(stopped_short(words, spoken).into_iter().map(|cut| (cut, STOPS_SHORT))) {
         let [from, to] = cut;
         // A lone word that trails off, "So…", is hardly worth a look.
-        let lone = words[from..=to].iter().filter(|w| !sound(w)).count() < 2;
+        let lone = words[from..=to].iter().filter(|w| !spoken.sound(w)).count() < 2;
         if lone || reviewed.contains(&cut) || !clear(&cut, &again) || !repeat_stays(&cut) {
             continue;
         }
@@ -501,7 +506,8 @@ pub fn retakes(words: &[TimelineWord], languages: &HashMap<String, String>) -> R
             _ => suggested_delete.push([from, to]),
         }
     }
-    Retakes { groups, fillers, unfinished, review, suggested_delete }
+    let maybe = maybe_fillers(words, spoken);
+    Retakes { groups, fillers, unfinished, review, maybe, suggested_delete }
 }
 
 /// How many sentences back an attempt at a sentence may lie, with only fragments of it between.
@@ -649,9 +655,10 @@ fn trailing_off(words: &[TimelineWord]) -> Vec<[usize; 2]> {
 
 /// The words after `from..=to` say them again, so nothing is lost with them: "I'll just… I'll just go." Of words that
 /// only trail off, some go on after a pause: "KDE's window manager is going to have… Wayland support."
-fn said_again(words: &[TimelineWord], [from, to]: [usize; 2]) -> bool {
+fn said_again(words: &[TimelineWord], [from, to]: [usize; 2], spoken: Spoken) -> bool {
     let said = |from: usize, to: usize| {
-        let whole = words[from..=to].iter().filter(|w| !sound(w)).take_while(|w| !w.text.trim_end().ends_with('-'));
+        let whole =
+            words[from..=to].iter().filter(|w| !spoken.sound(w)).take_while(|w| !w.text.trim_end().ends_with('-'));
         let words = whole.map(|w| token(&w.text));
         words.filter(|t| !t.is_empty()).collect::<Vec<_>>()
     };
@@ -738,27 +745,26 @@ fn repeated_tail(earlier: &Sentence, later: &Sentence, words: &[TimelineWord]) -
 
 /// Sentences end at . ! ? …, at a pause of SENTENCE_GAP_US and where the timeline moves to
 /// another file: words of two recordings are never one sentence.
-fn sentences(words: &[TimelineWord], languages: &HashMap<String, String>) -> Vec<Sentence> {
+fn sentences(words: &[TimelineWord], spoken: Spoken) -> Vec<Sentence> {
     let mut out = Vec::new();
     let mut from = 0;
     for (i, word) in words.iter().enumerate() {
         let next = words.get(i + 1);
-        let ends = word.text.trim_end().ends_with(['.', '!', '?', '…'])
+        let ends = word.text.trim_end().ends_with(SENTENCE_ENDS)
             || next.is_none_or(|n| n.start_us - word.end_us >= SENTENCE_GAP_US || n.asset_id != word.asset_id);
         if !ends {
             continue;
         }
         // Leading fillers are not compared with other sentences, in any language.
         let mut k = from;
-        while k <= i && is_filler(words, k, i) {
+        while k <= i && is_filler(words, k, i, spoken) {
             k += 1;
         }
         // Inside the sentence a word such as "jakoby" must be set apart before it too: "what it's
         // like." and "I'd um like, if possible" are not fillers.
         let mut inner: Vec<[usize; 2]> = Vec::new();
-        let lexical = languages.get(&word.asset_id).is_none_or(|l| matches!(l.as_str(), "cs" | "en"));
-        for j in (k + 1..=i).filter(|_| lexical) {
-            if is_filler(words, j, i) && (sound(&words[j]) || set_apart(words, j - 1)) {
+        for j in k + 1..=i {
+            if is_filler(words, j, i, spoken) && (spoken.sound(&words[j]) || set_apart(words, j - 1)) {
                 match inner.last_mut() {
                     Some(run) if run[1] + 1 == j => run[1] = j,
                     _ => inner.push([j, j]),
@@ -770,7 +776,7 @@ fn sentences(words: &[TimelineWord], languages: &HashMap<String, String>) -> Vec
             .map(|j| (j, token(&words[j].text)))
             .filter(|(_, t)| !t.is_empty())
             .collect();
-        let filler_to = (lexical && k > from).then(|| k - 1);
+        let filler_to = (k > from).then(|| k - 1);
         let whole = Sentence { from, to: i, filler_to, inner, words: compared, broken: ends_broken(words, i) };
         out.extend(whole.at_restarts(words));
         from = i + 1;
@@ -780,13 +786,34 @@ fn sentences(words: &[TimelineWord], languages: &HashMap<String, String>) -> Vec
 
 /// Word `k` of a sentence ending at `last` is a filler when it is a hesitation sound, or a word
 /// such as "jakoby" set apart from what follows by a comma or a pause, or it ends the sentence.
-fn is_filler(words: &[TimelineWord], k: usize, last: usize) -> bool {
-    sound(&words[k]) || SET_APART.contains(&token(&words[k].text).as_str()) && (k == last || set_apart(words, k))
+fn is_filler(words: &[TimelineWord], k: usize, last: usize, spoken: Spoken) -> bool {
+    let listed = || {
+        spoken.language(&words[k]).is_none_or(|language| matches!(language, "cs" | "en"))
+            && SET_APART.contains(&token(&words[k].text).as_str())
+    };
+    spoken.sound(&words[k]) || listed() && (k == last || set_apart(words, k))
 }
 
-/// A hesitation sound, not a contraction that reads like one: "get 'em".
-pub(crate) fn sound(word: &TimelineWord) -> bool {
-    SOUNDS.contains(&token(&word.text).as_str()) && !word.text.contains(['\'', '’'])
+/// Words that may only fill their sentence, in the languages whose ones are not cut: set apart by commas or pauses on
+/// both sides, or at the start of a sentence.
+fn maybe_fillers(words: &[TimelineWord], spoken: Spoken) -> Vec<Filler> {
+    let texts: Vec<&str> = words.iter().map(|word| word.text.as_str()).collect();
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < words.len() {
+        let count = spoken.language(&words[at]).map_or(0, |language| may_mean(&texts, at, language));
+        let last = at + count.max(1) - 1;
+        let begins = at == 0
+            || words[at - 1].asset_id != words[at].asset_id
+            || words[at - 1].text.trim_end().ends_with(SENTENCE_ENDS)
+            || set_apart(words, at - 1);
+        if count > 0 && begins && last + 1 < words.len() && set_apart(words, last) {
+            let text = words[at..=last].iter().map(|word| word.text.trim()).collect::<Vec<_>>().join(" ");
+            found.push(Filler { from: at, to: last, text });
+        }
+        at = last + 1;
+    }
+    found
 }
 
 /// A comma or a pause of FILLER_PAUSE_US sets word `k` apart from the word after it.
@@ -1057,7 +1084,7 @@ fn attempts(members: &[usize], sentences: &[Sentence], words: &[TimelineWord], f
 }
 
 fn text(words: &[TimelineWord], from: usize, to: usize) -> String {
-    words[from..=to].iter().map(|w| w.text.trim()).collect::<Vec<_>>().join(" ")
+    nuzky_engine::writing::join(words[from..=to].iter().map(|w| w.text.trim()))
 }
 
 /// The word without surrounding punctuation, as said.

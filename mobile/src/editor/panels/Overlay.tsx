@@ -11,6 +11,7 @@ import {
   SquarePlay,
   SquareRoundCorner,
   VenetianMask,
+  Vibrate,
 } from 'lucide-react-native';
 import { StyleSheet, View } from 'react-native';
 
@@ -18,10 +19,12 @@ import { fillScale } from '../../../../src/lib/framing';
 import { masksOf, motionOf, ownTransform } from '../../../../src/lib/keyframes';
 import { pipBox } from '../../../../src/lib/presets';
 import { keyOf } from '../../../../src/lib/screenKey';
+import { stabilizeOf } from '../../../../src/lib/stabilize';
 import { isPip, placedIn, rotated, splitsFor } from '../../../../src/lib/splitScreen';
 import { edit, fail } from '../../engine';
 import type { Clip, Project } from '../../types';
 import { useInView } from '../controls';
+import { MASK } from '../MaskPen';
 import { MAIN_TRACK, select, useLock } from '../state';
 import type { Item, ItemTool } from '../tools';
 import { ToolPanel } from '../ToolPanel';
@@ -34,9 +37,10 @@ import { FOLLOW, FollowPanel, canFollow } from './Follow';
 import { ReframeRow, framed } from './Format';
 import { LayoutTile, type Cell } from './LayoutTile';
 import { MyLayouts, SwapButton } from './Layouts';
-import { MASK, MaskPanel } from './Mask';
+import { MaskPanel } from './Mask';
 import { MotionPanel } from './Motion';
 import { SHAPE, ShapePanel } from './Shape';
+import { StabilizePanel } from './Stabilize';
 
 const media = (clip: Clip) => (clip.content.type === 'media' ? clip.content : null);
 type Layout = 'fill' | 'pictureInPicture' | 'sideBySide' | 'topAndBottom';
@@ -193,6 +197,15 @@ export const PICTURE_TOOLS: ItemTool[] = [
     when: isMedia,
     useOn: ({ clip }) => keyOf(clip) !== null,
     Panel: ({ project, item }) => <ChromaKeyPanel project={project} items={[item]} />,
+  },
+  {
+    id: 'stabilize',
+    label: 'Stabilize',
+    Icon: Vibrate,
+    kinds: ['video', 'overlay'],
+    when: ({ clip }, project) => canFollow(project, clip),
+    useOn: ({ clip }) => stabilizeOf(clip).type !== 'none',
+    Panel: ({ project, item }) => <StabilizePanel project={project} items={[item]} />,
   },
   {
     id: 'animation',
