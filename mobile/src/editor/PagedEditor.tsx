@@ -161,5 +161,5 @@ const styles = StyleSheet.create({
   timeline: { overflow: 'hidden' },
   bar: { position: 'absolute', top: 24, left: 20, right: 0, flexDirection: 'row', alignItems: 'center' },
   words: { borderRadius: 28, overflow: 'hidden', backgroundColor: color.panel, borderWidth: 1, borderColor: color.rim },
-  wordsPage: { paddingTop: 40 },
+  wordsPage: { paddingTop: 40, paddingLeft: 3 },
 });
