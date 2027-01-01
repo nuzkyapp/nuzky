@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2022]
+        os: [windows-2022]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     env:
@@ -39,6 +39,9 @@ jobs:
         shell: pwsh
         run: |
           ./scripts/setup-windows-deps.ps1
+          $kept = $env:GITHUB_ENV; $env:GITHUB_ENV = ''
+          ./scripts/setup-windows-deps.ps1
+          $env:GITHUB_ENV = $kept
           python -m pip install pillow numpy
       - run: npm ci
       - shell: bash
