@@ -86,6 +86,8 @@ const REVEAL_MARGIN = 8;
  * title is selected right after its track came, so there they jump. */
 const GLIDES = Platform.OS === 'ios';
 const TOP_PAD = 10;
+/** The room over the clips of a strip. */
+const STRIP_TOP = 8;
 const RULER = 25;
 /** The room of the chapters' band under the ruler. */
 const CHAPTERS = 24;
@@ -176,7 +178,6 @@ export function Timeline({ project, bottomInset, compact: low, strip, missing, o
   const lanes = useRef<ScrollViewInstance>(null);
   const visible = useRef(0);
   const scrolled = useRef(0);
-  const lanesHeight = useRef(0);
   const [lanesY] = useState(() => new Animated.Value(0));
   const [from] = useState(() => ({ x: (playhead() / 1e6) * useEditor.getState().zoom, y: 0 }));
   const placedFor = useRef('');
@@ -205,6 +206,7 @@ export function Timeline({ project, bottomInset, compact: low, strip, missing, o
   const step = useEngine((s) => Math.floor(((s.transport.tUs / 1e6) * zoom) / VIEW_STEP));
   const view = useMemo<[number, number]>(() => [(step - 1) * VIEW_STEP, (step + 2) * VIEW_STEP + width], [step, width]);
   const hasSound = project.tracks.some((t) => t.kind === 'audio' && t.clips.length > 0);
+  const lanesHeight = bottom + above + (compact || tall ? 0 : (hasSound ? 1 : 2) * (GHOST + LANE_GAP));
   const empty = durationUs === 0;
   const song = useDrawsNext();
   const live = useRef({ project, rows, durationUs, soundUs, half, zoom, onSeek, onMissing, onScrubbing, missing });
@@ -614,7 +616,7 @@ export function Timeline({ project, bottomInset, compact: low, strip, missing, o
 
   /** The system moves the lanes back without a word once more of them fit, and the ruler over them has to follow. */
   const keepInside = () => {
-    const most = Math.max(0, lanesHeight.current - room() - bottomInset);
+    const most = Math.max(0, lanesHeight + (strip ? STRIP_TOP : 0) - room());
     if (scrolled.current <= most) return;
     scrolled.current = most;
     lanesY.setValue(most);
@@ -660,10 +662,6 @@ export function Timeline({ project, bottomInset, compact: low, strip, missing, o
       <Animated.ScrollView
         ref={lanes}
         scrollEventThrottle={1}
-        onContentSizeChange={(_, height) => {
-          lanesHeight.current = height;
-          keepInside();
-        }}
         onScroll={Animated.event([{ nativeEvent: { contentOffset: { y: lanesY } } }], {
           useNativeDriver: true,
           listener: (e: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -697,7 +695,7 @@ export function Timeline({ project, bottomInset, compact: low, strip, missing, o
           <Pressable
             accessible={false}
             onPress={() => useEditor.getState().picked === null && select(null)}
-            style={[styles.content, { minHeight: bottom + above + (compact || tall ? 0 : (hasSound ? 1 : 2) * (GHOST + LANE_GAP)) }]}>
+            style={[styles.content, { minHeight: lanesHeight }]}>
             {chapters && (
               <View style={styles.chapters}>
                 <ChapterBand x={x} durationUs={durationUs} />
@@ -1055,7 +1053,7 @@ const styles = StyleSheet.create({
   compact: { flex: 0, height: 128, paddingTop: TOP_PAD, borderTopWidth: 0 },
   strip: { flex: 1, height: undefined, paddingTop: 0 },
   /** Inside what scrolls, so the frame of a selected clip shows over it. */
-  stripLanes: { paddingTop: 8 },
+  stripLanes: { paddingTop: STRIP_TOP },
   lanes: { flexGrow: 1 },
   content: { flex: 1 },
   rulerPlace: { position: 'absolute', top: 0, left: 0, right: 0, height: RULER, backgroundColor: color.well },
