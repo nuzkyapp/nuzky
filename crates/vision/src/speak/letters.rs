@@ -283,19 +283,25 @@ fn readable(text: &str, language: &str) -> String {
         let from = word.find(char::is_alphanumeric).unwrap_or(0);
         let to = word.trim_end_matches(|c: char| !c.is_alphanumeric()).len().max(from);
         let (open, core, marks) = (&word[..from], &word[from..to], &word[to..]);
-        let (shape, rest) = core.split_once('-').unwrap_or((core, ""));
-        if let Some(shape) = ratio(shape, language) {
+        let uhr = words.peek().and_then(|next| next.strip_prefix("Uhr"));
+        let uhr = uhr.filter(|rest| language == "de" && !rest.starts_with(char::is_alphanumeric));
+        // 16:9-Format, but not 16:10-18:00.
+        let named = core.split_once('-').filter(|(_, rest)| !rest.starts_with(|c: char| c.is_ascii_digit()));
+        let (shape, rest) = named.unwrap_or((core, ""));
+        if let Some(shape) = ratio(shape, language).filter(|_| uhr.is_none()) {
             let rest = if rest.is_empty() { String::new() } else { format!(" {rest}") };
             said.push(format!("{open}{shape}{rest}{marks}"));
             continue;
         }
-        let uhr = words.peek().and_then(|next| next.strip_prefix("Uhr"));
-        let uhr = uhr.filter(|rest| language == "de" && !rest.starts_with(char::is_alphanumeric));
-        let next_counts = words.peek().is_some_and(|next| next.starts_with(|c: char| c.is_ascii_digit()));
-        said.push(match (language, core) {
+        let counts = |word: &str| word.starts_with(|c: char| c.is_ascii_digit());
+        let at_least =
+            words.peek().is_some_and(|next| counts(next)) && !said.last().is_some_and(|before| counts(before));
+        let as_said = match (language, core) {
             (_, "24/7") => format!("{open}24 7{marks}"),
             ("de", "4K") => format!("{open}vier Ka{marks}"),
+            ("de", "8K") => format!("{open}acht Ka{marks}"),
             ("it", "4K") => format!("{open}quattro cappa{marks}"),
+            ("it", "8K") => format!("{open}otto cappa{marks}"),
             ("de", _) => match german_time(core, uhr.is_some()) {
                 Some(time) => {
                     let marks = uhr.unwrap_or(marks);
@@ -304,15 +310,23 @@ fn readable(text: &str, language: &str) -> String {
                     }
                     format!("{open}{time}{marks}")
                 }
-                // "Min. 3" is at least three.
-                None if next_counts => word.to_owned(),
-                None => [("Min.", "Minuten"), ("Std.", "Stunden"), ("Sek.", "Sekunden")]
-                    .iter()
-                    .find_map(|(short, long)| Some(format!("{long}{}", word.strip_prefix(short)?)))
-                    .unwrap_or_else(|| word.to_owned()),
+                None if core == "Min" && at_least => word.to_owned(),
+                None => {
+                    let known = [("Min.", "Minute"), ("Std.", "Stunde"), ("Sek.", "Sekunde")];
+                    let long = known.iter().find_map(|(short, long)| Some((long, word.strip_prefix(short)?)));
+                    match long {
+                        Some((long, rest)) if said.last().is_some_and(|before| before == "1") => {
+                            said.pop();
+                            format!("eine {long}{rest}")
+                        }
+                        Some((long, rest)) => format!("{long}n{rest}"),
+                        None => word.to_owned(),
+                    }
+                }
             },
             _ => word.to_owned(),
-        });
+        };
+        said.push(as_said);
     }
     said.join(" ")
 }
@@ -454,6 +468,11 @@ mod tests {
                 "pt",
                 "O formato 16:9, 20% de desconto, 5 km.",
                 "O formato dezesseis nove, vinte por cento de desconto, cinco quilômetros.",
+            ),
+            (
+                "de",
+                "Um 16:10 Uhr, 16:10-18:00 Uhr, 1 Std. 30 Min. in 8K, 30 Sek. 3 Runden.",
+                "Um sechzehn uhr zehn, sechzehn uhr zehn bis achtzehn uhr, eine Stunde dreißig Minuten in acht Ka, dreißig Sekunden drei Runden.",
             ),
             ("it", "Il formato 16:9 in 4K, 24/7.", "Il formato sedici nove in quattro cappa, ventiquattro sette."),
         ] {

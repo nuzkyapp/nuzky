@@ -37,4 +37,4 @@ A woman and a man each. Words wrong are of the words read, in sentences of FLEUR
 
 ## Numbers and sentences
 
-Dates, times, amounts, percents and units go through the same rules as in Czech (zyphra-textnorm), tried in every language offered. Those rules take the shape 16:9 and the score 3:1 for times and 24/7 for a fraction, so Nuzky says them as two numbers, and it reads German times, "Min." and 4K itself. A sentence no longer ends after "24." in "24. Dezember" or after titles such as "Dr." and "M.".
+Dates, times, amounts, percents and units go through the same rules as in Czech (zyphra-textnorm), tried in every language offered. Those rules take the shape 16:9 and the score 3:1 for times and 24/7 for a fraction, so Nuzky says them as two numbers, in German with "zu" between them, and leaves only Polish and Romanian scores to the rules. It reads German times, "Min.", 4K and 8K itself. A sentence no longer ends after "24." in "24. Dezember" or after titles such as "Dr." and "M.".

@@ -35,7 +35,7 @@ pub use voices::{
 use words::{Breath, Piece, Reader, Sound, pieces};
 
 /// Raised whenever the same text and voice sound different, so what was made before is made again.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 /// Speech made from text.
 #[derive(Debug)]
