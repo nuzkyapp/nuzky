@@ -1285,7 +1285,7 @@ pub enum ClipContent {
         /// Blur or replace what is behind the person (video and image clips).
         #[serde(default, skip_serializing_if = "Background::is_none")]
         background: Background,
-        /// Eye contact, experimental (video clips): a speaker reading a script from beside the lens looks into it
+        /// Eye contact (video clips): a speaker reading a script from beside the lens looks into it
         /// (`crate::eyes`). The eyes are measured once per file in the background.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         eye_contact: bool,

@@ -536,7 +536,7 @@ pub enum EditCmd {
         /// project there; `{"type": "none"}` shows the picture as recorded. The person's outline is made
         /// once per file in the background.
         background: Option<Box<Background>>,
-        /// Video clips, experimental: eye contact for a speaker reading a script from beside the lens, up to about
+        /// Video clips: eye contact for a speaker reading a script from beside the lens, up to about
         /// 18° to a side; the eyes turn into the lens, and looks further away and heads turned further stay as
         /// recorded. The eyes are measured once per file in the background.
         eye_contact: Option<bool>,

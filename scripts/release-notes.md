@@ -52,7 +52,7 @@ The twenty-third alpha of Nuzky, a free, open-source video editor for your compu
 - **Eye contact for people who read a script.**
   - It now works when the script stands beside the lens. Before, it did next to nothing.
   - In one real take, the eyes are within 4° of the lens in 80 % of the frames, compared with 7 % as recorded.
-  - Clips that already use it are measured again and will look different. It's still experimental.
+  - Clips that already use it are measured again and will look different.
 - **Background removal without the chair.**
   - A chair as dark as your clothes now goes out with the room.
   - It needs a 38 MB download. Outlines you already have are made once again, which takes longer than before.
