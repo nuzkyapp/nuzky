@@ -112,7 +112,7 @@ fn hear(root: &Path, language: &str, phrases: &[Phrase], pauses: &[f64], noise: 
         random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         *sample += (random as f32 / u32::MAX as f32 - 0.5) * 2.0 * noise;
     }
-    let dir = root.join("tmp-test/analysis").join(format!("windows-{}", std::process::id()));
+    let dir = root.join("tmp-test/analysis").join(format!("windows-{language}-{noise}-{}", std::process::id()));
     std::fs::create_dir_all(&dir)?;
     let file = dir.join(format!("{language}-{noise}.wav"));
     write(&file, &sound)?;
