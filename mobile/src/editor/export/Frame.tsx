@@ -2,11 +2,13 @@ import { File } from 'expo-file-system';
 import { Image } from 'expo-image';
 import { ChevronLeft, type LucideIcon } from 'lucide-react-native';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { call, useEngine } from '../../engine';
 import { Glass } from '../../Glass';
+import { leftPageOf, rightPage, useRoom, useWhole } from '../../layout';
+import { Screen } from '../../Screen';
 import { useSettings } from '../../settings';
 import { FIXED_TEXT, LARGE_TEXT, color, font, gallery, time } from '../../theme';
 import type { Job, Project } from '../../types';
@@ -39,9 +41,22 @@ type Props = {
 };
 
 /** The export screen around the settings of one kind of file. */
-export function Frame({ stage, settings, line, note, action, second }: Props) {
-  const window = useWindowDimensions();
+export function Frame(props: Props) {
+  return (
+    <View accessibilityViewIsModal style={[StyleSheet.absoluteFill, styles.screen]}>
+      <Screen uses="pages">
+        <Parts {...props} />
+      </Screen>
+    </View>
+  );
+}
+
+function Parts({ stage, settings, line, note, action, second }: Props) {
+  const room = useRoom();
+  const whole = useWhole();
   const insets = useSafeAreaInsets();
+  const { layout } = whole;
+  const page = leftPageOf(whole);
   const what = useExporting((s) => s.what);
   const busy = useExporting((s) => s.busy);
   const still = useExporting((s) => s.dragging);
@@ -77,16 +92,18 @@ export function Frame({ stage, settings, line, note, action, second }: Props) {
       )}
     </View>
   );
-  return (
-    <View
-      accessibilityViewIsModal
-      style={[StyleSheet.absoluteFill, styles.screen, { paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right }]}>
-      <NavBar
-        left={<GlassButton Icon={ChevronLeft} label="Back to editor" disabled={busy} onPress={closeExport} />}
-        title="Export"
-        style={styles.nav}
-      />
-      {window.width > window.height ? (
+  const padding = { paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right };
+  const bar = (
+    <NavBar
+      left={<GlassButton Icon={ChevronLeft} label="Back to editor" disabled={busy} onPress={closeExport} />}
+      title="Export"
+      style={[styles.nav, page && styles.navBeside]}
+    />
+  );
+  if (layout === 'phone' && room.width > room.height)
+    return (
+      <View style={[styles.flex, padding]}>
+        {bar}
         <View style={styles.sideways}>
           <View style={styles.stage}>{stage}</View>
           <View style={styles.side}>
@@ -101,19 +118,30 @@ export function Frame({ stage, settings, line, note, action, second }: Props) {
             {footer}
           </View>
         </View>
-      ) : (
-        <>
-          {tabs}
-          <View style={styles.stage}>{stage}</View>
-          <ScrollView scrollEnabled={!still} alwaysBounceVertical={false} style={styles.scroll}>
-            {rows}
-          </ScrollView>
-          {footer}
-        </>
-      )}
+      </View>
+    );
+  const side = layout === 'sideways' ? Math.min(SIDE, room.width * 0.6) : 0;
+  const beside = page ?? (side > 0 ? { left: 0, top: 0, width: room.width - side, height: room.height } : null);
+  return (
+    <View style={[styles.flex, padding, page && rightPage(whole), side > 0 && { paddingLeft: room.width - side }]}>
+      <View style={layout === 'stacked' ? { height: whole.height / 2 - 20 - insets.top } : styles.loose}>
+        {bar}
+        {tabs}
+        <View style={[styles.stage, beside && [styles.stageBeside, beside, { paddingBottom: insets.bottom }]]}>{stage}</View>
+      </View>
+      <ScrollView
+        scrollEnabled={!still}
+        alwaysBounceVertical={false}
+        style={[styles.scroll, beside && styles.scrollBeside, layout === 'stacked' && styles.scrollUnder]}>
+        {rows}
+      </ScrollView>
+      {footer}
     </View>
   );
 }
+
+/** The width of the settings beside the picture. */
+const SIDE = 390;
 
 /** Phases the percentage says enough about. */
 const PLAIN_PHASES = ['Rendering', 'Rendering recap'];
@@ -228,7 +256,8 @@ const LENGTH_FITS = 90;
 /** The video's frame at `tUs`, as large as `box` lets it be, with its length `durationUs` where it has the room. */
 export function Picture({ project, box, tUs, durationUs }: { project: Project; box: Box; tUs: number; durationUs?: number }) {
   const uri = usePicture(project, tUs);
-  const size = fit(project.canvas.width / project.canvas.height, Math.min(box.width - 32, 358), Math.min(box.height, 356));
+  const page = leftPageOf(useWhole());
+  const size = fit(project.canvas.width / project.canvas.height, Math.min(box.width - 32, page ? box.width : 358), Math.min(box.height, page ? box.height : 356));
   return (
     <View style={[styles.card, size]}>
       <View style={styles.cardInside}>
@@ -289,6 +318,12 @@ function usePicture(project: Project, tUs: number) {
 
 export const styles = StyleSheet.create({
   screen: { backgroundColor: color.bg },
+  flex: { flex: 1 },
+  navBeside: { paddingHorizontal: 0 },
+  loose: { display: 'contents' },
+  stageBeside: { position: 'absolute', flex: 0, paddingTop: 20 },
+  scrollBeside: { flex: 1, marginTop: 12 },
+  scrollUnder: { flex: 1, marginTop: 40 },
   nav: { height: 48, paddingTop: 4 },
   tabs: { paddingHorizontal: 16, paddingTop: 8 },
   tab: { minHeight: 38 },
@@ -332,6 +367,6 @@ export const styles = StyleSheet.create({
   cancel: { height: 52, borderRadius: 26, paddingHorizontal: 20, backgroundColor: color.raised, justifyContent: 'center' },
   cancelLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 16 },
   sideways: { flex: 1, flexDirection: 'row' },
-  side: { width: 390 },
+  side: { width: SIDE },
   sideContent: { gap: 12 },
 });
