@@ -4,7 +4,7 @@ import { putLook, stopMember, useAgent, type ChatItem } from "./agent";
 import { AT_WORK, type Look, type LooksItem, type TeamItem } from "./agentTeam";
 import { api, errorText, plainError } from "./api";
 import { useDock } from "./dock";
-import { COMPARING, useEditor } from "./store";
+import { COMPARING, takenBack, useEditor } from "./store";
 import type { Snapshot } from "./types";
 
 /**
@@ -45,9 +45,7 @@ function ask(instead: Instead | null): Promise<Snapshot | null> {
 async function show(instead: Instead): Promise<boolean> {
   const snap = await ask(instead);
   if (!snap || snap.sessionEpoch !== epoch()) return false;
-  const { aiRun, watching, showInstead } = useEditor.getState();
-  const late = "member" in instead && aiRun === null && watching === null;
-  if (!late && showInstead(snap, instead)) return true;
+  if (!("member" in instead && takenBack()) && useEditor.getState().showInstead(snap, instead)) return true;
   showProject();
   return false;
 }
@@ -72,8 +70,7 @@ export function teamShown(items: ChatItem[], working: boolean, watching: boolean
 let followed = "";
 
 async function follow(team: TeamItem) {
-  // Their run has ended, also when the user took the project back to edit it.
-  if (useEditor.getState().aiRun === null) return;
+  if (useEditor.getState().aiRun === null || takenBack()) return;
   const member = Math.min(useAgent.getState().member, team.members.length - 1);
   const now = `${team.at} ${member} ${team.members[member].changes ?? 0}`;
   if (now === followed) return;
@@ -124,13 +121,13 @@ export function goWith(member: number) {
 async function agentsEnded(items: ChatItem[], watched: number) {
   const { goingWith } = useAgent.getState();
   useAgent.setState({ goingWith: null });
+  if (takenBack()) return showProject();
   const made = items.slice(items.findLastIndex((it) => it.kind === "team")).find((it): it is LooksItem => it.kind === "looks");
   const looks = made?.looks ?? [];
   const chosen = goingWith && looks.find((l) => l.member === goingWith.member);
   if (chosen && (chosen.finished || goingWith.asIs) && (await putLook(chosen))) return showProject();
   const first = looks.find((l) => l.member === watched) ?? looks[0];
-  // Without a copy on show the user has taken the project back.
-  if (!first || useEditor.getState().watching === null || !useDock.getState().open || useEditor.getState().view !== "editor") return showProject();
+  if (!first || !useDock.getState().open || useEditor.getState().view !== "editor") return showProject();
   const { stills } = useLooks.getState();
   useLooks.setState({ stills: { ...stills, ...Object.fromEntries(looks.map((l) => [lookKey(l.version), stills[memberKey(l.member)]])) } });
   if (!(await openLooks(looks, first.version))) showProject();
@@ -213,6 +210,8 @@ export async function takeLook() {
 
 // The projects or an agent at work show the project again.
 useEditor.subscribe((s, prev) => {
+  // Another project numbers its versions from the start too.
+  if (s.snap?.sessionEpoch !== prev.snap?.sessionEpoch) useLooks.setState({ stills: {} });
   if (prev.comparing !== null && s.comparing === null) {
     useLooks.setState({ looks: [] });
     if (s.toasts.some((t) => t.text === COMPARING)) useEditor.setState({ toasts: s.toasts.filter((t) => t.text !== COMPARING) });

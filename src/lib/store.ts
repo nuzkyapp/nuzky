@@ -455,6 +455,10 @@ export function aiLocked(): boolean {
 
 let discarding = false;
 
+/** Whether the user stopped the run to go on with the project themselves, until another one starts. */
+let taken = false;
+export const takenBack = () => taken;
+
 /**
  * Ends the agent's run so the user can edit: kept, Undo then removes the whole run; with `discard`,
  * its changes are taken back. False when it could not be stopped.
@@ -463,12 +467,14 @@ export async function stopAiRun(discard = false) {
   // Kept until the run ends: one whose taking back could not be saved is still taken back when
   // it ends later, also by Stop and edit.
   discarding ||= discard;
+  taken = true;
   try {
     useEditor.getState().setSnap(await api.stopRun(currentEpoch(), discard));
     // To edit it, the user gets the project, not an agent's copy of it.
     useEditor.getState().showOwn();
     return true;
   } catch (e) {
+    taken = false;
     useEditor.getState().toast({ kind: "error", text: errorText(e) });
     return false;
   }
@@ -865,6 +871,7 @@ const PLUGIN_LOCK_DELAY_MS = 400;
 let lockTimer = 0;
 useEditor.subscribe((s, prev) => {
   if (!!s.aiRun === !!prev.aiRun) return;
+  if (s.aiRun) taken = false;
   window.clearTimeout(lockTimer);
   if (s.aiRun?.startsWith(PLUGIN_RUN)) lockTimer = window.setTimeout(() => useEditor.setState({ lockShown: !!useEditor.getState().aiRun }), PLUGIN_LOCK_DELAY_MS);
   else useEditor.setState({ lockShown: !!s.aiRun });
@@ -1561,10 +1568,10 @@ export function exportEta(job: Pick<JobEvent, "id" | "progress">, startedAtMs: n
   return seconds < 60 ? `${Math.max(1, Math.ceil(seconds))} s left` : `${Math.ceil(seconds / 60)} min left`;
 }
 
-/** Export, also Ctrl+E: while an export runs its popover opens, where it can be followed or cancelled; else the dialog. */
 /** Why the project cannot be exported while the editor shows a version or an agent's copy in its place, or null. */
 export const exportBlocked = (s: EditorState) => (s.own === null ? null : s.comparing !== null ? "Use a version or keep the project as it is, then export." : "Export when the agents are done.");
 
+/** Export, also Ctrl+E: while an export runs its popover opens, where it can be followed or cancelled; else the dialog. */
 export function openExport() {
   const { snap, jobs, toast } = useEditor.getState();
   const why = exportBlocked(useEditor.getState());

@@ -349,7 +349,6 @@ async function watchJobs() {
   }
 }
 
-/** What the next message would carry, as the chips show it. */
 /** How many agents a message goes to now, when several work on it. */
 function teamAtWork(s: AgentState): number {
   const team = s.status === "idle" ? undefined : s.items.findLast((it) => it.kind === "team");
@@ -363,6 +362,7 @@ export function selectionToSend({ selection, own, watching }: Pick<ReturnType<ty
   return selection.every((id) => shared.has(id)) ? selection : selection.filter((id) => shared.has(id));
 }
 
+/** What the next message would carry, as the chips show it. */
 function promptContext(about: AiAbout, attachments: Attachment[]): PromptContext {
   if (about === "style") return { selection: null, playheadUs: null, frame: false, style: true, thumbnail: false, attachments };
   const { timeUs } = useEditor.getState();

@@ -806,7 +806,7 @@ export default function App() {
   const column = side ? dock.width + MARGIN : 0;
   const tabs = useEditor((s) => (s.snap?.timelines.length ?? 1) > 1);
   const reels = useReels((s) => s.open);
-  // The reels and the versions compared, in the timeline's place, need its usual height.
+  // The reels, in the timeline's place, need its usual height.
   const rows = useEditor((s) => (s.snap && !introRuns && !reels ? wholeTimelineHeight(s.snap.project, tabs, win.h <= SHORT_H) : undefined));
   const libraryOpen = useEditor((s) => s.libraryOpen);
   const transcript = useEditor((s) => s.panelTab === "transcript");

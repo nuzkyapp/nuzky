@@ -167,8 +167,9 @@ let again = false;
 
 /** Reads the pauses of the open project again; a call made meanwhile reads them once more after it. */
 async function look() {
-  const { snap } = useEditor.getState();
-  if (!snap || !drawsIn(snap, useNextMove.getState())) return;
+  const { snap, own } = useEditor.getState();
+  // A version or an agent's copy on show has pauses of its own; back at the project, its snapshot has them read again.
+  if (!snap || own || !drawsIn(snap, useNextMove.getState())) return;
   if (looking) return void (again = true);
   looking = true;
   try {
@@ -205,8 +206,8 @@ function listenToSound(snap: Snapshot) {
 }
 
 function follow() {
-  const { snap } = useEditor.getState();
-  if (!snap || !drawsIn(snap, useNextMove.getState())) return;
+  const { snap, own } = useEditor.getState();
+  if (!snap || own || !drawsIn(snap, useNextMove.getState())) return;
   listenToSound(snap);
   void look();
 }

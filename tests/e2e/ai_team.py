@@ -146,7 +146,7 @@ def ai_team_looks(r):
     r.s.run("document.querySelectorAll('[data-team-tabs] [role=tab]')[0].click()")
     wait(lambda: r.s.run(CARDS)[0]['chosen'], 5)
     click(r, 'Use Spotlight', ACTIONS)
-    wait(lambda: 'Spotlight' in r.s.run(TITLES), 10)
+    wait(lambda: 'Spotlight' in r.s.run(OWN), 10)
     r.check('a version put in after a later message leaves the card of that one', 'Add a caption' in panel(r)['text'], panel(r)['text'])
     r.s.run('document.activeElement?.blur()')
     r.key('z', ctrlKey=True)

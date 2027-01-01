@@ -14,6 +14,8 @@ import { graphicName } from "./graphics";
 import { shapeName } from "./shapes";
 import {
   AI_EDITING,
+  exportBlocked as versionBlocksExport,
+  lockWhy,
   readOnlyWhy,
   MAIN_TRACK,
   canSplitClip,
@@ -112,9 +114,11 @@ function add(path: string) {
   adding = adding
     .then(async () => {
       await new Promise<void>((resolve) => {
-        if (!useEditor.getState().aiRun) return resolve();
+        // Nor to a version on show, which takes no edits: to the project, once the user is back at it.
+        const free = (s = useEditor.getState()) => !s.aiRun && s.own === null;
+        if (free()) return resolve();
         const off = useEditor.subscribe((s) => {
-          if (s.aiRun) return;
+          if (!free(s)) return;
           off();
           resolve();
         });
@@ -130,6 +134,8 @@ function exportBlocked(): string | null {
   const { snap, aiRun, exportJobId, jobs } = useEditor.getState();
   if (!snap || projectDuration(snap.project) === 0) return "Add a video first";
   if (aiRun) return "Export when the AI is done";
+  const showsOther = versionBlocksExport(useEditor.getState());
+  if (showsOther) return showsOther;
   if (exportJobId && jobs[exportJobId]?.status === "running") return "Exporting";
   return null;
 }
@@ -160,7 +166,7 @@ const projectId = (path: string) => {
 /** Why the page cannot edit now; the same lock the editor's controls show. */
 const editBlocked = () => {
   const { aiRun, snap } = useEditor.getState();
-  return snap?.readOnly ? readOnlyWhy(snap) : aiRun ? AI_EDITING : null;
+  return snap?.readOnly ? readOnlyWhy(snap) : aiRun ? AI_EDITING : lockWhy(useEditor.getState());
 };
 
 /** A clip action from the page, on the clip it names, as if it was selected and clicked here. */
