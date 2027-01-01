@@ -1887,7 +1887,11 @@ impl Backend {
                 words: record.words,
                 segments: vec![],
                 heard: None,
-                unwritten: Vec::new(),
+                unwritten: record
+                    .unwritten
+                    .iter()
+                    .map(|said| nuzky_analysis::Range { start_us: said.start_us, end_us: said.end_us })
+                    .collect(),
             })
         } else {
             None
@@ -3245,7 +3249,7 @@ impl Backend {
         }
         let mut sped_up = Value::Null;
         if let Some(speed) = speed {
-            let derived = transcript::Derived::new(&project, derived.sources.clone(), Vec::new());
+            let derived = derived.on(&project);
             let pauses = transcript::pause_ranges(
                 &project,
                 &derived,

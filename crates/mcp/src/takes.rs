@@ -290,6 +290,7 @@ pub fn choose(
         unavailable: derived.unavailable.clone(),
         originals: derived.originals.clone(),
         languages: derived.languages.clone(),
+        unwritten: derived.unwritten.clone(),
         estimated: derived.estimated,
         ..Derived::default()
     };

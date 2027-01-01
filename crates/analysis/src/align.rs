@@ -322,7 +322,8 @@ impl Aligner {
         Ok(done)
     }
 
-    /// The letters the model hears in `range` of `audio`, mono at 16 kHz, heard with what is around it.
+    /// The letters the model hears in `range` of `audio`, mono at 16 kHz, with spaces between words, heard with what is
+    /// around it.
     pub(crate) fn letters(&self, audio: &[f32], range: crate::Range, cancelled: &dyn Fn() -> bool) -> Result<String> {
         let sample = |us: i64| ((us.max(0) as i128 * 16_000 / 1_000_000) as usize).min(audio.len());
         let (first, last) = (sample(range.start_us - AROUND_US), sample(range.end_us + AROUND_US));
@@ -337,9 +338,13 @@ impl Aligner {
             let row = emissions.row(frame);
             let best = (0..row.len()).max_by(|&a, &b| row[a].total_cmp(&row[b]));
             let at = sample_us(first) + frame as i64 * FRAME_US;
-            if best != previous && best != blank && best != separator && (range.start_us..range.end_us).contains(&at) {
+            if best != previous && best != blank && (range.start_us..range.end_us).contains(&at) {
                 let heard = best.and_then(|best| emissions.token(best));
-                letters.push_str(heard.map_or("", |token| &self.model.tokens[token]));
+                letters.push_str(match heard {
+                    _ if best == separator => " ",
+                    Some(token) => &self.model.tokens[token],
+                    None => "",
+                });
             }
             previous = best;
         }
@@ -632,8 +637,9 @@ impl Alphabet {
 
     /// The blank, the separator and the letters of the European scripts, which every language with these timings writes.
     fn european(&self, tokens: &[String]) -> Vec<usize> {
+        // Latin with the letters of European languages, Greek and Cyrillic; each letter more is kept for every 20 ms.
         let european =
-            |c: char| c == '\'' || c.is_alphabetic() && (c < '\u{590}' || ('\u{1e00}'..'\u{2000}').contains(&c));
+            |c: char| matches!(c, '\'' | 'a'..='z' | 'ß'..='\u{17f}' | 'ș' | 'ț' | 'ΐ'..='ώ' | 'а'..='џ' | 'ґ');
         let letter = |token: &str| {
             let mut chars = token.chars();
             matches!((chars.next(), chars.next()), (Some(c), None) if european(c))

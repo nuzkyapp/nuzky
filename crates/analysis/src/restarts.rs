@@ -136,19 +136,31 @@ fn unwritten(words: &[Word], audio: &[f32], aligner: &Aligner, cancelled: &dyn F
     let peaks: Vec<u8> = audio.chunks(16_000 / 50).map(peak).collect();
     let mut found = Vec::new();
     for voice in hesitations(&peaks, &gaps).into_iter().flatten() {
-        if says_more(&aligner.letters(audio, voice, cancelled)?) {
+        if voice.end_us - voice.start_us > LONGEST_HESITATION_US
+            || says_more(&aligner.letters(audio, voice, cancelled)?)
+        {
             found.push(voice);
         }
     }
     Ok(found)
 }
 
-/// Whether `letters` are more than somebody who hesitates says: a drawn-out vowel, so a few with another consonant than
-/// those of "ähm", or many, are words.
-fn says_more(letters: &str) -> bool {
-    const HESITATING: &str = "aeiouyäöüéèêáíóúůýěəhmnаеєиіїоуюяґгмнхэы";
-    let letters: Vec<char> = letters.nfc().flat_map(char::to_lowercase).filter(|c| c.is_alphabetic()).collect();
-    letters.len() >= 8 || letters.len() >= 2 && letters.iter().any(|&c| !HESITATING.contains(c))
+/// A voice this long is no hesitation, whatever is heard in it.
+const LONGEST_HESITATION_US: i64 = 3_000_000;
+
+/// Whether `heard`, words in letters, is more than somebody says who hesitates: a drawn-out vowel, perhaps with an "h"
+/// before or after it and an "r" or "m" at its end, as in "ähm", "er" and "euh", an "mm" or a letter of no word.
+fn says_more(heard: &str) -> bool {
+    let hesitates = |word: &str| {
+        let letters: Vec<char> = word.nfc().flat_map(char::to_lowercase).filter(|c| c.is_alphabetic()).collect();
+        let word: String = letters.iter().collect();
+        let rest = word.trim_start_matches(['h', 'х', 'г']);
+        let vowel = rest.chars().next().filter(|c| "aeuyäöéèěəаеэуиы".contains(*c));
+        let after = vowel.map_or(rest, |vowel| rest.trim_start_matches(vowel));
+        let after = if rest.starts_with('e') { after.trim_start_matches('u') } else { after };
+        letters.len() < 2 || after.trim_end_matches(['m', 'м']).trim_matches(['h', 'r', 'х']).is_empty()
+    };
+    !heard.split_whitespace().all(hesitates)
 }
 
 /// Hears each transcript sent on `transcripts`, the words so far as recognition goes on, with the word timing model
@@ -280,7 +292,7 @@ fn mismatch(words: &[Word], heard: &[Word]) -> (f64, Vec<Range<usize>>) {
         while j < m && missing[j] {
             j += 1;
         }
-        if j - start >= 2 || heard[start..j].iter().map(String::len).sum::<usize>() >= 5 {
+        if j - start >= 2 || heard[start..j].iter().map(|word| word.chars().count()).sum::<usize>() >= 5 {
             runs.push(start..j);
         }
     }
@@ -309,7 +321,13 @@ mod tests {
     }
     #[test]
     fn a_voice_between_words_that_says_more_is_no_hesitation() {
-        assert!(["glaube", "noch", "de", "ГЛЯНЬ"].into_iter().all(says_more));
-        assert!(!["ähm", "eee", "", "em", "EH"].into_iter().any(says_more));
+        for word in ["glaube", "noch", "de", "nein", "no", "ano", "on", "das nicht", "eee ano", "ГЛЯНЬ"] {
+            assert!(says_more(word), "{word}");
+        }
+        for sound in
+            ["ähm", "eee", "", "em", "EH", "ER", "ERM", "UHM", "uh", "euh", "hmm", "mmm", "a", "ähm ähm äh", "еем"]
+        {
+            assert!(!says_more(sound), "{sound}");
+        }
     }
 }

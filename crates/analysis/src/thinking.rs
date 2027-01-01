@@ -28,7 +28,7 @@ const THINKING: &[Thinking] = &[
     },
     Thinking {
         language: "pl",
-        sounds: &["yy", "yyy", "yyyy", "ymm", "yhm", "eee", "eeee", "ehm", "eem", "hm", "hmm", "hmmm", "mmm", "uhm"],
+        sounds: &["yy", "yyy", "yyyy", "ymm", "eee", "eeee", "ehm", "eem", "hm", "hmm", "hmmm", "mmm", "uhm"],
         may_mean: &["znaczy", "no", "wiesz", "wiecie", "właśnie", "jakby", "po prostu", "powiedzmy", "tak jakby"],
     },
     Thinking {
