@@ -28,6 +28,7 @@ def needs():
 
 # Nuzky renews a token in its last five minutes, so each of these a few seconds after it came. One renewed with every
 # request would use up what the server allows in a minute.
+RENEWABLE_S = 4
 SHORT_TOKENS = ('--access-token-seconds', '303', '--refresh-reuse-seconds', '2')
 
 
@@ -193,6 +194,7 @@ def account(r):
 
         first = stored(r)
         close_settings(r)
+        time.sleep(RENEWABLE_S)
         open_account(r)
         r.check('showing the account again renews the token about to expire, rotating the refresh token',
                 wait(lambda: stored(r).get('refresh_token') not in (None, first['refresh_token']), 10)
@@ -254,6 +256,7 @@ def account(r):
         shot(r, 'home-google')
         r.s.run("window.__nuzky.store.setState({view: 'editor'})")
 
+        time.sleep(RENEWABLE_S)
         r.check('Delete account on the account page succeeds', delete_in_browser(r) == 200)
         open_account(r)
         r.check("the next check ends a deleted account's sign-in and says so",

@@ -423,11 +423,17 @@ impl Account {
         let mut there = true;
         self.ask(subject, |token| {
             let response = http.head(&url).header("Authorization", token).call().map_err(unreachable)?;
-            if response.status().as_u16() != 404 {
-                return Ok(response);
+            match response.status().as_u16() {
+                404 => {
+                    there = false;
+                    nothing()
+                }
+                // An answer to HEAD has no body to say that the server has no files.
+                503 => {
+                    Err(TeamError::Refused { code: "FILES_UNAVAILABLE".into(), used_bytes: None, limit_bytes: None })
+                }
+                _ => Ok(response),
             }
-            there = false;
-            nothing()
         })?;
         Ok(there)
     }

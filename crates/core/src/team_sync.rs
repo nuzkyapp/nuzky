@@ -499,7 +499,7 @@ impl Round<'_> {
         let mut well = Vec::new();
         for team in &teams {
             self.go_on()?;
-            team_live(&team.id, |live| live.syncing = true);
+            team_live(&team.id, |live| (live.syncing, live.error) = (true, None));
             let ended = self.exchange(subject, team);
             let ended = self.of_team(team, ended)?;
             team_live(&team.id, |live| live.syncing = false);
@@ -542,7 +542,10 @@ impl Round<'_> {
             log::warn!("Syncing a team failed: {error}");
         }
         let well = error.is_none();
-        team_live(&team.id, |live| live.error = error);
+        // What was wrong with one change of the round stays said.
+        if !well {
+            team_live(&team.id, |live| live.error = error);
+        }
         Ok(well)
     }
 
