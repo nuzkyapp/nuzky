@@ -1,7 +1,7 @@
 import time
 
 from e2e.ai_panel import agent, alive, bridges, click, idle, panel, runs, send, setup
-from e2e.harness import flow, wait
+from e2e.harness import WINDOW, flow, wait
 from e2e.home import resize
 
 TEAM = """const t = window.__nuzky.agent.getState().items.findLast((i) => i.kind === 'team');
@@ -121,7 +121,7 @@ def ai_team_looks(r):
         fits = r.s.run("""const box = document.querySelector('aside[aria-label=AI]').getBoundingClientRect();
           return [...document.querySelectorAll('[data-team-tabs] [role=tab], [data-version-actions] button')].every((e) => { const b = e.getBoundingClientRect(); return b.left >= box.left && b.right <= box.right && b.bottom <= box.bottom; });""")
         r.check('the versions fit the smallest window', fits, fits)
-        resize(r, 1440, 900)
+        resize(r, *WINDOW)
     r.s.run("window.__nuzky.store.getState().edit({type: 'renameProject', name: 'x'})")
     r.check('nothing edits the project meanwhile', r.s.run("return window.__nuzky.store.getState().toasts.map((t) => t.text)")[-1:] == ['Use a version or keep the project as it is, then edit.'], r.s.run("return window.__nuzky.store.getState().toasts.map((t) => t.text)"))
     click(r, 'Use Magazine', ACTIONS)
@@ -254,7 +254,7 @@ def ai_team_split(r):
     r.shot('five')
     if resize(r, 1024, 640):
         r.shot('five-small')
-        resize(r, 1440, 900)
+        resize(r, *WINDOW)
     r.s.run("window.__nuzky.api.newProject ? window.__nuzky.api.newProject(1080, 1920).then((s) => window.__nuzky.store.getState().setSnap(s)) : null")
     r.check('opening another project ends all five and removes their copies', wait(lambda: left(r) == [], 20), left(r))
     r.check('no error toast', not r.errors(), r.errors())

@@ -6,7 +6,7 @@ import base64, hashlib, json, secrets, time, urllib.error, urllib.parse, urllib.
 from pathlib import Path
 
 from e2e.account import EMAIL, browse, click, close_settings, needs, open_account, setup, shot, view
-from e2e.harness import ROOT, flow, wait
+from e2e.harness import ROOT, WINDOW, flow, wait
 from e2e.home import resize
 from e2e.style import OLD, answer
 
@@ -104,7 +104,7 @@ def synced_line(r):
       'both keeps the newer change and a signed out computer leaves the account alone', before=setup, needs=needs)
 def account_sync(r):
     try:
-        resize(r, 1440, 900)
+        resize(r, *WINDOW)
         set_style(r, MINE)
         r.check('this computer has a caption style of its own',
                 r.s.call('window.__nuzky.api.saveCaptionStyle(arguments[0])', caption('Mine'))['ok'] and mine(r) == ['Mine'])

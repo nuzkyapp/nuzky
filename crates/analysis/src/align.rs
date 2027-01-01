@@ -70,7 +70,7 @@ pub struct AlignModel {
 
 /// GGUF conversions of Apache-2.0 wav2vec2 CTC models: comodoro/wav2vec2-xls-r-300m-cs-250 (the
 /// Czech model WhisperX aligns with), quantised to 8 bits, and facebook/wav2vec2-base-960h; and for every other language
-/// Meta's Omnilingual ASR (omniASR-CTC-300M-v2, Apache-2.0), which times the two as well as their own models do
+/// written in Latin, Greek, Cyrillic or Arabic letters Meta's Omnilingual ASR (omniASR-CTC-300M-v2, Apache-2.0), which times the two as well as their own models do
 /// (docs/research/2027-01-02-word-timing.md).
 pub const ALIGN_MODELS: &[AlignModel] = &[
     AlignModel {
@@ -90,7 +90,10 @@ pub const ALIGN_MODELS: &[AlignModel] = &[
         sha256: "298d900e715936118c1476a5b246ceda08c1942411d350f38ccb02da1eac3cf7",
     },
     AlignModel {
-        languages: &["sk", "de", "pl", "es", "fr", "it", "uk"],
+        languages: &[
+            "sk", "de", "pl", "es", "fr", "it", "uk", "pt", "nl", "ru", "tr", "sv", "no", "fi", "ro", "hr", "bs", "sr",
+            "bg", "el", "ca", "gl", "id", "ms", "ar",
+        ],
         id: "omniasr-ctc-300m-v2-q8_0",
         file: "omniasr-ctc-300m-v2-q8_0.gguf",
         url: "https://huggingface.co/cstr/omniASR-CTC-300M-v2-GGUF/resolve/fc3e3765175be5aaf0c9e75ed25a7e8843ef04d5/omniasr-ctc-300m-v2-q8_0.gguf",
@@ -142,7 +145,7 @@ impl Aligner {
     pub fn load(path: &Path) -> Result<Self> {
         let model = Wav2Vec2::load(path)?;
         let alphabet = Alphabet::new(&model.tokens, model.blank)?;
-        let kept = (model.tokens.len() > MANY_TOKENS).then(|| Arc::new(alphabet.european(&model.tokens)));
+        let kept = (model.tokens.len() > MANY_TOKENS).then(|| Arc::new(alphabet.written(&model.tokens)));
         Ok(Self { model, alphabet, kept })
     }
 
@@ -635,14 +638,13 @@ impl Alphabet {
         Ok(Self { letters, blank, separator, upper })
     }
 
-    /// The blank, the separator and the letters of the European scripts, which every language with these timings writes.
-    fn european(&self, tokens: &[String]) -> Vec<usize> {
-        // Latin with the letters of European languages, Greek and Cyrillic; each letter more is kept for every 20 ms.
-        let european =
-            |c: char| matches!(c, '\'' | 'a'..='z' | 'ß'..='\u{17f}' | 'ș' | 'ț' | 'ΐ'..='ώ' | 'а'..='џ' | 'ґ');
+    /// The blank, the separator and the letters of the scripts the languages with these timings are written in.
+    fn written(&self, tokens: &[String]) -> Vec<usize> {
+        // Latin with the letters of European languages, Greek, Cyrillic and Arabic; each letter more is kept for every 20 ms.
+        let known = |c: char| matches!(c, '\'' | 'a'..='z' | 'ß'..='\u{17f}' | 'ș' | 'ț' | 'ΐ'..='ώ' | 'а'..='џ' | 'ґ' | '\u{621}'..='\u{64a}');
         let letter = |token: &str| {
             let mut chars = token.chars();
-            matches!((chars.next(), chars.next()), (Some(c), None) if european(c))
+            matches!((chars.next(), chars.next()), (Some(c), None) if known(c))
         };
         let kept = |id: &usize| *id == self.blank || *id == self.separator || letter(&tokens[*id]);
         (0..tokens.len()).filter(kept).collect()
@@ -663,6 +665,10 @@ impl Alphabet {
         }
         let mut ids = Vec::new();
         for c in text.chars() {
+            // Arabic writes its short vowels and doubled letters over the others, or leaves them out.
+            if matches!(c, '\u{640}' | '\u{64b}'..='\u{65f}' | '\u{670}') {
+                continue;
+            }
             let c =
                 if self.upper { c.to_uppercase().next().unwrap_or(c) } else { c.to_lowercase().next().unwrap_or(c) };
             if let Some(&id) = self.letters.get(&c) {

@@ -6,7 +6,7 @@ step, that a reel whose words moved fails with advice, and that Export… opens 
 import json, subprocess, time
 from pathlib import Path
 
-from e2e.harness import AI_EDITING, CLI, FIXTURES, STAND_INS, WINDOWS, Bridge, deny, flow, link_models, wait, webdriver
+from e2e.harness import AI_EDITING, CLI, FIXTURES, STAND_INS, WINDOW, WINDOWS, Bridge, deny, flow, link_models, wait, webdriver
 from e2e.reel import MODEL, poll
 
 CANDIDATES = """const p = window.__nuzky.store.getState().snap.project;
@@ -205,7 +205,7 @@ def make(r, source, collection):
             return [...document.querySelectorAll('{LIST} button')].filter((b) => b.offsetParent).every((b) => b.getBoundingClientRect().right <= pane.right + 0.5);""")
         r.check('at the smallest window every control of the list stays inside it', fits)
         r.shot('small')
-        resize(r, 1440, 900)
+        resize(r, *WINDOW)
 
 
 def pick(r, title):

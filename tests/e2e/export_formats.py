@@ -4,7 +4,7 @@ import subprocess
 import time
 
 from e2e.export import CAPSULE, EXPORTS, start_export
-from e2e.harness import FIXTURES, flow, wait
+from e2e.harness import FIXTURES, WINDOW, flow, wait
 from e2e.home import resize
 
 DIALOG = "return document.querySelector('[role=dialog]')?.innerText ?? ''"
@@ -121,7 +121,7 @@ def export_formats(r):
         r.s.run(TOGGLE)
         r.check('unfolding Advanced there scrolls it into view', r.s.run(SEEN, 'Encoder'))
         r.shot('formats-small')
-        resize(r, 1440, 900)
+        resize(r, *WINDOW)
     r.s.run(PRESS, 'Quality', 'Balanced')
     r.check('choosing a quality takes the bit rate back', group(r, 'Bit rate')['on'] == 'By quality', group(r, 'Bit rate'))
 

@@ -7,7 +7,7 @@ from e2e.caption_text import views
 from e2e.export import press_export, save_as
 from e2e.export_part import close_dialog
 from e2e.timelines import CHECK, CLICK, go, opened, pick
-from e2e.harness import FIXTURES, MACOS, ROOT, TRASH, Bridge, ffprobe, flow, press, wait, webdriver
+from e2e.harness import FIXTURES, MACOS, ROOT, TRASH, WINDOW, Bridge, ffprobe, flow, press, wait, webdriver
 
 EXAMPLE = ROOT / 'skills/nuzky-plugin/examples/remove-short-clips'
 ROW = "document.querySelector('[data-plugin=\"remove-short-clips\"]')"
@@ -305,7 +305,7 @@ def plugin_autorun(r):
     description = r.s.run("""const d = [...document.querySelectorAll('[aria-label=Inspector] div')].find((e) => e.textContent.startsWith('Cuts out the quiet') && !e.children.length);
         const style = d && getComputedStyle(d);
         return d && {lines: Math.round(d.getBoundingClientRect().height / (parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.25)), title: d.title};""")
-    for width, height, suffix in ((1024, 640, '-1024'), (1440, 900, '')):
+    for width, height, suffix in ((1024, 640, '-1024'), (*WINDOW, '')):
         resize(r, width, height)
         r.check(f'at {width} x {height} Remove pauses shows whole without scrolling, under two sliders and a long description',
                 wait(lambda: r.s.run(SHOWN % INSPECTOR_BUTTON, 'Remove pauses'), 5))
@@ -319,7 +319,7 @@ def plugin_autorun(r):
             wait(lambda: r.s.run(SHOWN % SWITCH, 'Run after import') and r.s.run(SHOWN % SWITCH, 'Run before export')
                  and r.s.run(SHOWN % INSPECTOR_BUTTON, 'Remove pauses'), 5))
     r.shot('autorun-switch-1024')
-    resize(r, 1440, 900)
+    resize(r, *WINDOW)
     turn_on(r, 'title-card', 'Run after import')
     turn_on(r, 'add-logo', 'Run after import')
     rows = {id: r.s.run(ROW_TEXT, id) for id in ('remove-pauses', 'title-card', 'slow-check')}
@@ -612,7 +612,7 @@ def plugin_panel(r):
             panel['rows'] and panel['rows'][1]['text'] == HOSTILE_TEXT and '<img' not in panel['rows'][1]['html'], panel['rows'])
     r.check('no picture appears in the inspector and its onerror never runs', panel['images'] == 0 and panel['hacked'] is None, panel)
     r.check('the sections show under their headings', panel['headings'] == ['Ending', 'Style'], panel['headings'])
-    for width, height, suffix in ((1024, 640, '-1024'), (1440, 900, '')):
+    for width, height, suffix in ((1024, 640, '-1024'), (*WINDOW, '')):
         resize(r, width, height)
         r.check(f'at {width} x {height}, before any run, all four buttons show whole without scrolling',
                 wait(lambda: all(r.s.run(SHOWN % ACTION, id) for id in ('name', 'mark', 'clear', 'count')), 5))
@@ -799,7 +799,7 @@ def plugin_full_access(r):
         "const b = [...document.querySelectorAll('[data-plugin-allow] button')].map((e) => e.getBoundingClientRect());"
         "return b.length === 2 && b.every((x) => x.bottom <= innerHeight && x.right <= innerWidth && x.width > 60)"))
     r.shot('allow-small')
-    resize(r, 1440, 900)
+    resize(r, *WINDOW)
     allowed = "return window.__nuzky.plugins.getState().list.find((p) => p.id === 'export-xml')?.allowed"
     r.check('nothing is allowed while it asks', r.s.run(allowed) is False)
     if MACOS:

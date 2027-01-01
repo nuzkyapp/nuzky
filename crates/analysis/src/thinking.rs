@@ -51,6 +51,117 @@ const THINKING: &[Thinking] = &[
         sounds: &["ем", "емм", "ее", "еее", "гм", "гмм", "хм", "хмм", "ммм", "ехм", "умм"],
         may_mean: &["ну", "типу", "коротше", "значить", "так би мовити", "скажімо", "власне"],
     },
+    Thinking {
+        language: "pt",
+        sounds: &[
+            "hum", "hmm", "hmmm", "hm", "ahn", "ãhn", "ãh", "ããh", "hã", "ééé", "éééé", "eee", "ehm", "uhm", "mmm",
+        ],
+        may_mean: &["tipo", "né", "então", "assim", "bom", "quer dizer", "sabe", "olha", "digamos", "enfim", "pronto"],
+    },
+    Thinking {
+        language: "nl",
+        sounds: &[
+            "eh", "ehh", "ehm", "ehmm", "uh", "uhh", "uhm", "uhmm", "euh", "euhm", "eeh", "hm", "hmm", "hmmm", "mmm",
+        ],
+        may_mean: &["zeg maar", "gewoon", "eigenlijk", "dus", "nou", "weet je", "als het ware", "kijk"],
+    },
+    Thinking {
+        language: "ru",
+        sounds: &["эм", "эмм", "ээ", "эээ", "ээээ", "ммм", "хм", "хмм", "гм", "гмм", "ааа"],
+        may_mean: &[
+            "ну",
+            "типа",
+            "как бы",
+            "короче",
+            "значит",
+            "в общем",
+            "в принципе",
+            "так сказать",
+            "это самое",
+            "собственно",
+            "скажем",
+        ],
+    },
+    Thinking {
+        language: "tr",
+        sounds: &["ıı", "iı", "ııı", "iıı", "ıııı", "ıım", "ıımm", "ıhm", "eee", "hm", "hmm", "hmmm", "mmm", "ehm"],
+        may_mean: &["yani", "şey", "işte", "hani", "aslında", "nasıl desem"],
+    },
+    Thinking {
+        language: "sv",
+        sounds: &["eh", "ehm", "öh", "öhm", "äh", "ähm", "ööö", "hm", "hmm", "hmmm", "mmm", "eee"],
+        may_mean: &["liksom", "typ", "alltså", "asså", "du vet", "så att säga"],
+    },
+    Thinking {
+        language: "no",
+        sounds: &["eh", "ehm", "øh", "øhm", "øøø", "hm", "hmm", "hmmm", "mmm", "eee"],
+        may_mean: &["liksom", "altså", "ikke sant", "på en måte", "holdt jeg på å si"],
+    },
+    Thinking {
+        language: "fi",
+        sounds: &["öö", "ööö", "öh", "öhm", "äää", "hm", "hmm", "hmmm", "mmm", "ehm", "eee"],
+        may_mean: &["niinku", "tota", "tuota", "siis", "tavallaan", "tiedätkö"],
+    },
+    Thinking {
+        language: "ro",
+        sounds: &["ăă", "ăăă", "ăăăă", "ăm", "ăăm", "ăhm", "îîî", "hm", "hmm", "hmmm", "mmm", "ehm", "eee"],
+        may_mean: &["deci", "adică", "gen", "practic", "știi", "știți", "să zicem", "păi"],
+    },
+    Thinking {
+        language: "hr",
+        sounds: &["eee", "eeee", "ehm", "əəə", "hm", "hmm", "hmmm", "mmm", "uhm"],
+        may_mean: &["ovaj", "znači", "znaš", "mislim", "dakle", "zapravo", "u principu", "ono"],
+    },
+    Thinking {
+        language: "bs",
+        sounds: &["eee", "eeee", "ehm", "hm", "hmm", "hmmm", "mmm", "uhm"],
+        may_mean: &["ovaj", "znači", "znaš", "mislim", "dakle", "zapravo", "u principu", "ono"],
+    },
+    Thinking {
+        language: "sr",
+        sounds: &["eee", "eeee", "ehm", "hm", "hmm", "hmmm", "mmm", "uhm"],
+        may_mean: &["ovaj", "znači", "znaš", "mislim", "dakle", "zapravo", "u principu", "ono"],
+    },
+    Thinking {
+        language: "bg",
+        sounds: &["ъъ", "ъъъ", "ъъъъ", "ъм", "ъмм", "еее", "хм", "хмм", "ммм"],
+        may_mean: &["значи", "нали", "така да се каже", "всъщност", "просто", "тоест"],
+    },
+    Thinking {
+        language: "el",
+        sounds: &["εεε", "εεεε", "εμμ", "εμμμ", "χμμ", "μμμ"],
+        may_mean: &["εμ", "λοιπόν", "δηλαδή", "ξέρεις", "ας πούμε", "βασικά", "τέλος πάντων", "ουσιαστικά"],
+    },
+    Thinking {
+        language: "ca",
+        sounds: &["ehm", "emm", "eee", "hm", "hmm", "hmmm", "mmm", "uhm"],
+        may_mean: &["doncs", "bé", "o sigui", "diguem", "vull dir", "saps", "bueno"],
+    },
+    Thinking {
+        language: "gl",
+        sounds: &["ehm", "emm", "eee", "hm", "hmm", "hmmm", "mmm", "uhm"],
+        may_mean: &["pois", "bueno", "ou sexa", "digamos", "sabes", "entón"],
+    },
+    Thinking {
+        language: "id",
+        sounds: &["ehm", "emm", "eee", "hm", "hmm", "hmmm", "mmm", "uhm"],
+        may_mean: &["eh", "anu", "gitu", "apa namanya", "maksudnya", "ya kan", "jadi"],
+    },
+    Thinking {
+        language: "ms",
+        sounds: &["ehm", "emm", "eee", "hm", "hmm", "hmmm", "mmm", "uhm"],
+        may_mean: &["macam", "apa nama", "maksudnya", "kan", "jadi"],
+    },
+    Thinking {
+        language: "ko",
+        sounds: &["으음", "어음", "음음"],
+        may_mean: &["음", "흠", "어", "그", "저", "뭐", "이제", "막", "약간"],
+    },
+    Thinking {
+        language: "ar",
+        sounds: &["ممم", "مممم", "اممم", "إمم", "إممم", "هممم", "آآآ"],
+        may_mean: &["يعني", "طيب", "بصراحة", "مثلا", "امم", "همم"],
+    },
 ];
 
 fn of(language: &str) -> Option<&'static Thinking> {
@@ -68,8 +179,13 @@ fn plain(text: &str) -> String {
 }
 
 /// Whether `text`, a word of `language`, is a hesitation sound. Not a question or a call, as "¿eh?" and "¡Eh!", nor a
-/// contraction that reads like one: "get 'em".
+/// contraction that reads like one: "get 'em", nor a name such as "H&M".
 pub(crate) fn is_sound(text: &str, language: Option<&str>) -> bool {
+    let composed: String = text.nfc().collect();
+    let letters = composed.trim_matches(|c: char| !c.is_alphanumeric());
+    if letters.contains(|c: char| !c.is_alphanumeric() && !matches!(c, '-' | '\u{2011}' | '–' | '.' | '…')) {
+        return false;
+    }
     match language.filter(|language| !matches!(*language, "cs" | "en")) {
         None => CZECH_AND_ENGLISH.contains(&crate::retakes::token(text).as_str()) && !text.contains(['\'', '’']),
         Some(language) => {
@@ -111,13 +227,31 @@ mod tests {
 
     #[test]
     fn a_sound_in_one_language_is_a_word_in_another() {
-        for (text, language) in [("Ähm,", "de"), ("euh", "fr"), ("Yyy...", "pl"), ("Ehm,", "it"), ("Е-ее,", "uk")] {
+        for (text, language) in [
+            ("Ähm,", "de"),
+            ("euh", "fr"),
+            ("Yyy...", "pl"),
+            ("Ehm,", "it"),
+            ("Е-ее,", "uk"),
+            ("Hum,", "pt"),
+            ("э-э,", "ru"),
+            ("Iıı,", "tr"),
+        ] {
             assert!(is_sound(text, Some(language)), "{text} in {language}");
         }
         assert!(is_sound("um", Some("en")) && is_sound("ehm", None));
-        for (text, language) in [("Um", "de"), ("um", "pt"), ("em", "pt"), ("¿eh?", "es"), ("eh", "fr"), ("ah", "de")]
-        {
+        for (text, language) in [
+            ("Um", "de"),
+            ("um", "pt"),
+            ("em", "pt"),
+            ("¿eh?", "es"),
+            ("eh", "fr"),
+            ("ah", "de"),
+            ("H&M,", "sv"),
+            ("음", "ko"),
+        ] {
             assert!(!is_sound(text, Some(language)), "{text} in {language}");
         }
+        assert!(!is_sound("H&M", Some("cs")) && !is_sound("H&M", None));
     }
 }

@@ -6,7 +6,7 @@ changes."""
 import json, os, subprocess, time
 from pathlib import Path
 
-from e2e.harness import CLI, FIXTURES, LINUX, MACOS, TRASH, Bridge, changed_share, close_window, deny, flow, link_models, start, wait, webdriver
+from e2e.harness import CLI, FIXTURES, LINUX, MACOS, TRASH, WINDOW, Bridge, changed_share, close_window, deny, flow, link_models, start, wait, webdriver
 from e2e.relink import ANSWER_FILE_DIALOG
 
 DAY = 86_400
@@ -266,7 +266,7 @@ def home(r):
     r.shot('home')
     if resize(r, 1024, 640):
         r.shot('home-1024')
-        resize(r, 1440, 900)
+        resize(r, *WINDOW)
     else:
         r.check('the window can be resized to its smallest size for a screenshot', False)
 
@@ -539,7 +539,7 @@ def launcher(r):
     r.shot('launcher')
     if resize(r, 1024, 640):
         r.shot('launcher-1024')
-        resize(r, 1440, 900)
+        resize(r, *WINDOW)
     r.s.run(TYPE, '[role=combobox]', 'croat')
     r.check('typing narrows to the project', wait(lambda: 'Croatia day 2' in (r.s.run("return document.querySelector('#launcher-list [role=option][aria-selected=true]')?.textContent") or ''), 5))
     press(r, 'Enter', '[role=combobox]')
@@ -729,7 +729,7 @@ def first_run(r):
         clipped = r.s.run(CLIPPED)
         r.check('nothing of the first start is cut off at the sides', clipped == [], clipped)
         r.shot('first-run-1024')
-        resize(r, 1440, 900)
+        resize(r, *WINDOW)
 
     click(r, '16:9', 'main')
     v = wait(lambda: view(r)['view'] == 'editor' and view(r), 5)

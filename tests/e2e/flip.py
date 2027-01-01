@@ -7,7 +7,7 @@ import json, subprocess, time
 
 from PIL import Image, ImageStat
 
-from e2e.harness import CLI, Bridge, changed_share, export, flow, preview_crop, preview_rect, press, open_section, wait, webdriver
+from e2e.harness import CLI, WINDOW, Bridge, changed_share, export, flow, preview_crop, preview_rect, press, open_section, wait, webdriver
 
 AT_US = 500_000
 SECTION = "aside[aria-label=Inspector]"
@@ -236,7 +236,7 @@ def flipped(r):
     r.s.run('window.__nuzky.store.getState().edit({type: "updateClip", clipId: arguments[0], flipHorizontal: false, flipVertical: false})', clip_id)
     select(r, [clip_id])
     wait(lambda: flips(r) == [False, False], 5)
-    for width, height, name in ((1440, 900, 'look'), (1512, 945, 'look-1512'), (1024, 640, 'look-1024')):
+    for width, height, name in ((*WINDOW, 'look'), (1024, 640, 'look-1024')):
         webdriver('POST', r.s.path + '/window/rect', {'width': width, 'height': height})
         wait(lambda: r.s.run('return window.innerWidth') == width, 5)
         r.s.run(f'document.querySelector("{BUTTON.format("horizontal")}")?.scrollIntoView({{block: "center"}})')

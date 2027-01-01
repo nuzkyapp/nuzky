@@ -57,7 +57,7 @@ def preview_window(r):
     label = r.s.run(f'return {BUTTON}.getAttribute("aria-label")')
     r.check('the transport offers the preview window with its key', label == 'Open the preview window (Shift+F)', label)
     off = r.s.run(OFF_CENTRE)
-    # Linux's fonts make the right side 2 px wider than its half at 1440 px, which nudges Play that far.
+    # Linux's fonts make the right side 2 px wider than its half, which nudges Play that far.
     r.check(f'with the button the transport keeps Play in its middle ({off} px off)', abs(off) <= 2, off)
     saved = r.saved_project().read_bytes()
     alone = wait(lambda: r.s.run(MAIN_FRAME), 10)

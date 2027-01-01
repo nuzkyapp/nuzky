@@ -5,7 +5,7 @@ import json, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from e2e.ai_panel import agent, click, panel, send, setup
-from e2e.harness import MODELS, flow, missing_locale, press, share_recognition_lock, system_locale, wait, webdriver
+from e2e.harness import MODELS, WINDOW, flow, missing_locale, press, share_recognition_lock, system_locale, wait, webdriver
 
 MODEL = 'ggml-large-v3-turbo-q5_0.bin'
 VAD = 'ggml-silero-v5.1.2.bin'
@@ -92,8 +92,8 @@ def small_window(r, name, selector):
     inside = r.s.run("""const b = document.querySelector(arguments[0]).getBoundingClientRect();
         return b.width > 0 && b.left >= 0 && b.top >= 0 && b.right <= innerWidth && b.bottom <= innerHeight;""", selector)
     r.shot(name)
-    webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})
-    wait(lambda: r.s.run('return window.innerWidth') >= 1400, 5)
+    webdriver('POST', r.s.path + '/window/rect', {'width': WINDOW[0], 'height': WINDOW[1]})
+    wait(lambda: r.s.run('return window.innerWidth') == WINDOW[0], 5)
     return inside
 
 

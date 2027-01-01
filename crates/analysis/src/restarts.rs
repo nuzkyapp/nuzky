@@ -154,11 +154,11 @@ fn says_more(heard: &str) -> bool {
     let hesitates = |word: &str| {
         let letters: Vec<char> = word.nfc().flat_map(char::to_lowercase).filter(|c| c.is_alphabetic()).collect();
         let word: String = letters.iter().collect();
-        let rest = word.trim_start_matches(['h', 'х', 'г']);
-        let vowel = rest.chars().next().filter(|c| "aeuyäöéèěəаеэуиы".contains(*c));
+        let rest = word.trim_start_matches(['h', 'х', 'г', 'ه']);
+        let vowel = rest.chars().next().filter(|c| "aeuyäöéèěəãăâîåøæıаеэуиыъεαάέاأإآ".contains(*c));
         let after = vowel.map_or(rest, |vowel| rest.trim_start_matches(vowel));
         let after = if rest.starts_with('e') { after.trim_start_matches('u') } else { after };
-        letters.len() < 2 || after.trim_end_matches(['m', 'м']).trim_matches(['h', 'r', 'х']).is_empty()
+        letters.len() < 2 || after.trim_end_matches(['m', 'м', 'م', 'μ']).trim_matches(['h', 'r', 'х', 'ه']).is_empty()
     };
     !heard.split_whitespace().all(hesitates)
 }

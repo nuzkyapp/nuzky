@@ -4,7 +4,7 @@ decides whether an agent attached to the open project may edit it, without resta
 import json, time
 from pathlib import Path
 
-from e2e.harness import AI_EDITING, LINUX, Bridge, clipboard, flow, press, set_clipboard, wait, webdriver
+from e2e.harness import AI_EDITING, LINUX, WINDOW, Bridge, clipboard, flow, press, set_clipboard, wait, webdriver
 
 CLAUDE = '{\n  "numStartups": 12,\n  "projects": {\n    "/home/me/site": {\n      "allowedTools": []\n    }\n  },\n  "mcpServers": {\n    "other": {\n      "type": "stdio",\n      "command": "other-server"\n    }\n  }\n}\n'
 CODEX = '# my Codex settings\nmodel = "gpt-6.1-sol" # keep this\n\n[mcp_servers.other]\ncommand = "other"\n\n[profiles.fast]\nmodel_reasoning_effort = "low"\n'
@@ -173,7 +173,7 @@ def connect(r):
                       "return {top: b.top, bottom: b.bottom, height: innerHeight};")
         r.check('in the smallest window, 1024 x 640, the whole Settings window fits', box['top'] >= 0 and box['bottom'] <= box['height'], box)
         r.shot('connected-1024')
-        webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})
+        webdriver('POST', r.s.path + '/window/rect', {'width': WINDOW[0], 'height': WINDOW[1]})
     finally:
         if agent:
             agent.close()

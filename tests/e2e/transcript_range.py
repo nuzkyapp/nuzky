@@ -6,7 +6,7 @@ the bridge's clicks carry no modifier keys."""
 import re, time
 
 from e2e.home import resize
-from e2e.harness import LINUX, WINDOWS, actions, flow, pointer, press, wait
+from e2e.harness import LINUX, WINDOW, WINDOWS, actions, flow, pointer, press, wait
 from e2e.transcript_cuts import LENGTH, LIST, open_transcript, setup
 
 WORDS = f"""return [...document.querySelectorAll('{LIST} [role=option][data-t]')]
@@ -218,4 +218,4 @@ def transcript_range(r):
                 fits['bar'] <= fits['panel'] and not hint(), {**fits, 'hint': hint()})
         r.shot('one-word-1024')
 
-    resize(r, 1440, 900)
+    resize(r, *WINDOW)

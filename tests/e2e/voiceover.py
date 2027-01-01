@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-from e2e.harness import FIXTURES, Bridge, Session, ffprobe, flow, link_models, press, wait, webdriver
+from e2e.harness import FIXTURES, WINDOW, Bridge, Session, ffprobe, flow, link_models, press, wait, webdriver
 
 PANEL = "document.querySelector('[data-voiceover]')"
 SCRIPT = 'Three things make a phone video sound better. First, get close to the microphone.'
@@ -310,8 +310,8 @@ def voiceover(r):
     webdriver('POST', r.s.path + '/window/rect', {'width': 1024, 'height': 640})
     wait(lambda: r.s.run('return window.innerWidth') == 1024, 5)
     r.shot('ready-1024')
-    webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})
-    wait(lambda: r.s.run('return window.innerWidth') == 1440, 5)
+    webdriver('POST', r.s.path + '/window/rect', {'width': WINDOW[0], 'height': WINDOW[1]})
+    wait(lambda: r.s.run('return window.innerWidth') == WINDOW[0], 5)
 
     # The script outlives a restart.
     r.s.close()

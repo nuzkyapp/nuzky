@@ -2,7 +2,7 @@
 first run left it, Undo takes that back, and after a restart every version is still there."""
 import json, subprocess, time
 
-from e2e.harness import CLI, FIXTURES, Bridge, Session, close_window, leave_editor, flow, wait
+from e2e.harness import CLI, FIXTURES, WINDOW, Bridge, Session, close_window, leave_editor, flow, wait
 from e2e.home import resize
 
 BUTTON = "document.querySelector('header button[aria-label^=\"Versions\"]')"
@@ -116,7 +116,7 @@ def history(r):
         box = r.s.run("const b = document.querySelector('[role=menu][aria-label=Versions]').getBoundingClientRect(); return [b.left, b.bottom, window.innerHeight]")
         r.check('the menu fits the smallest window', box[0] >= 0 and box[1] <= box[2], box)
         close_menu(r)
-        resize(r, 1440, 900)
+        resize(r, *WINDOW)
     menu(r)
     choose(r, 'Split at 4 s')
     r.check('a run from before the restart restores too', wait(lambda: r.track() == after['Split at 4 s'], 10), r.track())

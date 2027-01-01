@@ -5,7 +5,7 @@ form says so. An agent is told to ask who makes the sound while both can, and as
 import base64, json, math, re, struct, subprocess, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from e2e.harness import FIXTURES, Bridge, flow, pick_language, wait
+from e2e.harness import FIXTURES, WINDOW, Bridge, flow, pick_language, wait
 from e2e.layout import resize
 from e2e.read_aloud import choose_language
 
@@ -167,7 +167,7 @@ def text(r, selector=MAKER):
       'so, and an agent asks who makes the sound and before a dear one', before=setup)
 def elevenlabs(r):
     labs = r.labs
-    resize(r, 1440, 900)
+    resize(r, *WINDOW)
     r.import_media(FIXTURES / 'talk.mp4')
     r.add_clip('talk.mp4')
     r.seek(1_000_000)
@@ -224,7 +224,7 @@ def elevenlabs(r):
 
     resize(r, 1024, 640)
     r.shot('small')
-    resize(r, 1440, 900)
+    resize(r, *WINDOW)
     r.s.run("window.__nuzky.settings.setState({open: true, pane: 'ai', target: 'elevenlabs'})")
     left = wait(lambda: (t := text(r, '[data-setting=elevenlabs]')) and '41,200' in t and t, 10)
     r.check('Settings shows the credits left', left, left)
@@ -254,7 +254,7 @@ VOICES = '[data-voiceover]'
       'price before, Listen and then Add to timeline read it once, with captions on its words', before=setup)
 def elevenlabs_voice(r):
     labs = r.labs
-    resize(r, 1440, 900)
+    resize(r, *WINDOW)
     r.import_media(FIXTURES / 'talk.mp4')
     r.add_clip('talk.mp4')
     r.seek(0)
@@ -317,7 +317,7 @@ PROJECT = """const p = window.__nuzky.store.getState().snap; return {revision: p
       'in place of the original beside the same music, and one Undo removes it', before=setup)
 def elevenlabs_dub(r):
     labs = r.labs
-    resize(r, 1440, 900)
+    resize(r, *WINDOW)
     r.import_media(FIXTURES / 'talk.mp4', FIXTURES / 'music.mp3')
     r.add_clip('talk.mp4')
     r.seek(0)
@@ -406,7 +406,7 @@ def speech_jobs(r, kind='transcript'):
       'fillers are cut and captioned as always, and an agent asks before it spends', before=transcript_setup)
 def elevenlabs_transcript(r):
     labs = r.labs
-    resize(r, 1440, 900)
+    resize(r, *WINDOW)
     r.import_media(FIXTURES / 'reel-1.mp4')
     r.add_clip('reel-1.mp4')
     wait(lambda: r.s.run("const s = [...document.querySelectorAll('[role=tab]')].find((t) => t.textContent.trim() === 'Transcript'); if (!s) return false; s.click(); return true"), 20)
