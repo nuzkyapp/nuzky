@@ -189,7 +189,8 @@ def wait(fn, timeout=30, step=None):
 
 # --- One flow: its directories, processes, checks and proof -------------------------------------------
 
-STATE = """const st = window.__nuzky.store.getState(); const p = st.snap.project;
+# The open project, also while the editor shows an agent's copy or a version in its place.
+STATE = """const st = window.__nuzky.store.getState(); const p = (st.own ?? st.snap).project;
 return {
   assets: p.assets.map((a) => ({id: a.id, name: a.name})),
   tracks: p.tracks.map((t) => ({id: t.id, kind: t.kind, name: t.name, clips: [...t.clips]
