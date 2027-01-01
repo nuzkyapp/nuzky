@@ -50,7 +50,7 @@ const NO_INSETS: EdgeInsets = { top: 0, right: 0, bottom: 0, left: 0 };
  */
 export function PagedEditor(props: Props) {
   const { project, places, panel, marked, item, picking, video, title, transport, timeline, onFull } = props;
-  const { height, layout, width } = useWhole();
+  const { height, insets, layout, width } = useWhole();
   const { buttons, dock, film } = places;
   const stacked = layout === 'stacked';
   const tools = { project, item, picking, panel: marked };
@@ -122,7 +122,7 @@ export function PagedEditor(props: Props) {
         <VoiceoverGuard over />
       </View>
       {places.panel && (
-        <SafeAreaInsetsContext.Provider key="panel" value={places.page ? { ...NO_INSETS, bottom: 34 } : NO_INSETS}>
+        <SafeAreaInsetsContext.Provider key="panel" value={places.page ? { ...NO_INSETS, bottom: insets.bottom } : NO_INSETS}>
           <ScriptBeside value={!!places.script}>
             <PanelSlot value={places.panel}>
               <EditorWidth value={places.panel.width + AROUND_PANEL}>

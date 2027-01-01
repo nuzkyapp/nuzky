@@ -279,6 +279,28 @@ Frames N3 to N6 of the cinematic mockups. Where they differ from `DESIGN.md`, th
 - Compare: a 2 pt `fg` line with a dark edge and a round 32 pt `fg` handle with a black double arrow, and Before and After in 11 medium on black 60 % chips at the top corners, each hidden once its side is narrower than a fifth of the frame.
 - AI sheet: glass in `#1c1c20` at 90 %, 40 pt corners, 8 pt from the screen's edges. A grabber, the agent's name in 17 semibold with a `muted` chevron (without an account, the AI that would edit, over one primary Set up AI and no message field), Past chats and New chat at the head's right, the thread fading out under it, the request in a `raised` bubble, and the turn's steps in one white 4 % card with white 7 % lines between rows: done is an `ok` check on `ok` 15 %, running an `accent` ring turning with its title semibold, failed a `danger` cross, stopped an empty ring with a `muted` title, and a count at the right in mono. The same step several times in a row is one row, and once the AI has answered after them the steps fold into "5 steps". Runs, files, questions and errors are cards of the same white 4 % with 34 pt capsules, the main one `accentStrong`. Chips over the field are white 6 % and 32 pt tall, the frame's chosen (`accentTint` with its icon in `accent`). Several agents have a track of tabs under the head, white 6 % with 14 pt corners, 36 pt tabs and the open one on white 15 %, each with a 14 pt state: an `accent` ring at work, a `muted` clock while it waits, an `ok` check, a `warn` triangle at a limit, a `danger` one after an error. The bar over the field is white 6 % too, with a white 10 % Stop capsule. While the AI holds the project, the meta line under the name is an `accent` dot and "Claude is editing", with the name of the AI that edits, and Export and Undo/Redo are at 40 %.
 
+## Wide and folding screens
+
+`src/layout.tsx` chooses the layout by the window and its safe areas, on iOS only; `src/editor/places.ts` has the place of every part of the editor in it, and `src/Rail.tsx` the edge with the controls. The design is `docs/design/iphone-duo/` on the `docs/iphone-duo-design` branch. Every size below is in points.
+
+| Layout | When | On iPhone Duo |
+|---|---|---|
+| `page` | upright, with a safe area at one side only | closed, or beside another app |
+| `sideways` | wider than tall, with a safe area at one side only | closed and turned |
+| `pages` | at least 840 × 600 | open |
+| `stacked` | at least 600 wide and taller than wide | open and upright, also on a table |
+| `phone` | everything else, also a phone held sideways, which has a safe area at both sides | |
+
+- The edge (`Rail`) is 84 wide, at the side where the system keeps its status bar: round 48 pt buttons under the status bar and a glass capsule at its lower end, each tool 44 × 50 with a 20 pt icon over a 9.5 pt label. What does not fit is behind More. A selected clip swaps the capsule for its own tools, with Delete as a round button under it.
+- `page`: the name, the video, Play and the timeline, one under another. An open panel takes the lower part, and a 38 pt strip of the main track stays over it.
+- `sideways`: a vertical or 4:5 video stands at the left with Play and the timeline beside it; a wide one lies over the timeline. A panel stands beside the video.
+- `pages`: the video has the left page, and the panel, Play and the timeline the right one. With nothing open Project stands in the panel's place. A wide video spans both pages over a timeline of the full width until a panel opens or the phone is half-folded. The Transcript has the whole right page.
+- `stacked`: the video is over the fold and everything to press under it, except Back and Export; the tools lie along the bottom. While a voiceover is recorded its script stands in 28 pt beside a vertical video.
+- `PagedEditor` draws all four as one tree whose parts only change their frames, so no change of the layout mounts a panel anew. Keep it so: a part that moves to another parent loses its tab, its typed words or its take. A panel measures its `PanelSlot` and a screen its `useRoom()`, never the window.
+- While the keyboard is up the panel stands right over it and Play and the timeline are away, except on two pages.
+- The hinge comes from `UIHingeInteraction` (iOS 27.1) as the engine's event `hinge` (`ios/Hinge.swift`), so the app builds with Xcode 27.1 or later.
+- The intro is drawn for a phone: its steps have the right page, or the page beside the edge.
+
 ## Licences
 
 Settings, Licences shows the licence of Nuzky and of everything the app ships from `src/licences.json`, which `node scripts/mobile-licences.mjs` writes from `Cargo.lock`, `package-lock.json`, the assets and the libraries the engine is built with. Both engine builds run it; commit the file when it changes. The libraries Expo and React Native bring as built code are named in `scripts/mobile-licences/manifest.json` with their texts beside it: add one there when a new package brings another.
