@@ -270,7 +270,7 @@ export function LastProject({
     <Animated.View
       pointerEvents={off ? 'none' : 'box-none'}
       accessibilityElementsHidden={off}
-      style={[styles.whole, page ? [styles.page, { width: space.width }] : { marginLeft: -space.left, marginRight: -space.right }, off && styles.off, { transform: [{ translateY: held }] }]}>
+      style={[styles.whole, page ? [styles.page, { width: space.width }] : { marginLeft: -space.left, marginRight: -space.right }, layout === 'stacked' && styles.overFold, off && styles.off, { transform: [{ translateY: held }] }]}>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={`Continue ${project.name}`}
@@ -347,6 +347,8 @@ export function LastProject({
 const styles = StyleSheet.create({
   whole: { marginBottom: 8 },
   page: { position: 'absolute', left: 0, top: 0, marginBottom: 0 },
+  /** What stands under the name starts under the fold. */
+  overFold: { marginBottom: 28 },
   off: { opacity: 0.4 },
   stop: { position: 'absolute', width: 44 + EDGE, height: 44 },
   foot: { position: 'absolute', bottom: FOOT },
