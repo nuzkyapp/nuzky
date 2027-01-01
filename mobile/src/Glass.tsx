@@ -18,6 +18,7 @@ type Props = {
   children: ReactNode;
 };
 
+/** A glass surface. SwiftUI would push what is in it out of the window's safe areas, where the controls of some windows stand. */
 export function Glass({ radius, tint, solid = color.panel, fill, shadow = glassShadow, style, children }: Props) {
   const shape: ViewStyle = { borderRadius: radius, boxShadow: shadow || undefined };
   const rim = <View pointerEvents="none" style={[styles.rim, { borderRadius: radius }, corners(style)]} />;

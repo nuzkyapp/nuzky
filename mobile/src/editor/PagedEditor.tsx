@@ -124,7 +124,7 @@ export function PagedEditor(props: Props) {
       {places.panel && (
         <SafeAreaInsetsContext.Provider key="panel" value={places.page ? { ...NO_INSETS, bottom: insets.bottom } : NO_INSETS}>
           <ScriptBeside value={!!places.script}>
-            <PanelSlot value={places.panel}>
+            <PanelSlot value={{ width: places.panel.width, height: places.panel.height }}>
               <EditorWidth value={places.panel.width + AROUND_PANEL}>
                 <View style={[at(places.panel), panel === 'transcript' && !places.page && styles.words, places.page && styles.wordsPage]}>
                   {panel === MORE_TOOLS ? (
