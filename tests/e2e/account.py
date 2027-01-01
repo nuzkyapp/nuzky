@@ -26,8 +26,9 @@ def needs():
     return None if SERVER.exists() else 'the account server is not built: run npm ci and npm run build in account/'
 
 
-# Every renewal check finds the token within its last five minutes.
-SHORT_TOKENS = ('--access-token-seconds', '60', '--refresh-reuse-seconds', '2')
+# Nuzky renews a token in its last five minutes, so each of these a few seconds after it came. One renewed with every
+# request would use up what the server allows in a minute.
+SHORT_TOKENS = ('--access-token-seconds', '303', '--refresh-reuse-seconds', '2')
 
 
 def setup(r, options=SHORT_TOKENS):
@@ -199,6 +200,8 @@ def account(r):
         r.check('renewal replaces the access token too', stored(r)['access_token'] != first['access_token'])
         check_private(r, 'no token appears in the page or the logs after renewing')
 
+        # A window closed in the middle of a renewal would lose the sign-in.
+        settled(r)
         close_settings(r)
         leave_editor(r)
         close_window()

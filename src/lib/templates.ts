@@ -6,6 +6,7 @@ import { inShownTeam, openTeamHome, teamOf, useTeams } from "./teams";
 import { useTeamHome } from "./teamHome";
 import { openAi } from "./plugins";
 import { emptyShots, planFill } from "./shots";
+import { silentSong } from "./songs";
 import { undoAction, useEditor, toast, showError as failed } from "./store";
 import { TRASH } from "./system";
 import type { EmptyClip, TemplateInfo, TemplatePictures } from "./types";
@@ -63,6 +64,14 @@ export function showTemplates() {
   showHome();
 }
 
+/** Says what this computer lacks for the project just opened from the template, but not of songs that came with it. */
+export function tellLacking({ missing, songs }: TemplateInfo) {
+  const silent = useEditor.getState().snap?.project.assets.map(silentSong) ?? [];
+  const came = songs.filter((song) => !silent.includes(song.videoId)).map((song) => `The song “${song.title}”`);
+  const lines = missing.filter((line) => !came.some((start) => line.startsWith(start)));
+  if (lines.length > 0) toast({ kind: "warning", text: lines.join(" ") });
+}
+
 let startedAt = 0;
 
 /** A new project of the template, its shots empty and listed in Media; what this computer lacks is said once it is open. */
@@ -85,7 +94,7 @@ export function startFromTemplate(template: TemplateInfo) {
       useEditor.setState({ panelTab: "media" });
       // The moment of the card's picture (`poster_time` in the library), so the template's title shows at once.
       useEditor.getState().seek(Math.min(template.durationUs / 10, 1_500_000));
-      if (template.missing.length > 0) toast({ kind: "warning", text: template.missing.join(" ") });
+      tellLacking(template);
     },
   );
 }

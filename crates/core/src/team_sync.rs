@@ -667,21 +667,19 @@ impl Round<'_> {
         let over = over(change);
         match &change.action {
             Action::Put { kind, name, meta, sha256 } => {
-                let shared = |hash: &str| library.items.iter().any(|item| item.sha256.as_deref() == Some(hash));
-                if let Some(hash) = sha256.as_deref().filter(|hash| !shared(hash)) {
-                    self.upload(subject, team, hash, used)?;
-                }
                 let written = ItemChange { over, kind: *kind, name, meta, sha256: sha256.as_deref() };
-                let put = |item: &str, written: &ItemChange<Kind>| {
-                    self.account.put_team_item::<Written>(subject, &team.id, item, written)
+                // Its file goes once the account asks for it: it may have the change already, whose answer got lost.
+                let mut put = |item: &str, written: &ItemChange<Kind>| {
+                    let answer = self.account.put_team_item::<Written>(subject, &team.id, item, written);
+                    match (&answer, sha256.as_deref()) {
+                        (Err(error), Some(hash)) if error.refusal() == Some("NO_FILE") => {
+                            self.upload(subject, team, hash, used)?;
+                            self.account.put_team_item(subject, &team.id, item, written)
+                        }
+                        _ => answer,
+                    }
                 };
-                let mut answer = put(&change.item_id, &written);
-                if let (Err(error), Some(hash)) = (&answer, sha256.as_deref())
-                    && error.refusal() == Some("NO_FILE")
-                {
-                    self.upload(subject, team, hash, used)?;
-                    answer = put(&change.item_id, &written);
-                }
+                let answer = put(&change.item_id, &written);
                 if answer.as_ref().is_err_and(|error| error.refusal() == Some("GONE")) {
                     // Deleted for good there while somebody worked on it here, whose work stays as a new item.
                     let again = ItemChange { over: Over { revision: 0, ..over }, ..written };

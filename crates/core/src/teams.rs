@@ -1326,8 +1326,8 @@ pub fn suggestions(expected: &str, team: Option<&str>, cache: &Path) -> Result<V
     }
     families.extend(styles.iter().filter_map(|style| style.style.font_family.clone()));
     let mut installed: BTreeMap<String, u64> = BTreeMap::new();
-    for (family, path) in nuzky_mcp::fonts::installed().iter() {
-        *installed.entry(family.clone()).or_default() += size(path);
+    for font in fonts() {
+        installed.insert(font.family, font.paths.iter().map(|path| size(Path::new(path))).sum());
     }
     let mut families: Vec<String> = families.into_iter().filter(|family| installed.contains_key(family)).collect();
     families.sort();
@@ -1406,10 +1406,8 @@ pub fn add_own(
                 "sound" => add_sound(expected, team, what, rights, cache, cancel),
                 "lut" => add_lut(expected, &to, what),
                 "font" => {
-                    let paths: Vec<PathBuf> = {
-                        let fonts = nuzky_mcp::fonts::installed();
-                        fonts.iter().filter(|(family, _)| family == what).map(|(_, path)| path.clone()).collect()
-                    };
+                    let own = fonts().into_iter().filter(|font| font.family == what);
+                    let paths: Vec<PathBuf> = own.flat_map(|font| font.paths).map(PathBuf::from).collect();
                     let added = add_files(expected, team, Kind::Font, &paths, None, rights, cancel)?;
                     done.items.extend(added.items);
                     done.failed.extend(added.failed);

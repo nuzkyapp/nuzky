@@ -13,7 +13,7 @@ export default async function InvitePage() {
   const session = await auth.api.getSession({ headers: await headers() });
   if (!invite) {
     const joined = session && teams.invites.joined((await cookies()).get(INVITE_COOKIE)?.value, session.user.id);
-    if (joined) redirect(`/invite/joined?team=${joined}`);
+    if (joined) redirect(`/invite/joined?team=${joined.team}`);
     return (
       <Sheet title="This invitation no longer works">
         <Note>It was used already, it is older than 7 days, or a newer one was sent. Ask whoever sent it for a new one.</Note>

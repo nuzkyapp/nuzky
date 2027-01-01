@@ -11,6 +11,7 @@ export { ruleWords } from "./styleText";
 import { NO_VIDEOS, addToTeam, useTeamShare } from "./teamShare";
 import { asAccount, changeTeamStyle, ended, loadTeamItems, loadTeamStyle, teamOf, useTeams } from "./teams";
 import type { TeamEntry, TeamItemKind, TeamStyleAction, TeamSync, TemplateInfo } from "./types";
+import { tellLacking } from "./templates";
 
 // What Team home does (docs/INTERACTION.md, Team home). The library and the style themselves are in lib/teams.ts, adding
 // to a team in lib/teamShare.ts.
@@ -333,7 +334,7 @@ export function makeFromTemplate(template: TemplateInfo) {
       useEditor.setState({ panelTab: "media" });
       // The moment of the card's picture (`poster_time` in the library), so the template's title shows at once.
       useEditor.getState().seek(Math.min(template.durationUs / 10, 1_500_000));
-      if (template.missing.length > 0) toast({ kind: "warning", text: template.missing.join(" ") });
+      tellLacking(template);
     },
   );
 }
