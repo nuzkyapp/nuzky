@@ -10,8 +10,9 @@ import { useLock } from '../state';
 import type { Item, ItemTool } from '../tools';
 import { ToolPanel } from '../ToolPanel';
 import { BeatsPanel } from './Beats';
+import { effectOf } from './SoundEffects';
 import { SpeedPanel } from './Speed';
-import { VoicePanel } from './Voice';
+import { VoicePanel, cleansUp } from './Voice';
 
 const FADE_STEP_US = 100_000;
 const maxFadeUs = (durationUs: number) => Math.min(10e6, Math.floor(durationUs / 2 / FADE_STEP_US) * FADE_STEP_US);
@@ -61,11 +62,6 @@ export const FADE_TOOL: ItemTool = {
   Panel: FadePanel,
 };
 
-const voiceOn = (clip: Clip) => {
-  const c = media(clip);
-  return !!c && (c.cleanVoice || (c.dereverb ?? 0) > 0 || (c.leveler ?? 0) > 0 || !!c.normalize);
-};
-
 export const SOUND_ACTIONS: ItemTool[] = [
   { id: 'soundSpeed', label: 'Speed', Icon: Gauge, kinds: ['audio'], Panel: SpeedPanel },
   {
@@ -91,7 +87,7 @@ export const SOUND_ACTIONS: ItemTool[] = [
     Icon: Mic,
     kinds: ['audio', 'video', 'overlay'],
     when: hasSound,
-    useOn: ({ clip }) => voiceOn(clip),
+    useOn: ({ clip }) => cleansUp(clip) || !!effectOf(clip),
     Panel: VoicePanel,
   },
   {

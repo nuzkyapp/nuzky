@@ -1,7 +1,8 @@
 import { useEffect } from "react";
 import { AlertTriangle, Check, Minus, Play, Square } from "lucide-react";
 import { usePreview } from "../../lib/preview";
-import { EQUALIZERS, EQUALIZER_DB, ROOMS, VOICES, choose, cutTailUs, equalizerOf, hasChoice, lastShot, listen, roomOf, sameBands, silence, stopListening, useListening, voiceOf, type Choice } from "../../lib/soundEffects";
+import { EQUALIZERS, EQUALIZER_DB, ROOMS, VOICES, cutTailUs, equalizerOf, hasChoice, lastShot, roomOf, sameBands, voiceOf, type Choice } from "../../lib/soundChoices";
+import { choose, listen, silence, stopListening, useListening } from "../../lib/soundEffects";
 import { editClips, useEditor } from "../../lib/store";
 import type { Clip, Equalizer } from "../../lib/types";
 import { Button, Section, Slider, gridKeys, lockedProps, useLockReason } from "../ui";

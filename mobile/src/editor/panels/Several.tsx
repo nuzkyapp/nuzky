@@ -3,6 +3,7 @@ import { StyleSheet, View } from 'react-native';
 
 import { transformAtPlayhead, transformEdits } from '../../../../src/lib/keyframes';
 import { clipFacts, resetEdits } from '../../../../src/lib/project';
+import type { Choice } from '../../../../src/lib/soundChoices';
 import { restyleClip, titleCmds, type StylePatch } from '../../../../src/lib/textStyle';
 import type { EditCmd, Transform } from '../../../../src/lib/types';
 import { fail, playhead } from '../../engine';
@@ -15,6 +16,7 @@ import { canvasUnit, changing, editNext, useDrawnTexts, type TextPreset } from '
 import { ToolPanel } from '../ToolPanel';
 import { FlipRow } from './Flip';
 import { LookPanels } from './Look';
+import { EFFECT_TABS, SoundEffect } from './SoundEffects';
 import { hasPace } from './Speed';
 import { StyleTiles } from './TextEdit';
 import { StyleControls } from './TextStyle';
@@ -87,9 +89,9 @@ export function SeveralTransform({ items }: Props) {
   );
 }
 
-export function SeveralSound({ items }: Props) {
+export function SeveralSound({ project, items }: Props) {
   const lock = useLock();
-  const [tab, setTab] = useState<'volume' | 'voice'>('volume');
+  const [tab, setTab] = useState<'volume' | 'clean' | Choice['group']>('volume');
   const ids = idsOf(items);
   const media = items.flatMap(({ clip }) => mediaOf(clip) ?? []);
   const run = (change: Change) => void changeClips(ids, change).catch(fail);
@@ -121,10 +123,12 @@ export function SeveralSound({ items }: Props) {
         onChange={setTab}
         tabs={[
           { id: 'volume', label: 'Volume' },
-          { id: 'voice', label: 'Voice' },
+          { id: 'clean', label: 'Voice' },
+          ...EFFECT_TABS,
         ]}
       />
-      {tab === 'volume' ? (
+      {tab !== 'volume' && tab !== 'clean' && <SoundEffect key={tab} project={project} items={items} group={tab} />}
+      {tab === 'volume' && (
         <>
           <Slide ids={ids} label="Volume" values={media.map((m) => m.volume)} min={0} max={200} change={(volume) => setMedia({ volume })} />
           <Switch
@@ -167,7 +171,8 @@ export function SeveralSound({ items }: Props) {
             />
           )}
         </>
-      ) : (
+      )}
+      {tab === 'clean' && (
         <>
           <Switch label="Clean voice" on={media.map((m) => m.cleanVoice)} onChange={(cleanVoice) => run(setMedia({ cleanVoice }))} />
           {strength('dereverb', 'Reduce echo', 'Reduce by', DEREVERB)}
