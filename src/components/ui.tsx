@@ -696,8 +696,8 @@ export function Slider({
   disabled = disabled || !!lock;
   const inInspector = useContext(SmallSegments);
   // Beside the inspector's rail a row is short: its value takes what its longest text needs, and the track the rest.
-  const longest = Math.max(format(min).length, format(max).length) + unit.length;
-  const fieldWidth = narrow || (inInspector && longest <= 5) ? (inInspector && !unit && longest <= 4 ? "w-12" : "w-14") : "w-16";
+  const longest = Math.max(...[min, min + step, max - step, max].map((v) => format(v).length)) + unit.length + (/^[a-z]/i.test(unit) ? 1 : 0);
+  const fieldWidth = !inInspector ? (narrow ? "w-14" : "w-16") : narrow || longest <= 5 ? (!unit && longest <= 4 ? "w-[52px]" : "w-[58px]") : "w-[68px]";
   const inline = !narrow && !stacked && label.length <= INLINE_LABEL;
   const changed = !disabled && neutral !== undefined && (mixed || format(value) !== format(neutral));
   return (

@@ -4,7 +4,7 @@ b-roll over the same picture, 1.5 times sooner and shorter, the b-roll playing 1
 where it was; one Ctrl+Z brings everything back."""
 import json, time
 
-from e2e.harness import FIXTURES, flow, settled, wait
+from e2e.harness import open_page, FIXTURES, flow, settled, wait
 from e2e.layout import drag
 
 TYPE = """const el = document.querySelector(arguments[0]); el.focus();
@@ -76,6 +76,7 @@ def main_speed(r):
     drag(r, 'timeline', 0, -200)
     before = layout(r.s.run(PROJECT))
     r.s.run('window.__nuzky.store.getState().select(arguments[0])', [first, second])
+    open_page(r, 'speed')
     r.check('both takes selected show Speed in the inspector', wait(lambda: r.s.run(f"return !!document.querySelector('{FIELD}')"), 5))
     settled(r)
     time.sleep(1)

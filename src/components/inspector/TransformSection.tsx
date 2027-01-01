@@ -171,7 +171,7 @@ export function RotateRow({ value, onChange, flip, mixed = false }: { value: num
       <span data-row-label className={`${ROW_LABEL} ${turned ? "text-fg" : "text-muted"}`}>
         Rotate
       </span>
-      <PropertyField className="w-14" unit="°">
+      <PropertyField className="w-[58px]" unit="°">
         <NumberInput bare label="Rotation value" value={value} min={-180} max={180} step={1} format={(v) => String(Math.round(v))} onChange={onChange} mixed={mixed} />
       </PropertyField>
       {flip && (
@@ -193,9 +193,9 @@ export function PositionRow({ x, y, onChange, mixed }: { x: number; y: number; o
       <span data-row-label className={`${ROW_LABEL} truncate ${moved ? "text-fg" : "text-muted"}`}>
         Position
       </span>
-      <div className="grid min-w-0 flex-1 grid-cols-2 gap-2">
+      <div className="grid min-w-0 flex-1 grid-cols-2 gap-1.5">
         {(["x", "y"] as const).map((axis) => (
-          <PropertyField key={axis} className="w-full min-w-0" lead={<span aria-hidden className="text-faint">{axis.toUpperCase()}</span>}>
+          <PropertyField key={axis} className="w-full min-w-0 gap-1! px-1.5!" lead={<span aria-hidden className="text-faint">{axis.toUpperCase()}</span>}>
             <NumberInput
               bare
               label={`Position ${axis.toUpperCase()} value`}
