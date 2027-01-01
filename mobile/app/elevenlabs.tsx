@@ -40,7 +40,7 @@ export default function ElevenLabs() {
     <FitSheet title="ElevenLabs">
       <View style={styles.content}>
         <Text style={styles.body}>
-          ElevenLabs charges your account for the sounds, voices and dubs you make. It gets what you describe, the text to read and the speech to dub, never the picture.
+          ElevenLabs charges your account for the sounds, voices, dubs and transcripts you make. It gets what you describe, the text to read, the speech to dub and the sound to transcribe, never the picture.
         </Text>
         {account ? (
           <>

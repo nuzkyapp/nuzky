@@ -3,12 +3,14 @@ import { Alert } from 'react-native';
 import { router } from 'expo-router';
 import { create } from 'zustand';
 
+import { STOPPED, about, isCharged } from '../../src/lib/onlineWords';
 import { languageName, weakModels } from '../../src/lib/transcript';
 import { useEditor } from './editor/state';
 import type { CaptionPreset } from './editor/styles';
 import { latestJob, message, runJob, sessionEpoch, useEngine } from './engine';
 import { say } from './Messages';
 import { choiceLabel, downloadSpeech, refreshModels, useModels } from './models';
+import { lookOnline, recogniser } from './onlineSpeech';
 import { onCellular, setSettings, useSettings } from './settings';
 
 /**
@@ -65,7 +67,7 @@ export function useSpeechFailure(kind: 'captions' | 'transcribe') {
   return job?.error && !job.cancelled && job.revision === revision ? speechMessage(job.error) : null;
 }
 
-/** How the settings recognise speech. Over mobile data the word timing model is used only when it is here already. */
+/** How this phone recognises speech by its settings, for the AI, the style and templates too. Over mobile data the word timing model is used only when it is here already. */
 export async function speechArgs() {
   const { speechModel, speechLanguage, exactTiming } = useSettings.getState();
   const timing = !exactTiming ? 'off' : (await onCellular()) ? 'installed' : 'download';
@@ -77,13 +79,14 @@ export async function speechArgs() {
 export async function startSpeech(request: SpeechRequest) {
   const epoch = sessionEpoch();
   const { captions, refresh, anyModel } = request;
-  const args = { ...(await speechArgs()), refresh, anyModel, epoch };
   try {
+    const args = { ...(await speechArgs()), model: await recogniser(captions?.clipIds ?? null), refresh, anyModel, epoch };
     const job = await (captions ? runJob('captions', { ...args, ...captions }) : runJob('transcribe', args));
     const { panel } = useEditor.getState();
     const seen = !!request.quiet || panel === (captions ? 'captions' : 'transcript');
     const note: string | undefined = job.result?.note;
     if (note && !request.quiet && (!seen || note.includes('. '))) say(onPhone(`${captions ? 'Added' : 'Transcribed'} ${note}`).replace(/\.?$/, '.'));
+    if (job.cancelled && isCharged(job.phase)) say(STOPPED);
     if (job.error?.includes('MODEL_WEAK')) {
       const answer = epoch === sessionEpoch() ? await askModel(job.error) : null;
       if (answer && epoch === sessionEpoch()) await startSpeech({ ...request, ...answer });
@@ -115,14 +118,16 @@ export function useSpeechAfterDownload() {
 export const openModels = (from: string) => router.push({ pathname: '/captions-model', params: { from } });
 
 /** Asks before recognising every file again with the chosen model and language, from the panel `from`. */
-export function askAgain(request: SpeechRequest, from: string) {
+export async function askAgain(request: SpeechRequest, from: string) {
   const { speechModel, speechLanguage } = useSettings.getState();
+  const look = await lookOnline(request.captions?.clipIds ?? null);
+  const who = look?.on ? `ElevenLabs${look.again.durationUs > 0 ? `, ${about(look.again.price).toLowerCase()}` : ''}` : choiceLabel(speechModel);
   const language = speechLanguage === 'auto' ? 'language detected' : languageName(speechLanguage);
   const captions = request.captions
     ? 'The captions are made again, and ones you changed by hand go back to what was said.'
     : 'Captions keep their words until you make them again.';
   Alert.alert(
-    `Transcribe again with ${choiceLabel(speechModel)}, ${language}?`,
+    `Transcribe again with ${who}, ${language}?`,
     `Words you corrected keep their correction only where they come out the same. ${captions}`,
     [
       { text: 'Cancel', style: 'cancel' },

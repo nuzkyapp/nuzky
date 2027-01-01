@@ -3,7 +3,7 @@ name = "nuzky-elevenlabs"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Sounds, music, voices and dubbing made by ElevenLabs on the user's own API key"
+description = "Sounds, music, voices, dubbing and transcripts made by ElevenLabs on the user's own API key"
 
 [lib]
 doctest = false

@@ -31,6 +31,7 @@ pub fn connected() -> bool {
 /// Keeps the key once ElevenLabs accepts it, and its voices. A key that may not list them still makes sounds.
 pub fn connect(key: &str) -> Result<Account> {
     let account = labs().connect(key)?;
+    crate::online_speech::forget()?;
     remove_if_there(&list())?;
     refresh_voices().inspect_err(|error| log::warn!("Listing the ElevenLabs voices: {error:#}")).ok();
     Ok(account)
@@ -38,6 +39,7 @@ pub fn connect(key: &str) -> Result<Account> {
 
 pub fn disconnect() -> Result<()> {
     labs().disconnect()?;
+    crate::online_speech::forget()?;
     Ok(remove_if_there(&list())?)
 }
 

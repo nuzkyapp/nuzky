@@ -40,7 +40,7 @@ export function Preparing({ project, children }: { project: Project; children: R
   const job = work ?? preparing;
   if (!job) return children;
   const what = work ? work.label : job.phase;
-  const percent = `${Math.round((job.progress ?? 0) * 100)}%`;
+  const percent = job.progress ? `${Math.round(job.progress * 100)}%` : '';
   const stop = work
     ? { label: 'Stop', run: () => stopWork(work) }
     : {
@@ -51,7 +51,7 @@ export function Preparing({ project, children }: { project: Project; children: R
         object: { label: 'Clear Cut out object', run: () => turnOff(project, job.subject, { cutout: { type: 'none' } }) },
       }[job.kind];
   const ask = () => {
-    if (!stop) return say(`${what} · ${percent}`);
+    if (!stop) return say([what, percent].filter(Boolean).join(' · '));
     showActionSheet({ title: what, options: [stop.label, 'Cancel'], cancelButtonIndex: 1, userInterfaceStyle: 'dark' }, (i) => {
       if (i === 0) Promise.resolve(stop.run()).catch((e) => useEngine.setState({ error: message(e) }));
     });

@@ -11,6 +11,7 @@ use nuzky_engine::edit::{CaptionPreset, TimeRange};
 use nuzky_engine::model::{Animation, Asset, Project, TextStyle, language_name};
 use nuzky_engine::speech::{Word, map_words};
 pub use nuzky_mcp::model_download::free_bytes;
+use nuzky_mcp::online_speech::made;
 pub use nuzky_mcp::speech_models::download_setup;
 use nuzky_mcp::speech_models::{self, mb};
 use nuzky_mcp::transcript::{self, MODELS, Timing, VAD_INTEGRITY, download_speech, missing_model_bytes};
@@ -18,6 +19,7 @@ use nuzky_session::transcripts::{Record, TranscriptStore};
 use serde::{Deserialize, Serialize};
 
 use crate::jobs::{Jobs, Open, Report, check_cancelled, count_label, kind};
+use crate::online_speech;
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[derive(Serialize, Clone)]
@@ -234,12 +236,14 @@ impl SpeechRequest {
     }
 
     /// The files of `assets` the job recognises: every one with `refresh` but those read aloud from text, whose words are
-    /// known, else those without a transcript and those recognised in a language they are not spoken in, once theirs is
+    /// known and those ElevenLabs would only recognise the same again, else those without a transcript and those recognised in a language they are not spoken in, once theirs is
     /// asked for. One that cannot be read is left out, and the transcript says why.
     pub fn unheard(&self, store: &TranscriptStore, mut assets: Vec<Asset>) -> Vec<Asset> {
+        let same = |stored: &Record| online_speech::asked(self) && made(stored, &self.language);
         let again = |stored: &Record| {
             let spoken = stored.mistaken_for();
-            self.refresh || spoken.is_some_and(|spoken| self.language == "auto" || self.language == spoken)
+            self.refresh && !same(stored)
+                || spoken.is_some_and(|spoken| self.language == "auto" || self.language == spoken)
         };
         assets.retain(|asset| {
             store.get(asset).is_ok_and(|stored| stored.is_none_or(|stored| asset.speech.is_none() && again(&stored)))
@@ -321,7 +325,9 @@ fn heard_words(open: &impl Open, asset: &Asset, words: &[Word]) -> Option<HeardW
 
 /// Checks the model and the language of a recognition job before anything else.
 pub fn check_request(request: &SpeechRequest) -> Result<(), String> {
-    if !MODELS.iter().any(|(id, ..)| *id == request.model) {
+    if online_speech::asked(request) {
+        nuzky_mcp::online_speech::check_agreed().map_err(|e| format!("{e:#}"))?;
+    } else if !MODELS.iter().any(|(id, ..)| *id == request.model) {
         return Err("Unknown speech model".into());
     }
     nuzky_analysis::check_language(&request.language).map_err(|e| format!("{e:#}"))
@@ -420,6 +426,9 @@ fn recognise(
     if assets.is_empty() {
         report(1.0, Some("Using stored transcripts"));
         return Ok(false);
+    }
+    if online_speech::asked(request) {
+        return online_speech::recognise((store, cache), &assets, request, cancel, report).map(|()| false);
     }
     let mut estimated = false;
     let models = download_speech(&request.model, cancel, |value, phase| report(value, Some(phase)))?;

@@ -6,6 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { checkAccount, useAccount } from '../src/account';
 import { loadStatus, planReady, useAi } from '../src/ai';
+import { loadElevenLabs, useElevenLabs } from '../src/elevenlabs';
 import { message, useEngine } from '../src/engine';
 import { SHARED, deleteTelemetry, refreshTelemetry, setTelemetry, useTelemetry } from '../src/telemetry';
 import { useHasTeams, useTeamsOffered } from '../src/teams';
@@ -26,9 +27,11 @@ export default function Privacy() {
     useCallback(() => {
       loadStatus().catch(() => {});
       checkAccount().catch(() => {});
+      loadElevenLabs();
       refreshTelemetry().catch(() => {});
     }, []),
   );
+  const labs = useElevenLabs((s) => s.account);
   const ai = () => router.push('/ai-picker');
   const signedIn = account?.state === 'signedIn';
   const inTeams = useHasTeams();
@@ -58,6 +61,12 @@ export default function Privacy() {
             onPress={ai}
           />
           <Row
+            label="ElevenLabs"
+            detail="With your API key, ElevenLabs gets what you have made there: a sound's description, the text to read, the speech to dub and, once you choose it for captions, the sound of your recordings."
+            value={labs ? 'On' : 'Off'}
+            onPress={() => router.push('/elevenlabs')}
+          />
+          <Row
             label="Nuzky account"
             detail="account.nuzky.app gets your email, the names and network addresses of your devices, Your style and your caption styles, while you are signed in. Projects go straight between your own devices."
             value={signedIn ? 'On' : 'Off'}
@@ -83,7 +92,7 @@ export default function Privacy() {
           />
         </Group>
         <Group title="Stays on this phone">
-          <Row label="Videos, projects and transcripts" detail="Captions, faces, cutting and export all run here." />
+          <Row label="Videos, projects and transcripts" detail="Captions, faces, cutting and export all run here, unless you choose ElevenLabs for captions." />
         </Group>
         <Group>
           <Row label="Privacy policy" onPress={() => Linking.openURL(POLICY).catch((e) => useEngine.setState({ error: message(e) }))} />

@@ -16,6 +16,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Pressable, Share, StyleSheet, Text, View } from 'react-native';
 
 import { captionWordsIn, keyWordEdits } from '../../../../src/lib/keywords';
+import { ELEVENLABS } from '../../../../src/lib/onlineWords';
 import { isCaptionTrack } from '../../../../src/lib/project';
 import { offersReels } from '../../../../src/lib/reelRules';
 import { formatDuration, lastFrame, nearestFrame } from '../../../../src/lib/time';
@@ -43,12 +44,14 @@ import {
 import type { TranscriptCutView, UnavailableKind, UnavailableTranscript } from '../../../../src/lib/types';
 import { promptText, showActionSheet } from '../../ActionSheet';
 import { useSpeechDownload } from '../../components/SpeechDownload';
+import { OnlineOffer, OnlinePrice, SpeechFailure } from '../../components/OnlineSpeech';
 import { SpeechProgress, WaitingForModel } from '../../components/SpeechRun';
 import { call, result, edit, message, seek, sessionEpoch, useEngine } from '../../engine';
 import { fileName, saveText } from '../../files';
 import { say, sayWhy } from '../../Messages';
 import { choiceLabel, chooseLanguage } from '../../models';
 import { loadNames, saveName, useNames } from '../../names';
+import { useOnlineLook } from '../../onlineSpeech';
 import { chooseOpen } from '../../reels';
 import { setSettings, useSettings } from '../../settings';
 import { askAgain, openModels, speechMessage, startSpeech, useSpeechFailure, useWaitingSpeech } from '../../speech';
@@ -251,8 +254,14 @@ function WordsTab({
   const waiting = useWaitingSpeech((s) => !!s.request && !s.request.captions);
   if (download.running && waiting) return <WaitingForModel what="Transcribing starts" onChange={() => openModels('Transcript')} />;
   if (error) return <Note text={error} />;
+  const words = !!view?.words.length;
   if (!view) return <ActivityIndicator color={color.muted} style={styles.loading} />;
-  const recognition = running ? <SpeechProgress job={running} /> : failure && <Note text={failure} />;
+  const recognition = running ? <SpeechProgress job={running} /> : (
+    <>
+      {failure && <SpeechFailure kind="transcribe" />}
+      {words && <OnlineWords />}
+    </>
+  );
   if (view.words.length === 0 && view.cuts.length === 0)
     return (
       <Start project={project} view={view} running={!!running}>
@@ -263,6 +272,18 @@ function WordsTab({
     <WordsEditor project={project} view={view} stale={stale} running={!!running}>
       {recognition}
     </WordsEditor>
+  );
+}
+
+/** Beside the words: what ElevenLabs charges for clips not transcribed yet, or an offer of it where this phone got many wrong. */
+function OnlineWords() {
+  const online = useOnlineLook();
+  const again = () => transcribe(true);
+  return (
+    <>
+      <OnlineOffer look={online} again={again} />
+      {!!online && online.again.durationUs > 0 && <OnlinePrice look={online} again={again} />}
+    </>
   );
 }
 
@@ -305,6 +326,8 @@ const untranscribed = (project: Project, view: TranscriptView) =>
 /** Without words yet: the language, the model and Transcribe. */
 function Start({ project, view, running, children }: { project: Project; view: TranscriptView; running: boolean; children: ReactNode }) {
   const { speechModel, speechLanguage } = useSettings();
+  const online = useOnlineLook();
+  const job = useEngine(speechJob);
   const lost = view.unavailable.filter((u) => u.kind !== 'changed');
   const stuck = view.untranscribed.length > 0 && view.untranscribed.every((id) => lost.some((u) => u.assetId === id));
   const blocker = speechBlocker(project);
@@ -312,10 +335,12 @@ function Start({ project, view, running, children }: { project: Project; view: T
   return (
     <View style={styles.start}>
       <Option label="Spoken language" value={languageName(speechLanguage)} onPress={() => chooseLanguage()} />
-      <Option label="Recognition" value={choiceLabel(speechModel)} onPress={() => openModels('Transcript')} />
+      <Option label="Recognition" value={choiceLabel(online?.on ? ELEVENLABS : speechModel)} onPress={() => openModels('Transcript')} />
+      {!running && !blocker && <OnlineOffer look={online} again={() => transcribe(true)} />}
       <Missing project={project} view={view} running={running} first />
       {children}
       {silent && !running && <Note text="No words were recognised." />}
+      {!blocker && <OnlinePrice look={online} job={job} again={silent ? () => transcribe(true) : undefined} />}
       {!running && (
         <Button
           label={silent ? 'Transcribe again' : 'Transcribe'}

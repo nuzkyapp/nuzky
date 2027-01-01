@@ -42,12 +42,14 @@ import {
   useModels,
 } from '../../src/models';
 import { startIntro } from '../../src/intro';
+import { useOnlineLook } from '../../src/onlineSpeech';
 import { setSettings, useOnline, useSettings } from '../../src/settings';
 import type { StorageUsage } from '../../src/types';
 import { color, font } from '../../src/theme';
 import { Group, Row, ScreenTitle, megabytes } from '../../src/ui';
 import { useUnread } from '../../src/whatsNew';
 import { RESOLUTIONS } from '../../../src/lib/exportOptions';
+import { ELEVENLABS } from '../../../src/lib/onlineWords';
 import type { StyleSettings } from '../../../src/lib/types';
 
 const QUALITIES = [{ id: null, label: 'As in project' }, ...RESOLUTIONS];
@@ -103,8 +105,9 @@ export default function Settings() {
     showActionSheet({ options: [...labels, 'Cancel'], cancelButtonIndex: labels.length }, pick);
   };
 
+  const elsewhere = useOnlineLook()?.on;
   const installed = modelReady(speech, settings.speechModel, settings.exactTiming);
-  const modelValue = installed
+  const modelValue = elsewhere ? choiceLabel(ELEVENLABS) : installed
     ? `${choiceLabel(settings.speechModel)} · ${megabytes(choiceBytes(speech, settings.speechModel, settings.exactTiming))}`
     : 'Not downloaded';
 

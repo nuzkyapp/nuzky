@@ -50,7 +50,7 @@ When the user names a word to stand out (a product's name, "zdarma"), mark it by
 
 Correcting a caption word for word (as many words as before) keeps its highlight; adding or removing words turns it off. A correction longer than max_words ("Vzal bys ji?") is split over consecutive captions; correct_words updates all of them, unless one was deleted, moved or edited by hand: then it changes none and lists them in `captions_kept`, so tell the user and run build_captions again only if they want the new word there over their own caption edits.
 
-When a transcript has many wrong words, or the user asks about the models, `list_speech_models` says which model hears the language better. The user picks it in Settings › Models; `transcribe` again with `asset_ids` and that `model` only when they want it.
+When a transcript has many wrong words, or the user asks about the models, `list_speech_models` says which model hears the language better. The user picks it in Settings › Models; `transcribe` again with `asset_ids` and that `model` only when they want it. Where no model on the device is good in the language, as often on a phone or a computer without a strong graphics card, the user's ElevenLabs account recognises it far better: `transcribe` with `model: "elevenlabs"`, only when they ask for it or chose it in the app. It gets the sound of the files, never the picture, and charges the user, so PRICE_UNCONFIRMED comes first: say what it gets and the price, ask, and pass `price_agreed` once they agree. ELEVENLABS_NOT_CONNECTED: they connect the account in Settings › AI. A file it recognised once costs nothing again.
 
 ## Bring cuts back and choose another take
 

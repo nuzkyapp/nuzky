@@ -20,12 +20,15 @@ import {
 } from "../../lib/speech";
 import { CUT_KINDS, CUT_LEVEL_NAMES, PAUSE_SPEEDS, count, cutCount, cutsText, missingClips, noPauses, removablePauses, retakeParts, speechBlocker, tokenCounts, tokenize, type Token } from "../../lib/transcript";
 import { captionWordsIn } from "../../lib/keywords";
+import { useOnlineLook } from "../../lib/onlineSpeech";
+import { about } from "../../lib/onlineWords";
 import { useEditor } from "../../lib/store";
 import { formatDuration } from "../../lib/time";
 import type { Clip, Project, Tightness, TranscriptCutView, TranscriptView, UnavailableKind } from "../../lib/types";
 import { Button, Checkbox, IconButton, Menu, RangeInput, Segmented, type MenuEntry } from "../ui";
 import { pickAndRelink } from "./assets";
 import { JobError, SpeechFields, SpeechJobCard, useSpeechJobs } from "./SpeechControls";
+import { OnlineOffer, OnlinePrice } from "./OnlineSpeech";
 import { HeardText, useHeardWords } from "./HeardText";
 import { TranscriptText } from "./TranscriptText";
 import { SuggestZoomsButton, ZoomBar, useZoomSuggestions } from "./TranscriptZooms";
@@ -322,6 +325,9 @@ export function TranscriptTab() {
   const preparing = useEditor((s) => Object.entries(s.jobs).some(([id, j]) => id.startsWith("audio:") && j.status === "running"));
   const retakesBlocker = tightBlocker ?? (preparing ? "Wait until the sound is prepared" : view?.roughCutError) ?? null;
   const busy = !!running;
+  const online = useOnlineLook();
+  const again = () => void startSpeech(null, true);
+  const price = online?.on && online.again.durationUs > 0 ? `. ${about(online.again.price)} on ElevenLabs` : "";
   const chaptersOpen = useChapters((s) => s.open);
   const heard = useHeardWords();
   const zooms = useZoomSuggestions(view);
@@ -361,7 +367,9 @@ export function TranscriptTab() {
       <div className="flex min-h-0 flex-1 flex-col">
         <div className={`flex flex-col gap-3.5 overflow-y-auto p-3.5 ${reading ? "shrink-0 [@media(max-height:820px)]:shrink" : ""} ${reading || chaptersOpen ? "above-another" : ""}`}>
           <p className="text-[12px] text-muted">Transcribe the timeline, then cut the video by deleting words.</p>
-          <SpeechFields disabled={busy} />
+          <SpeechFields disabled={busy} online={online} />
+          <OnlinePrice look={online} again={again} job={running} />
+          {!busy && !blocker && <OnlineOffer look={online} again={again} />}
           {running ? (
             <SpeechJobCard job={running} />
           ) : (
@@ -396,7 +404,7 @@ export function TranscriptTab() {
           <span className="tabular flex-1 whitespace-nowrap text-[12px] text-muted">{view.words.length} word{view.words.length === 1 ? "" : "s"}</span>
           <ChaptersButton />
           <SaveTranscriptButton />
-          <IconButton label={blocker ?? (busy ? "Wait for speech recognition to finish" : "Transcribe again")} className="h-6 w-6" disabled={!!blocker || busy} onClick={() => startSpeech(null, true)} data-transcribe>
+          <IconButton label={blocker ?? (busy ? "Wait for speech recognition to finish" : `Transcribe again${price}`)} className="h-6 w-6" disabled={!!blocker || busy} onClick={again} data-transcribe>
             <RefreshCw size={13} />
           </IconButton>
         </div>
@@ -416,6 +424,8 @@ export function TranscriptTab() {
             </Button>
           </div>
         )}
+        {!!price && <OnlinePrice look={online} again={again} job={running} />}
+        {!busy && <OnlineOffer look={online} again={again} />}
         {running && <SpeechJobCard job={running} />}
         <CutSettings
           view={view}

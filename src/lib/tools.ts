@@ -6,11 +6,12 @@ import { captionsOf, counted, musicClipOf, zoomedClips } from "./projectStatus";
 import { showInspector } from "./dock";
 import { openDub } from "./dub";
 import { FORMATS, canvasSize, canvasUnit, formatLabel } from "./presets";
+import { about } from "./onlineWords";
 import { useReframe, reframe, whyNotReframe } from "./reframe";
 import { captionLook, cleanupSummary, knownTranscriptView, startSpeech } from "./speech";
 import { speechBlocker } from "./transcript";
 import { lockWhy, openLibrary, openRecap, undoAction, useEditor, type PanelTab } from "./store";
-import type { BeatPlans, JobEvent, Project, RecapInfo, TranscriptView, VisionModels } from "./types";
+import type { BeatPlans, JobEvent, OnlineSpeech, Project, RecapInfo, TranscriptView, VisionModels } from "./types";
 import { stopFindingZooms, suggestZooms, useZooms } from "./zooms";
 
 export type ToolId = "cleanup" | "captions" | "dub" | "zooms" | "beat" | "reframe" | "recap";
@@ -95,6 +96,8 @@ export interface ToolInputs {
   viewError: string | null;
   /** MB recognition still has to download. */
   speechMissingMb: number | null;
+  /** What ElevenLabs would charge now, when it recognises speech. */
+  online: OnlineSpeech | null;
   zoomsFound: number | null;
   findingZooms: { progress: number } | null;
   beats: { plans: BeatPlans | undefined; error: string | undefined };
@@ -108,6 +111,8 @@ const running = (jobs: Record<string, JobEvent>, test: (j: JobEvent) => boolean)
 const speechJob = (jobs: Record<string, JobEvent>) => running(jobs, (j) => j.kind === "transcript" || j.kind === "captions");
 const stop = (label: string, id: string) => ({ label, run: () => void api.cancelJob(id) });
 const jobOf = (j: JobEvent, text: string, label: string): ToolJob => ({ text: j.phase ?? text, progress: j.progress, stop: stop(label, j.id) });
+
+const onlinePrice = ({ online }: ToolInputs) => (online?.on ? (online.missing.durationUs > 0 ? ` · ElevenLabs, ${about(online.missing.price).toLowerCase()}` : "") : null);
 
 function cleanup(x: ToolInputs): ToolState {
   const blocker = speechBlocker(x.project);
@@ -130,10 +135,10 @@ function cleanup(x: ToolInputs): ToolState {
   if (!view) return { line: muted("Checking…"), job: null, action: review };
   if (view.unavailable.length > 0) return { line: muted(view.unavailable[0].reason), job: null, action: { label: "Open", name: "Open Transcript", title: "Open Transcript", why: null, anytime: true, run: () => openPlace("transcript") } };
   if (view.untranscribed.length > 0) {
-    const download = x.speechMissingMb ? ` · needs ${x.speechMissingMb}\u00a0MB` : "";
+    const download = onlinePrice(x) ?? (x.speechMissingMb ? ` · needs ${x.speechMissingMb}\u00a0MB` : "");
     return { line: muted((view.words.length ? "Partly transcribed" : "Not transcribed") + download), job: null, action: transcribe(job ? BUSY : null, view) };
   }
-  if (view.words.length === 0) return { line: muted("No words recognised"), job: null, action: transcribe(job ? BUSY : null, view) };
+  if (view.words.length === 0) return { line: muted(`No words recognised${x.online?.on && x.online.again.durationUs > 0 ? ` · ElevenLabs, ${about(x.online.again.price).toLowerCase()}` : ""}`), job: null, action: transcribe(job ? BUSY : null, view) };
   const found = cleanupSummary(view, view.pauses.length);
   return found ? { line: muted(`${found[0].toUpperCase()}${found.slice(1)} found`), job: null, action: review } : { line: { text: "Nothing left to cut", tone: "ok" }, job: null, action: review };
 }
@@ -152,7 +157,7 @@ function captions(x: ToolInputs): ToolState {
   const why = blocker ?? (job ? BUSY : null);
   const unit = canvasUnit(x.project.canvas);
   return {
-    line: muted(blocker ? NEEDS_SOUND : "No captions yet"),
+    line: muted(blocker ? NEEDS_SOUND : `No captions yet${onlinePrice(x) ?? ""}`),
     job: null,
     action: { label: "Generate", name: "Generate captions", title: "Caption the whole video in the style picked in Captions", why, run: () => void startSpeech(captionLook(null, unit), false, null) },
   };
@@ -272,6 +277,7 @@ function inputsNow(): ToolInputs | null {
     view,
     viewError: null,
     speechMissingMb: null,
+    online: null,
     zoomsFound: found && view && found.key === view.key ? found.zooms.length : null,
     findingZooms: finding ? { progress: (finding.job && jobs[finding.job]?.progress) || 0 } : null,
     beats: { plans: music ? beats.plans[music.clipId] : undefined, error: music ? beats.errors[music.clipId] : undefined },

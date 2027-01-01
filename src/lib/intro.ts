@@ -11,6 +11,7 @@ import { cutPauses, heardAll, pausesIn, useNextMove, wholeLength, type Pause } f
 import { pickFiles } from "./pick";
 import { CAPTION_STYLES, canvasSize, canvasUnit, sameRatio, scaleStyle } from "./presets";
 import { openPhone, useRemote } from "./remote";
+import { lookOnline } from "./onlineSpeech";
 import { captionLook, startSpeech, useSpeech } from "./speech";
 import { aiLocked, canSplitClip, currentEpoch, deleteSide, isSpeechCaptionTrack, mainClips, openLibrary, presetOver, projectDuration, sendPreview, splitAtPlayhead, useEditor } from "./store";
 import { stored } from "./stored";
@@ -64,6 +65,8 @@ interface Intro extends Kept {
   words: Words;
   /** What is left to download for the words, in MB, as it was when they were asked for. */
   downloadMb: number;
+  /** ElevenLabs writes the words down. */
+  online: boolean;
   /** The captions the words would get, with the revision they are for. */
   captions: { epoch: string; list: CaptionGhost[] } | null;
   /** The style the captions are drawn in, and whether the person chose it. */
@@ -113,6 +116,7 @@ const FRESH = {
   stylesIn: false,
   words: { state: "off" },
   downloadMb: 0,
+  online: false,
   captions: null,
   style: INTRO_STYLES[0].name,
   chosen: false,
@@ -664,10 +668,10 @@ async function findWords(again = false) {
   if (speechBlocker(snap.project)) return useIntro.setState({ words: { state: "none" } });
   useIntro.setState({ words: { state: "working" } });
   const { model, language } = useSpeech.getState();
-  const setup = await api.speechSetup(language).catch(() => null);
+  const [setup, look] = await Promise.all([api.speechSetup(language).catch(() => null), lookOnline()]);
   if (!here()) return;
-  const missing = (setup?.models.find((m) => m.id === (setup.picked ?? setup.automatic ?? model))?.missingMb ?? 0) + (setup?.voiceDetectorMissingMb ?? 0);
-  useIntro.setState({ downloadMb: missing });
+  const missing = look?.on ? 0 : (setup?.models.find((m) => m.id === (setup.picked ?? setup.automatic ?? model))?.missingMb ?? 0) + (setup?.voiceDetectorMissingMb ?? 0);
+  useIntro.setState({ downloadMb: missing, online: !!look?.on });
   wordsJob = await startSpeech(null);
   if (!here()) return;
   if (!wordsJob) useIntro.setState({ words: { state: "failed", message: "", downloading: false } });

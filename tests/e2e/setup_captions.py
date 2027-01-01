@@ -121,14 +121,14 @@ def setup_captions(r):
 def run(r):
     d = open_setup(r, first_start=True)
     if not r.check('Get set up opens on Captions model with three models', d and d['panel'] == 'Captions model'
-                   and [c['lines'][0] for c in d['cards']] == ['Fast', 'Balanced', 'Most accurate'], d):
+                   and [c['lines'][0] for c in d['cards']] == ['Fast', 'Balanced', 'Most accurate', 'ElevenLabs'], d):
         return
     r.check('opening puts the focus on the step in the rail, not on Download or Skip', d['focus'] == 'tab', d['focus'])
     r.check('the spoken language starts as Detect automatically, which goes with Czech, the system language, when unsure',
             d['language'] == 'auto' and "goes with Czech when it can't tell" in d['text'], d)
-    sizes = [next((l for l in c['lines'] if l.endswith(' MB')), None) for c in d['cards']]
+    sizes = [next((l for l in c['lines'] if l.endswith(' MB')), None) for c in d['cards'] if c['id'] != 'elevenlabs']
     r.check('each model shows the size of its file and that it is not downloaded', sizes == ['141 MB', f'{mb(SMALL)} MB', f'{mb(TURBO)} MB']
-            and all('Not downloaded' in c['lines'] for c in d['cards']), d['cards'])
+            and all('Not downloaded' in c['lines'] for c in d['cards'] if c['id'] != 'elevenlabs'), d['cards'])
     gpu = json.loads(r.s.call(SETUP, 'cs')['value'])['gpu']
     recommended = 'large-v3-turbo-q5_0' if gpu else 'small'
     marked = [c['id'] for c in d['cards'] if 'Recommended' in c['lines']]

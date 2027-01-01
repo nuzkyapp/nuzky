@@ -6,15 +6,18 @@ use std::path::Path;
 use anyhow::{Error, Result, bail};
 use nuzky_analysis::{ALIGN_MODELS, VAD_MODEL, align_model, models_dir};
 use nuzky_core::broll;
+use nuzky_core::online_speech as online;
 use nuzky_core::speech::{self, CaptionRequest, PHRASE_MAX_WORDS, SpeechRequest};
 use nuzky_core::transcript::{self, PauseSpeed, Target};
 use nuzky_engine::edit::{CaptionPreset, caption_preset};
 use nuzky_mcp::glossary;
+use nuzky_mcp::online_speech;
 use nuzky_mcp::speech_models;
 use nuzky_mcp::transcript::{
     MODELS, Tightness, Timing, VAD_INTEGRITY, cut_level, heard_assets, missing_model_bytes, model_path,
 };
 use nuzky_session::host::Host;
+use nuzky_session::transcripts::TranscriptStore;
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -33,6 +36,10 @@ fn free(method: &str, args: &Args) -> Option<Result<Value>> {
         "renameName" => {
             args.text("from").and_then(|from| args.text("to").and_then(|to| names(glossary::rename(&from, &to))))
         }
+        "setOnlineSpeech" => {
+            let keep = if args.flag("on") { online_speech::agree() } else { online_speech::turn_off() };
+            keep.map(|()| Value::Null)
+        }
         "deleteName" => args.text("name").and_then(|name| names(glossary::remove(&name))),
         _ => return None,
     })
@@ -42,6 +49,7 @@ fn app(method: &str, args: &Args, app: &mut App) -> Option<Result<Value>> {
     Some(match method {
         "downloadModels" => download(args),
         "removeSpeechModel" => remove(args, app),
+        "onlineSpeech" => look_online(args, app),
         _ => return None,
     })
 }
@@ -136,6 +144,24 @@ fn remove(args: &Args, app: &App) -> Result<Value> {
     Ok(models(language(args)))
 }
 
+/// Whether ElevenLabs recognises speech, what it would charge for the speech of the open project or of `clipIds` in it,
+/// and whether this phone falls short in the language with `model`.
+fn look_online(args: &Args, app: &App) -> Result<Value> {
+    let (model, clip_ids) = (args.text("model")?, args.read::<Option<Vec<String>>>("clipIds")?);
+    let (language, host) = (language(args).to_owned(), app.open.as_ref().map(|open| open.host.clone()));
+    jobs::spawn("reading", move |_, _| {
+        let asked = (model.as_str(), language.as_str());
+        let look = match &host {
+            Some(host) => {
+                let project = host.session.state()?.project;
+                online::look(Some(&project), &host.transcripts, asked, clip_ids.as_deref())
+            }
+            None => online::look(None, &TranscriptStore::open()?, asked, None),
+        };
+        Ok(json!(look?))
+    })
+}
+
 /// Captions in `look`, whose sizes are the canvas's, or else in the built-in style `preset`: up to `maxWords` words
 /// each like the computer's Generate, whole phrases with 0, what suits the video without it; over the clips `clipIds` alone when given.
 fn caption_request(args: &Args, open: &Open) -> Result<CaptionRequest> {
@@ -177,7 +203,8 @@ fn recognise(args: &Args, open: &Open, cache: &Path, captions: Option<CaptionReq
     speech::check_request(&request).map_err(Error::msg)?;
     let store = open.host.transcripts.clone();
     let assets = request.assets(open.project()?).map_err(Error::msg)?;
-    let ready = model_path(&request.model).is_file() && models_dir().join(VAD_MODEL).is_file();
+    let ready =
+        online::asked(&request) || (model_path(&request.model).is_file() && models_dir().join(VAD_MODEL).is_file());
     if !ready && !request.unheard(&store, assets.clone()).is_empty() {
         bail!("MODEL_MISSING: Download the captions model first.");
     }

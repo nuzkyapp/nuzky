@@ -9,6 +9,7 @@ import { onFacesJob } from "./lib/faces";
 import { onReframeJob } from "./lib/reframe";
 import { loadOwnSetup, OWN_DOWNLOAD, onOwnDownload, onOwnVoiceJob } from "./lib/ownVoice";
 import { onDubJob } from "./lib/dub";
+import { STOPPED, isCharged } from "./lib/onlineWords";
 import { onSpeechJob, onVoiceJob } from "./lib/readAloud";
 import { onSplitSoundJob } from "./lib/splitSound";
 import { onFollowJob } from "./lib/follow";
@@ -21,6 +22,7 @@ import { currentEpoch, leftBehind, PLUGIN_RUN, runningExports, runWasDiscarded, 
 import { formatDuration } from "./lib/time";
 import { MOVES_SOURCE, RESTS_IN_COVER, RESTS_IN_FULL, RESTS_IN_INTRO, WORKS_IN_LOOKS, WORKS_IN_REELS, isClipboard, runAction } from "./lib/actions";
 import type { Asset, HeardWords, JobEvent, ProjectSummary, Snapshot, ModelQuestion, Transport } from "./lib/types";
+import { accountPage } from "./components/WebPage";
 import { AGENT_VISION_MODELS } from "./components/ModelQuestionDialog";
 import { showsVisionDownload } from "./components/setup/steps/VisionStep";
 import { useYoutube } from "./lib/youtube";
@@ -240,6 +242,7 @@ function toastSpeech(text: string) {
 function onJob(job: JobEvent) {
   if (leftBehind(job)) return;
   const { toast, exportOpen, exportJobId } = useEditor.getState();
+  const phase = useEditor.getState().jobs[job.id]?.phase;
   useEditor.setState({ jobs: { ...useEditor.getState().jobs, [job.id]: job } });
   if (job.kind === "cover" || job.kind === "vision-models") onCoverJob(job);
   // Stopped or failed, a recognition keeps no words of the file it was in.
@@ -270,11 +273,17 @@ function onJob(job: JobEvent) {
   // An effect the export gave up on is no longer only too slow for the preview.
   if (exported && job.status === "done" && job.message) void loadEffectIssues();
   // The panel shows the failure too, with Open logs folder. In another project the toast goes.
-  const retry = { label: "Try again", run: () => retrySpeech(job.id), valid: () => canRetrySpeech(job.id) };
+  const retry = accountPage(job.message) ?? { label: "Try again", run: () => retrySpeech(job.id), valid: () => canRetrySpeech(job.id) };
   if ((job.kind === "captions" || job.kind === "transcript") && job.status === "failed")
     void offerBetterModel(job.id, job.message ?? "").then((offered) => {
-      if (!offered) toast({ kind: "error", text: `${job.kind === "captions" ? "Captions" : "Transcript"} failed: ${plainError(job.message ?? "")}`, action: retry });
+      const shown = document.querySelector<HTMLElement>("[data-library-pane]")?.offsetParent && useEditor.getState().panelTab === (job.kind === "captions" ? "captions" : "transcript");
+      const told = shown && (accountPage(job.message) || job.message?.includes("ANSWER_LOST"));
+      if (!offered && !told) toast({ kind: "error", text: `${job.kind === "captions" ? "Captions" : "Transcript"} failed: ${plainError(job.message ?? "")}`, action: retry });
     });
+  if ((job.kind === "captions" || job.kind === "transcript") && job.status === "cancelled" && isCharged(phase)) {
+    toast({ kind: "info", text: STOPPED, sticky: true });
+    speechAdvice = useEditor.getState().toasts.at(-1)?.id ?? 0;
+  }
   if (job.kind === "transcript" && job.status === "done") toastSpeech(`Transcript ready: ${job.output ?? "words"}`);
   if (job.kind === "audio" && job.status === "failed") toast({ kind: "error", text: `${job.label} failed: ${plainError(job.message ?? "")}` });
   // Get set up's download finishes its step, also when the step was skipped or Get set up closed meanwhile.

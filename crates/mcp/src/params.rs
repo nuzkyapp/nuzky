@@ -623,8 +623,10 @@ pub struct ListSpeechModels {
 pub struct Transcribe {
     pub asset_ids: Option<Vec<String>>,
     pub language: Option<String>,
-    /// Id of an installed model from list_speech_models or absolute local .bin path. Defaults to the user's.
+    /// Id of an installed model from list_speech_models, absolute local .bin path, or "elevenlabs". Defaults to the user's.
     pub model: Option<String>,
+    /// true once the user agreed to the price in PRICE_UNCONFIRMED.
+    pub price_agreed: Option<bool>,
     /// Recognise again with the same model and language, which gives the same; only when the user asks for it.
     #[serde(default)]
     pub again: bool,

@@ -53,6 +53,8 @@ export type Settings = {
   /** The user chose that language; before Dec 2026 the phone's was kept as if they had. */
   speechLanguageChosen: boolean;
   exactTiming: boolean;
+  /** The languages in which the offer to transcribe with ElevenLabs was closed. */
+  onlineOffersClosed: string[];
   /** How many times faster pauses play instead of being cut; null cuts them. */
   pauseSpeed: number | null;
   /** Cut words stay in the transcript, struck through. */
@@ -123,6 +125,7 @@ const DEFAULTS: Settings = {
   speechLanguage: 'auto',
   speechLanguageChosen: false,
   exactTiming: true,
+  onlineOffersClosed: [],
   pauseSpeed: null,
   showCuts: true,
   exportResolution: null,

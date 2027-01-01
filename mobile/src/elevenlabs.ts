@@ -50,8 +50,4 @@ export async function loadVoices() {
   set({ voices });
 }
 
-/** A price in US dollars as the app says it before something is made: "About 1¢", "About $3.10". */
-export function about(dollars: number) {
-  const cents = Math.max(1, Math.ceil(dollars * 100 - 1e-6));
-  return cents < 100 ? `About ${cents}¢` : `About $${(cents / 100).toFixed(2)}`;
-}
+export { about } from '../../src/lib/onlineWords';

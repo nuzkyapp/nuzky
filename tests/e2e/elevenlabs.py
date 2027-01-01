@@ -2,7 +2,7 @@
 stays in the field with the reason and is not kept; a good one connects where the sound is described, whose words stay.
 The sound says what it costs, can be stopped, and once made shows first, plays and goes on the timeline. Out of credits, the
 form says so. An agent is told to ask who makes the sound while both can, and asks again before a dear one."""
-import base64, json, math, struct, subprocess, threading, time
+import base64, json, math, re, struct, subprocess, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from e2e.harness import FIXTURES, Bridge, flow, wait
@@ -34,12 +34,29 @@ def speech(text):
                           'character_end_times_seconds': [(i + 1) * step for i in range(len(text))]}}
 
 
+def scribed(sound, phrases):
+    """What ElevenLabs answers about `sound`: the phrases on its stretches of speech, their words sharing the time of each."""
+    told = subprocess.run(['ffmpeg', '-v', 'info', '-i', str(sound), '-af', 'silencedetect=noise=-35dB:d=0.6', '-f', 'null', '-'], capture_output=True, text=True).stderr
+    edges = [0.0, *(float(t) for t in re.findall(r'silence_(?:start|end): ([\d.]+)', told))]
+    words = []
+    for phrase, start, end in zip(phrases, edges[0::2], edges[1::2]):
+        parts = phrase.split()
+        step = (end - start) / sum(len(part) + 1 for part in parts)
+        for part in parts:
+            words += [{'text': part, 'type': 'word', 'start': start, 'end': start + len(part) * step, 'logprob': -0.05},
+                      {'text': ' ', 'type': 'spacing', 'start': start + len(part) * step, 'end': start + (len(part) + 1) * step, 'logprob': 0}]
+            start += (len(part) + 1) * step
+    return {'language_code': 'ces', 'language_probability': 0.99, 'text': ' '.join(phrases), 'words': words, 'transcription_id': 't1'}
+
+
 class Labs:
     def __init__(self, work):
         door = work / 'door.mp3'
         subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=frequency=330:duration=5', '-c:a', 'libmp3lame', str(door)], check=True)
         self.sound, self.seen, self.slow, self.credits = door.read_bytes(), [], 0, True
         self.work, self.sent, self.leaked, self.dubbed_at = work, [], False, 0
+        self.phrases, self.heard, self.refusal, self.wait, self.drop = [], [], None, threading.Event(), False
+        self.wait.set()
         dub = work / 'dub.flac'
         subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=frequency=550:duration=14.3', '-c:a', 'flac', str(dub)], check=True)
         self.dub = dub.read_bytes()
@@ -65,7 +82,7 @@ class Labs:
 
     def answer(self, request, body):
         path = request.path.split('?')[0]
-        form = path == '/v1/dubbing/project'
+        form = path in ('/v1/dubbing/project', '/v1/speech-to-text')
         self.seen.append((path, body if form else json.loads(body) if body else None))
         status, answer = 200, b''
         # The dub lies in storage, which must never see the key.
@@ -77,6 +94,17 @@ class Labs:
             status, answer = 400, {'detail': {'code': 'invalid_api_key', 'message': 'API key is invalid.'}}
         elif path == '/v1/user/subscription':
             answer = {'tier': 'creator', 'character_count': 58_800, 'character_limit': 100_000}
+        elif path == '/v1/speech-to-text':
+            if self.refusal:
+                status, answer = self.refusal[0], {'detail': {'code': self.refusal[1], 'message': 'No.'}}
+            else:
+                given = self.work / f'heard-{len(self.heard)}.flac'
+                given.write_bytes(body[body.index(b'fLaC'):body.rindex(b'\r\n--')])
+                self.heard.append((given, body[:body.index(b'fLaC')].decode()))
+                if self.drop:
+                    return request.connection.close()
+                self.wait.wait(60)
+                answer = scribed(given, self.phrases)
         elif form:
             given = self.work / 'sent.flac'
             given.write_bytes(body[body.index(b'fLaC'):body.rindex(b'\r\n--')])
@@ -356,3 +384,119 @@ def elevenlabs_dub(r):
     r.s.call('window.__nuzky.store.getState().undo()')
     r.check('one Undo removes the version', wait(lambda: r.s.run(PROJECT)['tracks'] == before['tracks'] and len(r.s.run(PROJECT)['timelines']) < 2, 10), r.s.run(PROJECT)['timelines'])
     r.check('no error toast', not r.errors(), r.errors())
+
+
+TAKE = [phrase for take, _, _, phrase in (line.split('\t') for line in (FIXTURES.parent / 'tests/e2e/reel_takes.tsv').read_text().splitlines()
+                                          if line and not line.startswith('#')) if take == '1']
+TAB = '[data-library-pane]'
+
+
+def transcript_setup(r):
+    setup(r)
+    r.labs.phrases = TAKE
+    r.env['NUZKY_TEST_SPEECH_CPU'] = '1'
+
+
+def speech_jobs(r, kind='transcript'):
+    return [j for j in r.state()['jobs'] if j['kind'] == kind]
+
+
+@flow('elevenlabs-transcript', 'A computer weak in Czech offers ElevenLabs for the transcript: why, what it gets and the price before, '
+      'nothing is sent until the user agrees, only the sound goes out and is paid once whatever happens, the words with their '
+      'fillers are cut and captioned as always, and an agent asks before it spends', before=transcript_setup)
+def elevenlabs_transcript(r):
+    labs = r.labs
+    resize(r, 1440, 900)
+    r.import_media(FIXTURES / 'reel-1.mp4')
+    r.add_clip('reel-1.mp4')
+    r.s.run("""const s = [...document.querySelectorAll('[role=tab]')].find((t) => t.textContent.trim() === 'Transcript'); s.click();""")
+    wait(lambda: r.s.run(f"return !!document.querySelector('{TAB} [data-transcribe]')"), 10)
+    r.s.run(f"""const s = document.querySelector('{TAB} select'); s.value = 'cs'; s.dispatchEvent(new Event('change', {{bubbles: true}}))""")
+    offer = wait(lambda: text(r, '[data-online-offer]'), 10)
+    r.check('a computer weak in Czech says so and offers ElevenLabs', offer and 'of 100 Czech words wrong' in offer and 'Use ElevenLabs' in offer, offer)
+    r.shot('transcript-offer')
+    r.s.run(PRESS, '[data-online-offer]', 'Use ElevenLabs')
+    wait(lambda: r.s.run("return !!document.querySelector('dialog[open] [data-elevenlabs-key]')"), 10)
+    r.shot('transcript-connect')
+    r.s.run(TYPE, 'dialog[open] [data-elevenlabs-key]', GOOD)
+    r.s.run(PRESS, 'dialog[open]', 'Connect')
+    wait(lambda: r.s.run("return !document.querySelector('dialog[open] [data-elevenlabs-key]')"), 10)
+    said = text(r, 'dialog[open]')
+    r.check('the dialog says what it gets, who pays and about how much', 'never the picture' in said and 'Your ElevenLabs account' in said and 'About 1¢' in said, said)
+    r.shot('transcript-dialog')
+    r.s.run(PRESS, 'dialog[open]', 'Cancel')
+    r.check('Cancel leaves it to this computer', wait(lambda: text(r, '[data-online-offer]'), 5) and not labs.heard)
+    r.s.run(PRESS, '[data-online-offer]', 'Use ElevenLabs')
+    wait(lambda: r.s.run("const b = document.querySelector('dialog[open] [data-online-agree]'); if (!b || b.getAttribute('aria-disabled') === 'true') return false; b.click(); return true"), 10)
+    price = wait(lambda: (t := text(r, f'{TAB} [data-online-price]')) and 'About 1¢' in t and t, 10)
+    r.check('from then on the price stands by the button, and still nothing was sent', price and not labs.heard, price)
+    r.shot('transcript-chosen')
+
+    go = lambda: wait(lambda: r.s.run(f"const b = document.querySelector('{TAB} [data-transcribe]'); if (!b || b.getAttribute('aria-disabled') === 'true') return false; b.click(); return true"), 10)
+    for refusal, words, button in [((403, 'insufficient_permissions'), 'may not transcribe', 'Open keys'), ((402, 'insufficient_credits'), 'too few credits left', 'Add credits'),
+                                   ((400, 'invalid_api_key'), "doesn't know this API key", 'Open keys')]:
+        labs.refusal = refusal
+        go()
+        alert = wait(lambda: (t := text(r, f'{TAB} [role=alert]')) and words in t and t, 20)
+        r.check(f'refused with {refusal[1]}, it says so with a way on', alert and button in alert, alert or text(r, TAB))
+        r.shot(f'transcript-{refusal[1]}')
+        r.s.run("window.__nuzky.store.setState({toasts: []})")
+    labs.refusal, labs.drop = None, True
+    go()
+    lost = wait(lambda: (t := text(r, f'{TAB} [role=alert]')) and 'its answer never came' in t and t, 20)
+    r.check('a connection lost after the sound was sent says it may be charged', lost, text(r, TAB))
+    r.shot('transcript-lost')
+    r.s.run("window.__nuzky.store.setState({toasts: []})")
+    labs.drop, before = False, len(labs.heard)
+
+    labs.wait.clear()
+    go()
+    wait(lambda: len(labs.heard) == before + 1 and 'ElevenLabs transcribes, about 1¢' in text(r, TAB), 20)
+    r.shot('transcript-running')
+    r.s.run(PRESS, TAB, 'Cancel')
+    r.check('Cancel ends the wait and says what is charged', wait(lambda: 'at no extra cost' in r.s.run("return document.body.innerText"), 10), text(r, TAB))
+    r.shot('transcript-stopped')
+    go()
+    time.sleep(1)
+    labs.wait.set()
+    view = "window.__nuzky.api.transcriptView(3, null).then((v) => JSON.stringify({words: v.words.map((w) => w.text), fillers: v.fillers, retakes: v.retakes}))"
+    read = lambda: json.loads(r.s.call(view)['value'])
+    words = wait(lambda: (v := read())['words'] and v, 30)
+    r.check('transcribing again brings the words without sending the sound again', words and len(labs.heard) == before + 1, [words, len(labs.heard)])
+    r.check('every word is there, the filler and the repeated attempts too', words['words'] == ' '.join(TAKE).split() and words['fillers'] == 1 and words['retakes'] == 2, words)
+    sound, form = labs.heard[-1]
+    about = subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'stream=codec_type,sample_rate,channels:format=duration', '-of', 'csv=p=0', str(sound)], capture_output=True, text=True).stdout.split()
+    source = float(subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', str(FIXTURES / 'reel-1.mp4')], capture_output=True, text=True).stdout)
+    r.check('only the sound went out, without the name of the file', about[0] == 'audio,16000,1' and abs(float(about[1]) - source) < 0.1 and 'reel' not in form, [about, source])
+    asked = dict(re.findall(r'name="(\w+)"\r\n\r\n(.*?)\r\n', form))
+    r.check('in Czech, with the fillers and the time of every word', asked == {'model_id': 'scribe_v3', 'timestamps_granularity': 'word', 'no_verbatim': 'false',
+            'tag_audio_events': 'false', 'diarize': 'false', 'language_code': 'cs'}, asked)
+    r.shot('transcript-words')
+
+    length = lambda: r.s.run("return window.__nuzky.store.getState().snap.project.tracks[0].clips.reduce((s, c) => s + c.durationUs, 0)")
+    whole = length()
+    wait(lambda: r.s.run("const b = document.querySelector('[data-remove-retakes]'); if (!b || b.getAttribute('aria-disabled') === 'true') return false; b.click(); return true"), 20)
+    r.check('Remove retakes and pauses cuts them', wait(lambda: length() < whole - 3_000_000, 10), [whole, length()])
+    left = ' '.join(read()['words'])
+    r.check('and keeps the last attempt', left == 'Dneska vám ukážu, jak natočit video za deset minut. nejdřív potřebujete dobrý mikrofon.', left)
+    r.shot('transcript-cut')
+    r.s.run("[...document.querySelectorAll('[role=tab]')].find((t) => t.textContent.trim() === 'Captions').click()")
+    wait(lambda: r.s.run("const b = document.querySelector('[data-generate-captions]'); if (!b) return false; b.click(); return true"), 10)
+    captions = wait(lambda: r.s.run("return window.__nuzky.store.getState().snap.project.tracks.filter((t) => t.kind === 'text').flatMap((t) => t.clips.map((c) => c.content.text)).join(' ')"), 30)
+    r.check('captions are made of the same words for nothing', captions and 'natočit' in captions and len(labs.heard) == before + 1, captions)
+    time.sleep(0.5)
+    r.shot('transcript-captions')
+
+    r.import_media(FIXTURES / 'reel-2.mp4')
+    r.add_clip('reel-2.mp4')
+    r.wait_saved()
+    bridge = Bridge(r, r.saved_project())
+    unasked = refused_with(bridge, 'transcribe', {})
+    r.check('an agent has to ask before it spends, also once the user chose ElevenLabs', 'PRICE_UNCONFIRMED' in unasked and len(labs.heard) == before + 1, unasked)
+    made = bridge.call('transcribe', {'price_agreed': True})
+    made = bridge.call('job', {'action': 'wait', 'job_id': made['job_id']})
+    r.check('and sends only the new file once they agreed', made['status'] == 'done' and len(labs.heard) == before + 2, made)
+    bridge.close()
+    r.s.call("window.__nuzky.api.elevenLabsDisconnect()")
+    off = json.loads(r.s.call("window.__nuzky.api.onlineSpeech('small', 'cs', null).then((s) => JSON.stringify(s))")['value'])
+    r.check('disconnecting the account takes the agreement back', not off['on'] and not off['agreed'] and not off['connected'], off)

@@ -33,8 +33,9 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::{
-    activity, chapters, compact, cuts, dub, findings, foresight, inputs, media, mix, pacing, params::*, phone,
-    read_aloud, reels, team_style::Whose, team_things, transcript, translate, video_map, vision_models, waveform,
+    activity, chapters, compact, cuts, dub, findings, foresight, inputs, media, mix, online_speech, pacing, params::*,
+    phone, read_aloud, reels, team_style::Whose, team_things, transcript, translate, video_map, vision_models,
+    waveform,
 };
 
 pub(crate) mod alone;
@@ -2483,7 +2484,7 @@ impl Backend {
         let project = self.media_project(&state.project);
         let mut assets = Vec::new();
         let mut skipped = Vec::new();
-        if let Some(ids) = args.asset_ids {
+        if let Some(ids) = args.asset_ids.clone() {
             for id in ids {
                 let asset = project.asset(&id).with_context(|| format!("UNKNOWN_ASSET: {id}"))?;
                 if !assets.iter().any(|a: &nuzky_engine::model::Asset| a.id == id) {
@@ -2499,6 +2500,9 @@ impl Backend {
                     Err(error) => skipped.push(json!({"asset_id": asset.id, "error": format!("{error:#}")})),
                 }
             }
+        }
+        if args.model.as_deref().map_or_else(online_speech::on, |model| model == online_speech::MODEL) {
+            return self.transcribe_online(assets, skipped, args, state);
         }
         let ask = args.model.is_none().then(transcript::ask_for_model).flatten();
         let speech = self.phone.as_ref().map(|phone| phone.speech);
@@ -2624,6 +2628,83 @@ impl Backend {
             if !unchanged.is_empty() {
                 result["unchanged"] = json!(unchanged);
                 result["note"] = json!(transcript::SAME_AGAIN);
+            }
+            Ok(result)
+        })
+    }
+
+    /// Recognises `assets` on the user's ElevenLabs account, once they agreed to what this costs; what was paid for before
+    /// needs no agreement.
+    fn transcribe_online(
+        &self,
+        mut assets: Vec<nuzky_engine::model::Asset>,
+        mut skipped: Vec<Value>,
+        args: Transcribe,
+        state: &SessionState,
+    ) -> Result<Value> {
+        let chosen = || match &self.phone {
+            Some(phone) => Some((phone.speech)().language),
+            None => crate::speech_models::picked_language(),
+        };
+        let named = args.language.clone();
+        let stays = |record: &nuzky_session::transcripts::Record| {
+            args.model.is_none()
+                && !args.again
+                && named.as_ref().is_none_or(|language| *language == record.language || language == "auto")
+        };
+        let language = args.language.or_else(chosen).unwrap_or_else(|| "auto".into());
+        nuzky_analysis::check_language(&language)?;
+        ensure!(
+            crate::elevenlabs::connected(),
+            "ELEVENLABS_NOT_CONNECTED: The user connects ElevenLabs in Settings, AI, or you name a model of list_speech_models."
+        );
+        assets.retain(|asset| {
+            let own = nuzky_engine::speech::speaks(asset) && asset.speech.is_none();
+            if !own {
+                skipped.push(json!({"asset_id": asset.id, "error": "NOT_A_RECORDING: library music, effects and text read aloud are never sent to be transcribed."}));
+            }
+            own
+        });
+        let store = self.host.transcripts.clone();
+        let mut unchanged = Vec::new();
+        assets.retain(|asset| match store.get(asset) {
+            Ok(Some(record)) if online_speech::made(&record, &language) || stays(&record) => {
+                unchanged.push(json!({"asset_id": asset.id, "words": record.words.len(), "language": record.language}));
+                false
+            }
+            _ => true,
+        });
+        if assets.is_empty() && !unchanged.is_empty() {
+            return Ok(json!({"status": "done", "unchanged": unchanged, "note": transcript::SAME_AGAIN}));
+        }
+        let cost = online_speech::cost(&store, &assets, &language);
+        ensure!(
+            args.price_agreed == Some(true) || cost.duration_us == 0,
+            "PRICE_UNCONFIRMED: ElevenLabs would get {:.1} minutes of the sound of the user's files and charge them {}. Say so, ask with suggest_options, and only when they agree call again with the same arguments and price_agreed true. To recognise it on this device, name a model of list_speech_models instead.",
+            cost.duration_us as f64 / 60e6,
+            online_speech::about(cost.price)
+        );
+        let cache = self.host.cache_dir.clone();
+        self.start_job(state, "transcription", move |cancel, progress| {
+            let total = assets.iter().map(|asset| asset.duration_us.max(1) as f64).sum::<f64>();
+            let (mut recognised, mut done) = (Vec::new(), 0.0);
+            for asset in assets {
+                let weight = asset.duration_us.max(1) as f64;
+                let fraction = |part: f32| Some(((done + weight * f64::from(part)) / total) as f32);
+                let record =
+                    online_speech::recognise(&store, &asset, &cache, &language, &cancel, &mut |stage| match stage {
+                        online_speech::Stage::Preparing(part) => progress.set("preparing_audio", fraction(part * 0.3)),
+                        online_speech::Stage::Sending(part) => progress.set("sending", fraction(0.3 + part * 0.4)),
+                        online_speech::Stage::Waiting => progress.set("transcribing", fraction(0.7)),
+                    })?;
+                done += weight;
+                recognised.push(json!({
+                    "asset_id": asset.id, "words": record.words.len(), "language": record.language, "word_times": "measured",
+                }));
+            }
+            let mut result = json!({"assets": recognised, "skipped": skipped});
+            if !unchanged.is_empty() {
+                result["unchanged"] = json!(unchanged);
             }
             Ok(result)
         })

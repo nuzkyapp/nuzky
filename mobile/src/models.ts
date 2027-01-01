@@ -1,6 +1,7 @@
 import { Alert } from 'react-native';
 import { create } from 'zustand';
 
+import { ELEVENLABS } from '../../src/lib/onlineWords';
 import { SPEECH_LANGUAGES } from '../../src/lib/transcript';
 import type { ExportModels } from '../../src/lib/types';
 import { showActionSheet } from './ActionSheet';
@@ -27,7 +28,7 @@ export const SPEECH_CHOICES = [
   { id: 'large-v3-turbo-q5_0', label: 'Most accurate', detail: 'Slower' },
 ];
 
-export const choiceLabel = (id: string) => SPEECH_CHOICES.find((c) => c.id === id)?.label ?? id;
+export const choiceLabel = (id: string) => (id === ELEVENLABS ? 'ElevenLabs' : (SPEECH_CHOICES.find((c) => c.id === id)?.label ?? id));
 
 /**
  * Keeps an answer about the models, unless another language was chosen meanwhile. Until the user picks a model, and on a
