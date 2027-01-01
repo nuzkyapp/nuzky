@@ -146,7 +146,7 @@ export const comparisons: Comparison[] = [
       },
       {
         label: "Ums, pauses and retakes",
-        nuzky: "One button cuts them for free. It misses some retakes and can cut words you wanted, so check the result. Finds filler words in English and Czech.",
+        nuzky: "One button cuts them for free. It misses some retakes and can cut words you wanted, so check the result. Cuts hesitation sounds in 9 languages.",
         rival: "AI tools cut them and use AI credits. Finds filler words in English only.",
       },
       {

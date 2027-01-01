@@ -11,7 +11,7 @@ use std::{
     ops::Range,
     path::Path,
     sync::{
-        Mutex,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{self, RecvTimeoutError},
     },
@@ -49,13 +49,15 @@ const MIN_SHARE_US: i64 = 100_000;
 const MAX_SHIFT_US: i64 = 1_500_000;
 /// Spans the model hears at once, each on all cores: one alone left most cores waiting between its matrix products.
 const HEARD_AT_ONCE: usize = 4;
+/// A model with more tokens than any one alphabet has knows many scripts.
+const MANY_TOKENS: usize = 1000;
 /// Phones hear one span after another as they are placed: each span heard at once holds its own working memory, about
 /// 100 MB with the Czech model.
 const HEAR_AHEAD: bool = !cfg!(any(target_os = "ios", target_os = "android"));
 
-/// A word timing model for one language, downloaded on first use.
+/// A word timing model, downloaded on first use.
 pub struct AlignModel {
-    pub language: &'static str,
+    pub languages: &'static [&'static str],
     /// What transcripts record as their alignment.
     pub id: &'static str,
     pub file: &'static str,
@@ -65,10 +67,12 @@ pub struct AlignModel {
 }
 
 /// GGUF conversions of Apache-2.0 wav2vec2 CTC models: comodoro/wav2vec2-xls-r-300m-cs-250 (the
-/// Czech model WhisperX aligns with), quantised to 8 bits, and facebook/wav2vec2-base-960h.
+/// Czech model WhisperX aligns with), quantised to 8 bits, and facebook/wav2vec2-base-960h; and for every other language
+/// Meta's Omnilingual ASR (omniASR-CTC-300M-v2, Apache-2.0), which times the two as well as their own models do
+/// (docs/research/2027-01-02-word-timing.md).
 pub const ALIGN_MODELS: &[AlignModel] = &[
     AlignModel {
-        language: "cs",
+        languages: &["cs"],
         id: "wav2vec2-xls-r-300m-cs-250-q8_0",
         file: "wav2vec2-xls-r-300m-cs-250-q8_0.gguf",
         url: "https://huggingface.co/cstr/wav2vec2-xls-r-300m-cs-250-GGUF/resolve/a264af811793d1f32a6ff3ce7de7ad9b2dcfdd40/wav2vec2-xls-r-300m-cs-250-q8_0.gguf",
@@ -76,23 +80,33 @@ pub const ALIGN_MODELS: &[AlignModel] = &[
         sha256: "bde0e0d90ae14c60ffea627ccdd7ba263ea6d4a3d27882476fce32a257914eb8",
     },
     AlignModel {
-        language: "en",
+        languages: &["en"],
         id: "wav2vec2-base-960h-f16",
         file: "wav2vec2-base-960h.gguf",
         url: "https://huggingface.co/cstr/wav2vec2-base-960h-GGUF/resolve/7c025ea07cffc65b211b360e5865dfe59df7e8af/wav2vec2-base-960h.gguf",
         size: 206_939_264,
         sha256: "298d900e715936118c1476a5b246ceda08c1942411d350f38ccb02da1eac3cf7",
     },
+    AlignModel {
+        languages: &["sk", "de", "pl", "es", "fr", "it", "uk"],
+        id: "omniasr-ctc-300m-v2-q8_0",
+        file: "omniasr-ctc-300m-v2-q8_0.gguf",
+        url: "https://huggingface.co/cstr/omniASR-CTC-300M-v2-GGUF/resolve/fc3e3765175be5aaf0c9e75ed25a7e8843ef04d5/omniasr-ctc-300m-v2-q8_0.gguf",
+        size: 359_805_216,
+        sha256: "36f46290efe5d34e4db3a7c58c7001734e90691a9540964aeffe29c303726c8f",
+    },
 ];
 
 /// The word timing model for `language`, if there is one.
 pub fn align_model(language: &str) -> Option<&'static AlignModel> {
-    ALIGN_MODELS.iter().find(|m| m.language == language)
+    ALIGN_MODELS.iter().find(|m| m.languages.contains(&language))
 }
 
 pub struct Aligner {
     model: Wav2Vec2,
     alphabet: Alphabet,
+    /// The tokens worth keeping of each stretch heard, None for all.
+    kept: Option<Arc<Vec<usize>>>,
 }
 
 /// What a word timing model heard of a transcript's spans while recognition went on, by the samples each span was
@@ -126,7 +140,8 @@ impl Aligner {
     pub fn load(path: &Path) -> Result<Self> {
         let model = Wav2Vec2::load(path)?;
         let alphabet = Alphabet::new(&model.tokens, model.blank)?;
-        Ok(Self { model, alphabet })
+        let kept = (model.tokens.len() > MANY_TOKENS).then(|| Arc::new(alphabet.european(&model.tokens)));
+        Ok(Self { model, alphabet, kept })
     }
 
     /// Moves `words` of 16 kHz mono `audio` to where the model hears them. Returns, for each word,
@@ -307,20 +322,23 @@ impl Aligner {
 
     fn greedy(&self, emissions: &Emissions, origin: i64) -> Vec<Word> {
         let mut words = Vec::new();
-        let mut previous = self.alphabet.blank;
+        let blank = emissions.column(self.alphabet.blank);
+        let separator = emissions.column(self.alphabet.separator);
+        let mut previous = blank;
         let mut word = Word { start_us: origin, end_us: origin, text: String::new(), probability: 1.0 };
         for frame in 0..emissions.frames {
             let row = emissions.row(frame);
-            let best = (0..row.len()).max_by(|&a, &b| row[a].total_cmp(&row[b])).unwrap();
-            if best != self.alphabet.blank && best != self.alphabet.separator {
+            let best = (0..row.len()).max_by(|&a, &b| row[a].total_cmp(&row[b]));
+            if best != blank && best != separator {
                 if word.text.is_empty() {
                     word.start_us = origin + frame as i64 * FRAME_US;
                 }
                 if best != previous {
-                    word.text.push_str(&self.model.tokens[best]);
+                    let heard = best.and_then(|best| emissions.token(best));
+                    word.text.push_str(heard.map_or("\u{fffd}", |token| &self.model.tokens[token]));
                 }
                 word.end_us = origin + (frame as i64 + 1) * FRAME_US;
-            } else if best == self.alphabet.separator && !word.text.is_empty() {
+            } else if best == separator && !word.text.is_empty() {
                 words.push(word.clone());
                 word.text.clear();
             }
@@ -335,38 +353,49 @@ impl Aligner {
     /// Log-probabilities, frames × tokens, of `audio`, computed in windows with context so a long
     /// stretch costs no more memory than one window.
     fn emissions(&self, audio: &[f32], cancelled: &dyn Fn() -> bool) -> Result<Emissions> {
-        let tokens = self.model.tokens.len();
+        let kept = self.kept.as_deref().map(Vec::as_slice);
+        let columns = kept.map_or(self.model.tokens.len(), |kept| kept.len() + 1);
+        let heard = |data: Vec<f32>| Emissions { frames: data.len() / columns, kept: self.kept.clone(), columns, data };
         if audio.len() <= WINDOW {
-            let data = self.model.log_probs(audio, cancelled)?;
-            return Ok(Emissions { frames: data.len() / tokens, tokens, data });
+            return Ok(heard(self.model.log_probs(audio, kept, cancelled)?));
         }
         let total = self.model.frames(audio.len());
         let keep = (WINDOW - 2 * CONTEXT) / STRIDE;
-        let mut data = Vec::with_capacity(total * tokens);
+        let mut data = Vec::with_capacity(total * columns);
         let mut frame = 0;
         while frame < total {
             // Window starts stay on the frame grid, so its frames continue the ones before.
             let start = (frame * STRIDE).saturating_sub(CONTEXT) / STRIDE * STRIDE;
             let end = ((frame + keep) * STRIDE + CONTEXT + RECEPTIVE).min(audio.len());
-            let window = self.model.log_probs(&audio[start..end], cancelled)?;
+            let window = self.model.log_probs(&audio[start..end], kept, cancelled)?;
             let offset = frame - start / STRIDE;
-            let take = keep.min(total - frame).min((window.len() / tokens).saturating_sub(offset));
+            let take = keep.min(total - frame).min((window.len() / columns).saturating_sub(offset));
             anyhow::ensure!(take > 0, "Word timing window ended early");
-            data.extend_from_slice(&window[offset * tokens..(offset + take) * tokens]);
+            data.extend_from_slice(&window[offset * columns..(offset + take) * columns]);
             frame += take;
         }
-        Ok(Emissions { frames: data.len() / tokens, tokens, data })
+        Ok(heard(data))
     }
 
     /// Start and end of each word in the stretch whose frames begin at `origin_us`, where the path
     /// measured it. None for words it could not spell or heard less surely than `least`, and for all words
     /// when the text and the sound disagree.
     fn place(&self, words: &[Word], emissions: &Emissions, origin_us: i64, least: f32) -> Vec<Option<(i64, i64)>> {
+        let column = |token| emissions.column(token).expect("the blank and the separator are always kept");
+        let separator = Label::Token(column(self.alphabet.separator));
         let mut labels = Vec::new();
         let mut owner = Vec::new();
         let mut spellable = Vec::with_capacity(words.len());
         for (i, word) in words.iter().enumerate() {
-            let spelling = self.alphabet.spell(&word.text);
+            let spelling = match self.alphabet.spell(&word.text) {
+                Spelling::Letters(ids) => {
+                    match ids.iter().map(|&id| emissions.column(id)).collect::<Option<Vec<_>>>() {
+                        Some(columns) => Spelling::Letters(columns),
+                        None => Spelling::Unknown(ids.len()),
+                    }
+                }
+                other => other,
+            };
             spellable.push(matches!(spelling, Spelling::Letters(_)));
             let letters = match spelling {
                 Spelling::Letters(ids) => ids.into_iter().map(Label::Token).collect::<Vec<_>>(),
@@ -374,14 +403,14 @@ impl Aligner {
                 Spelling::Silent => continue,
             };
             if !labels.is_empty() {
-                labels.push(Label::Token(self.alphabet.separator));
+                labels.push(separator);
                 owner.push(None);
             }
             owner.extend(std::iter::repeat_n(Some(i), letters.len()));
             labels.extend(letters);
         }
         let mut times = vec![None; words.len()];
-        let Some(path) = viterbi(emissions, &labels, self.alphabet.blank) else { return times };
+        let Some(path) = viterbi(emissions, &labels, column(self.alphabet.blank)) else { return times };
         if path.disagreement > MAX_DISAGREEMENT {
             return times;
         }
@@ -500,15 +529,29 @@ fn us_sample(us: i64) -> usize {
     (us.max(0) as i128 * RATE as i128 / 1_000_000) as usize
 }
 
+/// The log-probabilities of a model's tokens in every frame. Of a model that knows every script only some are kept, and
+/// the likeliest of the others in a last column, so a path still competes with what the model hears best.
 struct Emissions {
     frames: usize,
-    tokens: usize,
+    /// The tokens kept, in order; None for all of them.
+    kept: Option<Arc<Vec<usize>>>,
+    columns: usize,
     data: Vec<f32>,
 }
 
 impl Emissions {
     fn row(&self, t: usize) -> &[f32] {
-        &self.data[t * self.tokens..(t + 1) * self.tokens]
+        &self.data[t * self.columns..(t + 1) * self.columns]
+    }
+
+    /// The column of `token`, None when it was not kept.
+    fn column(&self, token: usize) -> Option<usize> {
+        self.kept.as_ref().map_or(Some(token), |kept| kept.binary_search(&token).ok())
+    }
+
+    /// The token of `column`, None for the last one of the others.
+    fn token(&self, column: usize) -> Option<usize> {
+        self.kept.as_ref().map_or(Some(column), |kept| kept.get(column).copied())
     }
 }
 
@@ -548,7 +591,8 @@ impl Alphabet {
         for (id, token) in tokens.iter().enumerate() {
             let mut chars = token.chars();
             match (chars.next(), chars.next()) {
-                (Some('|'), None) => separator = Some(id),
+                (Some(' '), None) => separator = Some(id),
+                (Some('|'), None) => separator = separator.or(Some(id)),
                 (Some(c), None) if id != blank && (c.is_alphabetic() || c == '\'') => {
                     letters.insert(c, id);
                 }
@@ -556,8 +600,20 @@ impl Alphabet {
             }
         }
         let separator = separator.ok_or_else(|| anyhow::anyhow!("Word timing model has no word separator"))?;
-        let upper = letters.keys().any(|c| c.is_uppercase());
+        let upper = !letters.keys().any(|c| c.is_lowercase());
         Ok(Self { letters, blank, separator, upper })
+    }
+
+    /// The blank, the separator and the letters of the European scripts, which every language with these timings writes.
+    fn european(&self, tokens: &[String]) -> Vec<usize> {
+        let european =
+            |c: char| c == '\'' || c.is_alphabetic() && (c < '\u{590}' || ('\u{1e00}'..'\u{2000}').contains(&c));
+        let letter = |token: &str| {
+            let mut chars = token.chars();
+            matches!((chars.next(), chars.next()), (Some(c), None) if european(c))
+        };
+        let kept = |id: &usize| *id == self.blank || *id == self.separator || letter(&tokens[*id]);
+        (0..tokens.len()).filter(kept).collect()
     }
 
     fn spell(&self, word: &str) -> Spelling {
@@ -698,7 +754,7 @@ mod tests {
         for (t, &k) in heard.iter().enumerate() {
             data[t * tokens + k] = 0.99f32.ln();
         }
-        Emissions { frames: heard.len(), tokens, data }
+        Emissions { frames: heard.len(), kept: None, columns: tokens, data }
     }
 
     #[test]

@@ -27,6 +27,9 @@ export const SPEECH_LANGUAGES: [string, string][] = [
 /** "English" for "en"; the code itself for a language Nuzky does not name. */
 export const languageName = (code: string) => SPEECH_LANGUAGES.find(([c]) => c === code)?.[1] ?? code;
 
+/** What a word the app only points at as a filler says. */
+export const MAYBE_FILLER = "May be a filler word";
+
 /** The model used and the better one a job names when it stopped with MODEL_WEAK; none for any other failure. */
 export const weakModels = (message: string) => [...(message.split("MODEL_WEAK: ")[1] ?? "").matchAll(/\(([\w.-]+)\)/g)].map((m) => m[1]);
 
@@ -135,7 +138,7 @@ export type TakeRef = { g: number; k: number };
 
 export type Token =
   /** `original` is what recognition wrote, when the word was corrected. */
-  | { kind: "word"; i: number; startUs: number; endUs: number; text: string; original?: string; take?: TakeRef }
+  | { kind: "word"; i: number; startUs: number; endUs: number; text: string; original?: string; maybeFiller?: boolean; take?: TakeRef }
   /** The part of a pause that removing it cuts; `i` is its place in the view's pauses. */
   | { kind: "pause"; i: number; startUs: number; endUs: number; gapUs: number; removesUs: number }
   /** Voice between words that recognition did not write; `i` is the word before it. */
@@ -173,7 +176,7 @@ export function tokenize(view: TranscriptView, cuts = false): Token[] {
       }),
     ),
   );
-  const words = view.words.map((w): Token => ({ kind: "word", i: w.i, startUs: w.startUs, endUs: w.endUs, text: w.text, original: w.original, take: wordTake.get(w.i) }));
+  const words = view.words.map((w): Token => ({ kind: "word", i: w.i, startUs: w.startUs, endUs: w.endUs, text: w.text, original: w.original, maybeFiller: w.maybeFiller, take: wordTake.get(w.i) }));
   const pauses = view.pauses.map((p, i): Token => ({ kind: "pause", i, ...p }));
   const hesitations = view.hesitations.map((h): Token => ({ kind: "hesitation", i: h.afterWord, startUs: h.startUs, endUs: h.endUs }));
   const sped = view.sped.map((p, i): Token => ({ kind: "sped", i, ...p }));

@@ -6,7 +6,7 @@ use nuzky_analysis::{
     scene_cuts, silences_cancellable, transcribe_by_region,
 };
 
-const USAGE: &str = "nuzky-analyze <media> <loudness|silences|scenes|still|beats|words|fillers> [--lang auto|cs|en] [--model path] [--vad-model path] [--cache path] [--names \"Nůžky, Claude Code\"]";
+const USAGE: &str = "nuzky-analyze <media> <loudness|silences|scenes|still|beats|words|fillers> [--lang auto|cs|en] [--model path] [--vad-model path] [--cache path] [--names \"Nůžky, Claude Code\"] [--timing-model path] [--transcript path]";
 
 enum Command {
     Loudness,
@@ -38,6 +38,8 @@ fn main() -> Result<()> {
     let mut vad = None;
     let mut cache = None;
     let mut names = Vec::new();
+    let mut timing = None;
+    let mut known = None;
     while let Some(arg) = args.next() {
         let value = args.next().with_context(|| format!("Missing value for {arg}"))?;
         match arg.as_str() {
@@ -45,12 +47,15 @@ fn main() -> Result<()> {
             "--model" => model = Some(PathBuf::from(value)),
             "--vad-model" => vad = Some(PathBuf::from(value)),
             "--cache" => cache = Some(PathBuf::from(value)),
+            "--transcript" => known = Some(PathBuf::from(value)),
+            "--timing-model" => timing = Some(PathBuf::from(value)),
             "--names" => names = value.split(',').map(|n| n.trim().to_owned()).filter(|n| !n.is_empty()).collect(),
             _ => bail!("Unknown argument: {arg}\n{USAGE}"),
         }
     }
     let asset = nuzky_engine::media::probe(&media, cache_id(&media)?).context("Probing media")?;
     let cache = cache.unwrap_or_else(|| std::env::temp_dir().join("nuzky-analysis"));
+    let known_times = known.is_some();
     let output = match command {
         Command::Loudness => {
             let program = program_loudness_cancellable(&asset, &cache, || false)?;
@@ -66,23 +71,34 @@ fn main() -> Result<()> {
         Command::Scenes => serde_json::to_value(scene_cuts(&asset, SceneParams::default())?)?,
         Command::Beats => serde_json::to_value(nuzky_analysis::beats_cancellable(&asset, &cache, || false)?)?,
         Command::Words | Command::Fillers => {
-            let model = model
-                .or_else(|| find_model("ggml-small.bin"))
-                .context("Pass --model with a local Whisper model path")?;
-            let vad = vad
-                .or_else(|| model.parent().map(|p| p.join(nuzky_analysis::VAD_MODEL)).filter(|p| p.is_file()))
-                .or_else(|| find_model(nuzky_analysis::VAD_MODEL))
-                .context("Pass --vad-model with a local Silero model path")?;
-            let (transcript, _) = transcribe_by_region(
-                AudioSource::Asset { asset: &asset, cache: &cache },
-                &model,
-                &vad,
-                language.as_str(),
-                &names,
-                || false,
-                |_| {},
-                |_, _| {},
-            )?;
+            let mut transcript = match known {
+                Some(path) => serde_json::from_slice(&std::fs::read(path)?).context("Reading the transcript")?,
+                None => {
+                    let model = model
+                        .or_else(|| find_model("ggml-small.bin"))
+                        .context("Pass --model with a local Whisper model path")?;
+                    let vad = vad
+                        .or_else(|| model.parent().map(|p| p.join(nuzky_analysis::VAD_MODEL)).filter(|p| p.is_file()))
+                        .or_else(|| find_model(nuzky_analysis::VAD_MODEL))
+                        .context("Pass --vad-model with a local Silero model path")?;
+                    transcribe_by_region(
+                        AudioSource::Asset { asset: &asset, cache: &cache },
+                        &model,
+                        &vad,
+                        language.as_str(),
+                        &names,
+                        || false,
+                        |_| {},
+                        |_, _| {},
+                    )?
+                    .0
+                }
+            };
+            if known_times || timing.is_some() {
+                let aligner = timing.map(|path| nuzky_analysis::Aligner::load(&path)).transpose()?;
+                let words = &mut transcript.words;
+                nuzky_analysis::align_to_sound(words, &asset, &cache, aligner.as_ref(), || false, |_| {})?;
+            }
             match command {
                 Command::Words => serde_json::to_value(transcript)?,
                 _ => serde_json::to_value(filler_words(&transcript, &language))?,

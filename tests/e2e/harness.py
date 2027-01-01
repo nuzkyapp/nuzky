@@ -1083,7 +1083,7 @@ def system_locale(r, name):
 
 
 # The word timing models recognition downloads on first use; linked so no flow reaches the network.
-ALIGN_MODELS = ('wav2vec2-xls-r-300m-cs-250-q8_0.gguf', 'wav2vec2-base-960h.gguf')
+ALIGN_MODELS = ('wav2vec2-xls-r-300m-cs-250-q8_0.gguf', 'wav2vec2-base-960h.gguf', 'omniasr-ctc-300m-v2-q8_0.gguf')
 
 
 def transcript_pool():

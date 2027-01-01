@@ -1851,10 +1851,12 @@ impl Backend {
                 .into_iter()
                 .map(|h| json!({"after_word": h.after_word, "start_us": h.start_us, "end_us": h.end_us}))
                 .collect();
-            let fillers = nuzky_analysis::retakes(&derived.words, &derived.languages).fillers;
-            return Ok(json!({"fillers": findings::fillers(&fillers),
+            let found = nuzky_analysis::retakes(&derived.words, &derived.languages);
+            return Ok(
+                json!({"fillers": findings::fillers(&found.fillers), "maybe_fillers": findings::fillers(&found.maybe),
                 "hesitations": hesitations, "time_basis": "timeline",
-                "transcript_key": transcript::word_key(&state.project, &derived.words)}));
+                "transcript_key": transcript::word_key(&state.project, &derived.words)}),
+            );
         }
         if matches!(args.kind, AnalysisKind::CoveredFaces) {
             return self.covered_faces(args, state);

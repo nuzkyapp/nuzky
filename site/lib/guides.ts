@@ -46,7 +46,7 @@ export const guides: Guide[] = [
       },
       {
         title: "Generate the captions",
-        text: "Choose 1, 2 or 3 words per caption, or whole phrases. Nuzky measures word timing in Czech and English and estimates it in other languages.",
+        text: "Choose 1, 2 or 3 words per caption, or whole phrases. Nuzky measures in the sound where each word starts and ends, in every language it captions.",
       },
       {
         title: "Fix and style them",
@@ -76,7 +76,7 @@ export const guides: Guide[] = [
       },
       {
         q: "Is my video uploaded to make the captions?",
-        a: "No. Nuzky downloads a speech model and a voice detector. For Czech and English it also downloads a word timing model. Your recording stays on your computer.",
+        a: "No. Nuzky downloads a speech model and a voice detector. It also downloads a word timing model. Your recording stays on your computer.",
       },
       {
         q: "What if it gets a word wrong?",
@@ -119,7 +119,7 @@ export const guides: Guide[] = [
     ],
     details: [
       "Keeps the best take of a sentence you said again: whole, without stumbles, then the latest. One click keeps another",
-      "Finds filler words in English and Czech, and hesitations like “eee” that the transcript didn't write, in any language",
+      "Finds hesitation sounds like “um”, “ähm” or “euh” in each language, and ones the transcript didn't write",
       "Long pauses shrink to the length you set, 0.5 s by default",
       "Two sentences that differ in a number or a “not” both stay",
       "Every cut keeps a little silence around the words, so no syllable gets clipped",
@@ -128,7 +128,7 @@ export const guides: Guide[] = [
     faq: [
       {
         q: "Which languages does it work in?",
-        a: "Retakes, hesitations and pauses are cut in every language Nuzky transcribes. Filler words are looked for in English and Czech, where a word like “um” can't mean something else.",
+        a: "Retakes, hesitations and pauses are cut in every language Nuzky transcribes. Each language has its own list of hesitation sounds, so a German “um”, which means “around”, stays. Words that only sometimes fill a sentence are cut in English and Czech and only pointed at in the others.",
       },
       {
         q: "Does it find every retake?",

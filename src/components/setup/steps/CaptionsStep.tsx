@@ -236,7 +236,7 @@ function Step({ manage }: { manage: boolean }) {
           label="Spoken language"
           hint={
             setup.language === "auto"
-              ? "Cuts between words are the most exact in Czech and English."
+              ? undefined
               : language === "auto"
                 ? `Nuzky hears what each video is spoken in, and goes with ${name} when it can't tell.`
                 : setup.wordTimingMb === null

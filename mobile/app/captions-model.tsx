@@ -177,8 +177,8 @@ export default function CaptionsModel() {
                 : timing
                   ? `Highlights each word as it's spoken · +${megabytes(timing.bytes)}`
                   : speechLanguage === 'auto'
-                    ? 'Downloads with the first video in Czech or English'
-                    : 'Only for Czech and English'
+                    ? 'Downloads with the first video'
+                    : `Not for ${languageName(speechLanguage)}`
             }
             disabled={running || (!timing && speechLanguage !== 'auto')}
             toggle={{
