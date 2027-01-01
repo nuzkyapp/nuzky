@@ -768,10 +768,11 @@ impl Scaler {
 /// layer of a project has a converter of its own. The preview's frames, at most 1280 px, stay on one thread: on eight
 /// they took the cores the preview renders on, and a frame took twice as long to render while playing. An 8-bit frame
 /// kept at its size goes through swscale's special converters, already fast, and on several threads the NV12 one garbled
-/// rows (FFmpeg 8.1); of those only the encoder's from RGBA gets threads. 10-bit ones have no special converter. The tests
-/// compare every kind that gets threads.
+/// rows (FFmpeg 8.1); of those only the encoder's from RGBA and a screen recording's from BGR0 get threads. 10-bit ones
+/// have no special converter. The tests compare every kind that gets threads.
 fn scaler_threads(src: Pixel, src_size: (u32, u32), (dst_w, dst_h): (u32, u32)) -> i64 {
-    let special = src_size == (dst_w, dst_h) && !matches!(src, Pixel::RGBA | Pixel::YUV420P10LE | Pixel::P010LE);
+    let special =
+        src_size == (dst_w, dst_h) && !matches!(src, Pixel::RGBA | Pixel::BGRZ | Pixel::YUV420P10LE | Pixel::P010LE);
     if u64::from(dst_w) * u64::from(dst_h) < 1920 * 1080 || special {
         return 1;
     }

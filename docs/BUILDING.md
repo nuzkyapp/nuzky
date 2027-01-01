@@ -310,7 +310,7 @@ npm run tauri dev
 
 Every PowerShell that builds or runs Nuzky needs the variables the setup script sets, so run it again in a new terminal. GitHub's Windows 2022 image already provides LLVM, CMake and MSVC. The setup script downloads a pinned BtbN month-end GPL shared build of FFmpeg. BtbN retains month-end assets for two years; renew this pin before September 2028. Do not replace it with a floating `latest` URL. For Whisper on the GPU it installs the LunarG Vulkan SDK with `copy_only=1` into the build dependencies, where it sets no environment variables and registers no layers; Windows lists it under the user's installed apps.
 
-The UI flows run on Windows too, with Python 3, `python -m pip install pillow numpy`, eSpeak NG (`winget install eSpeak-NG.eSpeak-NG`, its folder on `PATH`), which the style flows speak with, and the media from `scripts/fixtures.sh` (run it in Git Bash, or copy `tmp-test` from another machine): `python scripts/repro.py <flow>` in the PowerShell where the setup script ran. The app's window opens on the desktop, so run them where nobody works.
+The UI flows run on Windows too, with Python 3, `python -m pip install pillow numpy`, eSpeak NG (`winget install eSpeak-NG.eSpeak-NG`, its folder on `PATH`), which the style flows speak with, and the media from `scripts/fixtures.sh` (run it in Git Bash, or copy `tmp-test` from another machine): `python scripts/repro.py <flow>` in the PowerShell where the setup script ran. The app's window opens on the desktop, so run them where nobody works. `screen_recording` records that desktop and moves its pointer.
 
 ```powershell
 node scripts/build-bundles.mjs

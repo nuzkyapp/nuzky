@@ -1858,35 +1858,47 @@ mod tests {
     fn yuv_on_several_threads_is_the_one_pass_conversion() {
         init();
         let (w, h) = (1920, 1080);
-        let mut rgba = frame::Video::new(Pixel::RGBA, w, h);
-        let stride = rgba.stride(0);
-        // Noise, so a band edge that filtered or rounded chroma differently would show.
-        let mut seed = 1u32;
-        for row in rgba.data_mut(0).chunks_mut(stride) {
-            for byte in &mut row[..w as usize * 4] {
-                seed ^= seed << 13;
-                seed ^= seed >> 17;
-                seed ^= seed << 5;
-                *byte = seed as u8;
+        let recorded = Scaler::new(
+            (Pixel::BGRZ, w, h),
+            (Pixel::YUV420P, w, h),
+            scaling::Flags::BILINEAR,
+            [(ff::ffi::SWS_CS_DEFAULT, true), (ff::ffi::SWS_CS_ITU709, false)],
+        );
+        let exported = to_yuv(w, h, Pixel::YUV420P, false);
+        for (format, flags, threaded) in
+            [(Pixel::RGBA, scaling::Flags::BICUBIC, exported), (Pixel::BGRZ, scaling::Flags::BILINEAR, recorded)]
+        {
+            let mut rgba = frame::Video::new(format, w, h);
+            let stride = rgba.stride(0);
+            // Noise, so a band edge that filtered or rounded chroma differently would show.
+            let mut seed = 1u32;
+            for row in rgba.data_mut(0).chunks_mut(stride) {
+                for byte in &mut row[..w as usize * 4] {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    *byte = seed as u8;
+                }
             }
-        }
-        let mut one_pass =
-            scaling::Context::get(Pixel::RGBA, w, h, Pixel::YUV420P, w, h, scaling::Flags::BICUBIC).unwrap();
-        crate::media::set_sws_colorspace(&mut one_pass, ff::ffi::SWS_CS_DEFAULT, true, ff::ffi::SWS_CS_ITU709, false);
-        let mut expected = frame::Video::new(Pixel::YUV420P, w, h);
-        one_pass.run(&rgba, &mut expected).unwrap();
+            let mut one_pass = scaling::Context::get(format, w, h, Pixel::YUV420P, w, h, flags).unwrap();
+            let (from, to) = (ff::ffi::SWS_CS_DEFAULT, ff::ffi::SWS_CS_ITU709);
+            crate::media::set_sws_colorspace(&mut one_pass, from, true, to, false);
+            let mut expected = frame::Video::new(Pixel::YUV420P, w, h);
+            one_pass.run(&rgba, &mut expected).unwrap();
 
-        let mut to_yuv = to_yuv(w, h, Pixel::YUV420P, false).unwrap();
-        // A machine with one core converts on one thread; the pixels must match either way.
-        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-        assert!(to_yuv.threads() > 1 || cores == 1, "the conversion runs on {} thread", to_yuv.threads());
-        let mut got = frame::Video::new(Pixel::YUV420P, w, h);
-        to_yuv.run(&rgba, &mut got).unwrap();
-        for plane in 0..3 {
-            let width = got.plane_width(plane) as usize;
-            let row = |f: &frame::Video, y: usize| f.data(plane)[y * f.stride(plane)..][..width].to_vec();
-            let differ = (0..got.plane_height(plane) as usize).filter(|&y| row(&got, y) != row(&expected, y)).count();
-            assert_eq!(differ, 0, "{differ} rows of plane {plane} differ");
+            let mut to_yuv = threaded.unwrap();
+            // A machine with one core converts on one thread; the pixels must match either way.
+            let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+            assert!(to_yuv.threads() > 1 || cores == 1, "the conversion runs on {} thread", to_yuv.threads());
+            let mut got = frame::Video::new(Pixel::YUV420P, w, h);
+            to_yuv.run(&rgba, &mut got).unwrap();
+            for plane in 0..3 {
+                let width = got.plane_width(plane) as usize;
+                let row = |f: &frame::Video, y: usize| f.data(plane)[y * f.stride(plane)..][..width].to_vec();
+                let differ =
+                    (0..got.plane_height(plane) as usize).filter(|&y| row(&got, y) != row(&expected, y)).count();
+                assert_eq!(differ, 0, "{differ} rows of plane {plane} differ from {format:?}");
+            }
         }
     }
 

@@ -1,4 +1,4 @@
-import fcntl, json, subprocess, time
+import json, subprocess, time
 
 from e2e.harness import AI_EDITING, FIXTURES, Bridge, flow, link_models, press, wait
 from e2e.reel import truth
@@ -92,6 +92,8 @@ class HeldSound:
         files = sound_of(self.r, self.asset_id)
         if not files:
             raise RuntimeError(f'the sound of {self.asset_id} was not prepared')
+        import fcntl  # Windows, where other flows run, has none.
+        self.unlock = lambda lock: fcntl.flock(lock, fcntl.LOCK_UN)
         for path in files:
             path.unlink()
             lock = open(f'{path}.lock', 'a+')
@@ -101,7 +103,7 @@ class HeldSound:
 
     def release(self):
         for lock in self.locks:
-            fcntl.flock(lock, fcntl.LOCK_UN)
+            self.unlock(lock)
             lock.close()
         self.locks = []
 
