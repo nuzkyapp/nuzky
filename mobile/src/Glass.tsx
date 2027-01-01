@@ -30,7 +30,7 @@ export function Glass({ radius, tint, solid = color.panel, fill, shadow = glassS
     );
   }
   return (
-    <Host matchContents={fill ? { vertical: true } : true} style={[shape, style]}>
+    <Host matchContents={fill ? { vertical: true } : true} ignoreSafeArea="container" style={[shape, style]}>
       <ZStack
         modifiers={[
           glassEffect({ glass: { variant: 'clear', interactive: true, tint: tint ?? glassTint }, shape: 'roundedRectangle', cornerRadius: radius }),
