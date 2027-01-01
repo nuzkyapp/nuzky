@@ -127,7 +127,11 @@ export function VideoExport({ project, page, setPage }: PageProps) {
   const offers = useAnswer<Offers>('exportOffers', busy ? null : { name: fileName(project.name), epoch }).answer;
   const hdr = options.hdr === true && offers?.hdr === null;
   const asked = { ...options, hdr, srt: false, chapters: false };
-  const estimate = useAnswer<Estimate>('exportEstimate', { options: asked, epoch }).answer;
+  const { answer: estimate, asking } = useAnswer<Estimate>('exportEstimate', { options: asked, epoch });
+
+  const asksH264 = options.codec === 'h264' && options.encoder === 'hardware';
+  const onlyH264 = !hdr && !asksH264 && !asking && estimate?.codec === 'H.264';
+  const h264 = !hdr && (asksH264 || onlyH264);
 
   const noCaptions = !offers?.captions.length ? NO_CAPTIONS : null;
   const noChapters = !chapters?.chapters.length ? NO_CHAPTERS : (chapters.problem ?? null);
@@ -156,7 +160,7 @@ export function VideoExport({ project, page, setPage }: PageProps) {
       (i) => {
         if (i === 0) return choose({ preset: null });
         const picked = fitting[i - 1];
-        if (picked && picked.id !== options.preset) choose(presetOptions(picked.id, project.canvas));
+        if (picked && picked.id !== options.preset) choose({ ...presetOptions(picked.id, project.canvas), encoder: options.encoder });
       },
     );
   };
@@ -204,6 +208,24 @@ export function VideoExport({ project, page, setPage }: PageProps) {
               options={QUALITIES}
               value={options.quality}
               onChange={(quality) => choose({ quality })}
+              segmentStyle={segment}
+            />
+          }
+        />
+        <Row
+          label="Format"
+          detail={hdr ? 'HDR is always HEVC.' : onlyH264 ? 'This phone writes only H.264 at this size.' : h264 ? 'Plays on older computers and TVs. A larger file.' : undefined}
+          style={rowStyle}
+          right={
+            <Segmented
+              label="Format"
+              options={[
+                { value: 'hevc', label: 'HEVC' },
+                { value: 'h264', label: 'H.264' },
+              ]}
+              value={h264 ? 'h264' : 'hevc'}
+              disabled={hdr || onlyH264}
+              onChange={(to) => choose({ codec: 'h264', encoder: to === 'h264' ? 'hardware' : 'auto' })}
               segmentStyle={segment}
             />
           }

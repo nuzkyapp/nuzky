@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 use nuzky_engine::Project;
-use nuzky_engine::export::{ExportOptions, VideoCodec, export_fps, export_size, hardware_hevc};
+use nuzky_engine::export::{EncoderChoice, ExportOptions, VideoCodec, export_fps, export_size, hardware_hevc};
 
 use crate::sounds::Maker;
 use crate::transcript::Timing;
@@ -44,12 +44,16 @@ impl Phone {
     }
 }
 
-/// `options` as the phone's encoder writes them: HEVC where it opens, unless another format was asked for.
+/// `options` as the phone's encoder writes them: HEVC where it opens, unless another format was asked for, H.264 by
+/// naming its encoder too. That encoder is then taken without a try, as `Target::encoder` takes a phone's only one.
 pub fn in_hardware(project: &Project, options: ExportOptions) -> Result<ExportOptions> {
     let (width, height) = export_size(project, &options)?;
-    let unasked = !options.audio_only && !options.hdr && options.codec == VideoCodec::H264;
-    let hevc = unasked && hardware_hevc((width, height, export_fps(project, &options)));
-    Ok(ExportOptions { codec: if hevc { VideoCodec::Hevc } else { options.codec }, ..options })
+    let h264 = !options.audio_only && !options.hdr && options.codec == VideoCodec::H264;
+    let asked = h264 && options.encoder == EncoderChoice::Hardware;
+    let hevc = h264 && !asked && hardware_hevc((width, height, export_fps(project, &options)));
+    let codec = if hevc { VideoCodec::Hevc } else { options.codec };
+    let encoder = if asked { EncoderChoice::Auto } else { options.encoder };
+    Ok(ExportOptions { codec, encoder, ..options })
 }
 
 /// What the finished file is, when the tool's description, written for a computer, says otherwise.
