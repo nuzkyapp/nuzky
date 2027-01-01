@@ -109,7 +109,7 @@ def natural_voices(r):
     list_ = wait(lambda: (v := voices(r)) and 'cs-klara' in v['ids'] and v, 5)
     natural = [v for v in ('cs-jakub', 'cs-eliska', 'cs-ondrej', 'cs-tereza') if v in list_['ids']]
     if not natural:
-        r.check('where the natural voices do not run, the list says why', 'need a Mac with 16 GB' in list_['text'] or 'need a graphics card with 8 GB' in list_['text'], list_)
+        r.check('where the natural voices do not run, the list says why', 'need a Mac with 16 GB' in list_['text'] or 'need a graphics card with 8 GB' in list_['text'] or 'Install Nuzky again' in list_['text'], list_)
         return
     r.check('the natural voices say what they need before anything is downloaded', len(natural) == 4 and '7.5 GB download' in list_['text']
             and NATURAL_NEEDS in list_['text'] and 'work on this' in list_['text'], list_)

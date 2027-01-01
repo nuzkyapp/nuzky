@@ -115,6 +115,7 @@ jobs:
           export HOME=/root XDG_RUNTIME_DIR=$(mktemp -d)
           dbus-run-session flatpak run --filesystem=~/.local/bin:create --command=nuzky app.nuzky.Nuzky command add
           cat ~/.local/bin/nuzky
+          flatpak run --command=/app/lib/Nuzky/nuzky-speaker app.nuzky.Nuzky devices | grep '"kind":"cpu"'
           PATH="$HOME/.local/bin:$PATH" dbus-run-session bash scripts/check-command.sh nuzky
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

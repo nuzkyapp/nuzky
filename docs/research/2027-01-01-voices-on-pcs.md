@@ -1,6 +1,6 @@
 # The natural voices and a voice of one's own on Windows and Linux (1 Jan 2027)
 
-What was measured before Nuzky offered MOSS-TTS Local 1.5 and Ming 3.0 off the Mac. Work by Claude Opus 5.6 for `crates/vision/src/speak/natural.rs` and `packaging/speaker`. Everything here was **run** on a Radeon RX 6800 XT (16 GB) and a Ryzen 7 5800X3D with 32 GB, Arch Linux, Mesa 26.3, unless it says otherwise. Other work kept the processor busy all the time (load 10 to 40 on 16 threads), so times on the processor are too long rather than too short. An agent cannot hear; Whisper large-v3-turbo wrote down the words, and Ming's own 192 numbers said how alike two voices are, 1 at the most.
+What was measured before Nuzky offered MOSS-TTS Local 1.5 and Ming 3.0 off the Mac. Work by Claude Opus 5.6 for `crates/vision/src/speak/natural.rs` and `packaging/speaker`. Everything here was **run** on a Radeon RX 6800 XT (16 GB) and a Ryzen 7 5800X3D with 32 GB, Arch Linux, Mesa 26.3, unless it says otherwise. Other work kept the processor busy at times (load 7 to 40 on 16 threads; 7 for the times on the processor), so times are too long rather than too short. An agent cannot hear; Whisper large-v3-turbo wrote down the words, and Ming's own 192 numbers said how alike two voices are, 1 at the most.
 
 ## How fast and how much memory
 
@@ -9,7 +9,8 @@ What was measured before Nuzky offered MOSS-TTS Local 1.5 and Ming 3.0 off the M
 | MOSS on the card | 7.3 and 7.7 s | 3.2 and 3.3 s | 6.5 GB of the card, 0.8 GB of the computer |
 | MOSS on the processor, 4 threads | 2.6 s | 11.9 s | 6.6 GB |
 | Ming on the card | 69 s in 24 sentences | 27 s | 1.8 GB of the card |
-| Ming on the processor, 8 threads | 18 s in 6 sentences | 23 s | 2.0 GB |
+| Ming on the processor, 8 cores and 4 | 18 s in 6 sentences | 18 s both | 2.0 GB |
+| The same on 2 cores, 4 threads | 18 s | 30 s | 2.0 GB |
 
 The memory is what the program itself held after each of seven texts of up to 265 letters, and it did not grow. Loading MOSS takes 8 to 15 s and Ming 1 to 3 s. Through Nuzky itself, with loading, listening to every word and captions, 35 s of Czech took 35 s and 33 s of English 36 s, about what a Mac with an M4 Pro takes.
 

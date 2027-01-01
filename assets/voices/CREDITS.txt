@@ -11,7 +11,7 @@ audio.cpp, https://huggingface.co/audio-cpp/audio.cpp-gguf. The licence asks not
 no person: in December 2026 the model spoke without any recording to follow, each time as somebody else, and the .codes
 files hold a few seconds of eight of those voices as the model's own numbers. The model runs in nuzky-speaker, made from
 audio.cpp by ShugoAI, https://github.com/0xShug0/audio.cpp, Apache License 2.0; its licences are in
-licenses/nuzky-speaker of the Mac app.
+licenses/nuzky-speaker of the app on a computer.
 
 Heart, Michael and Emma: Kokoro v1.0 by hexgrad, Apache License 2.0, https://huggingface.co/hexgrad/Kokoro-82M,
 exported to ONNX by onnx-community. Its training data includes SIWIS (https://datashare.ed.ac.uk/handle/10283/2353,

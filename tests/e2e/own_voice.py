@@ -3,7 +3,7 @@ the panel shows (NUZKY_FAKE_MICROPHONE, debug builds): the microphone stays clos
 of another text makes no voice and leaves nothing behind. With the real model, Ming 3.0, in the fixtures' models
 folder, which is too large for CI, the text read as shown becomes a voice that reads aloud, an agent reads with it, and
 deleting it leaves nothing of it."""
-import os, platform, shutil, subprocess, sys, time
+import os, shutil, subprocess, time
 
 import numpy as np
 

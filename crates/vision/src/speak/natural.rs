@@ -80,10 +80,10 @@ mod here {
     }
 
     /// There is nothing else to try.
-    pub(super) fn failed() {}
+    pub(super) fn leave_graphics() {}
 
-    pub(super) fn failures() -> u32 {
-        0
+    pub(super) fn left_graphics() -> bool {
+        false
     }
 }
 
@@ -95,7 +95,7 @@ mod here {
     use std::io::Read;
     use std::process::Stdio;
     use std::sync::OnceLock;
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
     use anyhow::{Context, Result, bail};
@@ -133,16 +133,27 @@ mod here {
     /// What nuzky-speaker can compute on. Asked once, as nobody puts a card into a running computer.
     fn devices() -> Result<&'static [Device]> {
         static DEVICES: OnceLock<Result<Vec<Device>, String>> = OnceLock::new();
-        let devices = DEVICES.get_or_init(|| ask().map_err(|error| format!("{error:#}")));
+        let devices = DEVICES.get_or_init(|| {
+            let asked = ask(false).or_else(|error| {
+                log::warn!("nuzky-speaker does not get on with the graphics driver: {error:#}");
+                ask(true)
+            });
+            asked.map_err(|error| format!("{error:#}"))
+        });
         devices.as_deref().map_err(|error| anyhow::anyhow!("{error}"))
     }
 
-    fn ask() -> Result<Vec<Device>> {
+    /// Without the graphics, a driver that ends nuzky-speaker or never answers still leaves the processor.
+    fn ask(without_graphics: bool) -> Result<Vec<Device>> {
         #[derive(Deserialize)]
         struct Answer {
             devices: Vec<Device>,
         }
-        let mut child = hidden(&program()?)
+        let mut command = hidden(&program()?);
+        if without_graphics {
+            command.env("GGML_DISABLE_VULKAN", "1");
+        }
+        let mut child = command
             .arg("devices")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -241,32 +252,32 @@ mod here {
         }
     }
 
-    static FAILURES: AtomicU32 = AtomicU32::new(0);
+    static LEFT: AtomicBool = AtomicBool::new(false);
 
-    /// nuzky-speaker ended or computed no sound.
-    pub(super) fn failed() {
-        FAILURES.fetch_add(1, Ordering::Relaxed);
+    /// Has a person's own voice read on the processor until Nuzky starts again.
+    pub(super) fn leave_graphics() {
+        LEFT.store(true, Ordering::Relaxed);
     }
 
-    pub(super) fn failures() -> u32 {
-        FAILURES.load(Ordering::Relaxed)
+    pub(super) fn left_graphics() -> bool {
+        LEFT.load(Ordering::Relaxed)
     }
 
-    /// The backend, the device and the threads for nuzky-speaker. A person's own voice leaves the graphics once anything
-    /// failed there, until Nuzky starts again.
+    /// The backend, the device and the threads for nuzky-speaker.
     pub(super) fn runs_on(own: bool) -> Vec<String> {
         let fit =
-            graphics(own).filter(|found| !own || memory_fits(found, true) && found.reads >= READS && failures() == 0);
+            graphics(own).filter(|found| !own || memory_fits(found, true) && found.reads >= READS && !left_graphics());
         let (backend, index) = fit.map_or(("cpu", 0), |found| (found.backend.as_str(), found.index));
         vec![backend.into(), index.to_string(), threads().to_string()]
     }
 }
 
-/// Does `work` with a person's own voice, and once more when nuzky-speaker failed, as it then runs on the processor.
+/// Does `work` with a person's own voice, and once more when nuzky-speaker failed on the graphics, as it then runs on the
+/// processor.
 pub(super) fn own_or_again<T>(mut work: impl FnMut() -> Result<T>) -> Result<T> {
-    let before = here::failures();
+    let before = here::left_graphics();
     work().or_else(|error| {
-        if before > 0 || here::failures() == before {
+        if here::left_graphics() == before {
             return Err(error);
         }
         log::warn!("A voice of one's own failed on the graphics and goes on on the processor: {error:#}");
@@ -348,6 +359,8 @@ pub(super) struct Speaker {
     child: Child,
     requests: ChildStdin,
     answers: Receiver<Result<Answered>>,
+    /// A person's own voice on graphics, which the processor can take over.
+    replaceable: bool,
 }
 
 impl Drop for Speaker {
@@ -360,9 +373,12 @@ impl Drop for Speaker {
 impl Speaker {
     /// `model` of `family`, as audio.cpp calls it, for the `task` "tts" or "clon".
     pub fn start(family: &str, model: &Path, task: &str, cancel: &AtomicBool) -> Result<Self> {
+        let own = family == person::FAMILY;
+        let device = here::runs_on(own);
+        let replaceable = own && device.first().is_some_and(|backend| backend != "cpu");
         let mut child = hidden(&program()?)
             .args([family.as_ref(), model.as_os_str(), task.as_ref()])
-            .args(here::runs_on(family == person::FAMILY))
+            .args(device)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -381,7 +397,7 @@ impl Speaker {
                 }
             }
         })?;
-        let speaker = Self { child, requests, answers };
+        let speaker = Self { child, requests, answers, replaceable };
         // It says when the model is loaded, without a sound.
         speaker.answer(cancel)?;
         Ok(speaker)
@@ -391,10 +407,10 @@ impl Speaker {
         loop {
             check_cancel(cancel)?;
             match self.answers.recv_timeout(Duration::from_millis(100)) {
-                Ok(answer) => return answer.inspect_err(|_| here::failed()),
+                Ok(answer) => return answer.inspect_err(|_| self.failed()),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
-                    here::failed();
+                    self.failed();
                     bail!(STOPPED)
                 }
             }
@@ -421,8 +437,15 @@ impl Speaker {
         writeln!(self.requests, "{request}")
             .and_then(|()| self.requests.write_all(&sound))
             .and_then(|()| self.requests.flush())
-            .map_err(|_| anyhow!(STOPPED))?;
+            .map_err(|_| anyhow!(STOPPED))
+            .inspect_err(|_| self.failed())?;
         self.answer(cancel)
+    }
+
+    fn failed(&self) {
+        if self.replaceable {
+            here::leave_graphics();
+        }
     }
 }
 

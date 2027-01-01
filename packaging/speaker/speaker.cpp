@@ -139,17 +139,16 @@ bool say(audiocpp_session * session, const std::string & line) {
 }
 
 // What ggml's Vulkan backend needs around it. A computer without a graphics driver has no Vulkan loader, and there the
-// backend must not even start.
-void prepare_vulkan() {
+// backend must not even start; nor where the processor is `wanted`, as a broken driver would end the program.
+void prepare_vulkan(bool wanted) {
 #if defined(_WIN32)
-    const bool loads = LoadLibraryW(L"vulkan-1.dll") != nullptr;
-    if (!loads) _putenv_s("GGML_DISABLE_VULKAN", "1");
+    if (!wanted || LoadLibraryW(L"vulkan-1.dll") == nullptr) _putenv_s("GGML_DISABLE_VULKAN", "1");
     // On a Radeon RX 6800 XT its quick products of whole numbers made the sound of Ming 3.0 no numbers at all.
     _putenv_s("GGML_VK_DISABLE_INTEGER_DOT_PRODUCT", "1");
     // On a card other programs fill, what does not fit goes to the computer's memory instead of ending the speech.
     _putenv_s("GGML_VK_ALLOW_SYSMEM_FALLBACK", "1");
 #elif defined(__linux__)
-    if (dlopen("libvulkan.so.1", RTLD_NOW) == nullptr) setenv("GGML_DISABLE_VULKAN", "1", 1);
+    if (!wanted || dlopen("libvulkan.so.1", RTLD_NOW) == nullptr) setenv("GGML_DISABLE_VULKAN", "1", 1);
     setenv("GGML_VK_DISABLE_INTEGER_DOT_PRODUCT", "1", 1);
     setenv("GGML_VK_ALLOW_SYSMEM_FALLBACK", "1", 1);
 #endif
@@ -157,7 +156,7 @@ void prepare_vulkan() {
 
 // Multiplies a quarter of a gigabyte of weights in 8 bits by a vector, as a voice's model does for every step of speech,
 // and answers the bytes it went through in a second at its best, or 0 where that fails.
-double measure(const std::string & name) {
+double measure(const std::string & name) try {
     constexpr int64_t WIDE = 4096;
     constexpr int64_t ROWS = 60000;
     constexpr double SECONDS = 0.25;
@@ -185,6 +184,10 @@ double measure(const std::string & name) {
         best = std::max(best, static_cast<double>(ggml_nbytes(weights)) / took.count());
     } while (std::chrono::duration<double>(Clock::now() - began).count() < SECONDS);
     return best;
+} catch (const std::exception & error) {
+    // ggml refuses graphics it does not support, and the processor is still there.
+    std::fprintf(stderr, "%s cannot compute: %s\n", name.c_str(), error.what());
+    return 0;
 }
 
 int list_devices() {
@@ -221,7 +224,8 @@ int main(int argc, char ** argv) {
     _setmode(_fileno(stdout), _O_BINARY);
 #endif
     std::ios::sync_with_stdio(false);
-    prepare_vulkan();
+    const bool chosen = argc == 7;
+    prepare_vulkan(!chosen || std::strcmp(argv[4], "cpu") != 0);
     if (listing) return list_devices();
 #ifndef _WIN32
     // When Nuzky crashes, the rest of a sentence is not worth 7 GB of memory.
@@ -238,7 +242,6 @@ int main(int argc, char ** argv) {
     audiocpp_model * model = nullptr;
     audiocpp_session * session = nullptr;
     const audiocpp_model_config config{argv[1], nullptr, nullptr, nullptr};
-    const bool chosen = argc == 7;
     const audiocpp_backend_config backend{chosen ? argv[4] : "best", chosen ? std::atoi(argv[5]) : 0, chosen ? std::atoi(argv[6]) : 4};
     if (audiocpp_registry_create(nullptr, &registry) != AUDIOCPP_OK ||
         audiocpp_model_load(registry, argv[2], &config, nullptr, &model) != AUDIOCPP_OK ||
