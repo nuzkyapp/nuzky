@@ -138,6 +138,7 @@ One project can hold several videos cut from the same media, such as a long land
 - **Corrected words** change the captions of every timeline that says them.
 - **Export** lists the timelines, the open one checked, once there are two. Several go out one after another as one job, each whole and to a file named after it in the folder chosen; a preset that does not fit one of them is left out for it, which the dialog says, and captions and chapters are saved for those that have them.
 - **Versions** hold the whole project with every timeline. One that several agents made of a timeline replaces only that timeline, brings its media and leaves the others as they are now; when that timeline was deleted, it says to undo the deletion first. **Templates**, a timeline for another editor and a recap take the open one; saving a template or exporting for another editor names the timelines left out.
+- **On the phone** the timelines are a list instead of tabs, in Edit under Timeline and, from two on, behind the project's name: it opens, adds, duplicates, renames, moves and deletes them (`mobile/README.md`, Timelines). Export there takes the open one.
 - **Older Nuzky**: a project with several timelines is in a format of its own (see Saving), so an older Nuzky opens it only to look at the timeline that was open, or as a copy, and says that saving it there would lose what it does not know.
 
 ### Timeline display
