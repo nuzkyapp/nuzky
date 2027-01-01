@@ -16,6 +16,8 @@ The memory is what the program itself held after each of seven texts of up to 26
 
 So MOSS is not offered on a processor: a minute of speech would take nearly five. Ming is, where there is no card for it.
 
+On Windows itself it was run on a GitHub runner, Windows Server 2022 with four threads of an EPYC 9V45 and no graphics driver: nuzky-speaker starts, names the processor, and Ming read 2.0 s of speech in 3.7 s. MOSS took 571 s for 5.0 s there.
+
 ## The same voices as on the Mac
 
 The same sentences of each voice, as the sample made on the Mac that comes with Nuzky, and twice on the card:
@@ -51,6 +53,6 @@ Every step of speech goes through the whole model, so memory sets the speed: goi
 
 ## Not known
 
-- NVIDIA and Intel graphics, and cards slower than this one: the speed there is reckoned from this one, not measured.
+- NVIDIA and Intel graphics, any graphics on Windows, and cards slower than this one: the speed there is reckoned from this one, not measured.
 - A card with exactly 8 GB: the model leaves 2 GB of it to everything else, but how much slower it gets when other programs take more than the rest was not measured.
 - How they sound to a person. The maintainer judged the Mac's.
