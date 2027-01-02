@@ -1,5 +1,3 @@
-import { useState } from 'react';
-
 import { LOOP_ROUND_US } from '../../../../src/lib/presets';
 import { maxAnimationUs } from '../../../../src/lib/project';
 import type { AnimationKind, LoopAnimation } from '../../../../src/lib/types';
@@ -12,6 +10,7 @@ import { passEntry } from '../steps';
 import { ANIMATION_US } from '../styles';
 import { ToolPanel } from '../ToolPanel';
 import { AnimationTiles, LoopTiles } from './AnimationTiles';
+import { usePanelState } from '../state';
 
 const SLOTS = [
   { id: 'in', label: 'In' },
@@ -30,7 +29,7 @@ export function AnimationPanel({ project, item }: { project: Project; item: Item
 
 /** How a clip comes in, goes out and moves in between, each kind playing on the clip itself, and how long it takes. */
 export function Animations({ project, clip }: { project: Project; clip: Clip }) {
-  const [slot, setSlot] = useState<'in' | 'out' | 'loop'>('in');
+  const [slot, setSlot] = usePanelState<'in' | 'out' | 'loop'>('animation.slot', 'in');
   return (
     <>
       <PanelTabs label="Animation" value={slot} onChange={setSlot} tabs={[...SLOTS]} />

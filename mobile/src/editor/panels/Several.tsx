@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { StyleSheet, View } from 'react-native';
 
 import { transformAtPlayhead, transformEdits } from '../../../../src/lib/keyframes';
@@ -11,7 +11,7 @@ import type { Clip, Project } from '../../types';
 import { changeClips, type Change } from '../clipActions';
 import { HeadButton, Slide, Switch, useReadout } from '../controls';
 import { ChipRow, PanelTabs } from '../parts';
-import { itemsOf, useLock, type Item } from '../state';
+import { itemsOf, useLock, usePanelState, type Item } from '../state';
 import { canvasUnit, changing, editNext, useDrawnTexts, type TextPreset } from '../styles';
 import { ToolPanel } from '../ToolPanel';
 import { FlipRow } from './Flip';
@@ -91,7 +91,7 @@ export function SeveralTransform({ items }: Props) {
 
 export function SeveralSound({ project, items }: Props) {
   const lock = useLock();
-  const [tab, setTab] = useState<'volume' | 'clean' | Choice['group']>('volume');
+  const [tab, setTab] = usePanelState<'volume' | 'clean' | Choice['group']>('several.sound', 'volume');
   const ids = idsOf(items);
   const media = items.flatMap(({ clip }) => mediaOf(clip) ?? []);
   const run = (change: Change) => void changeClips(ids, change).catch(fail);
@@ -188,7 +188,7 @@ export const SeveralLook = ({ project, items }: Props) => <LookPanels project={p
 
 export function SeveralStyle({ project, items }: Props) {
   const lock = useLock();
-  const [tab, setTab] = useState<'text' | 'style'>('text');
+  const [tab, setTab] = usePanelState<'text' | 'style'>('several.style', 'text');
   const ids = idsOf(items).join();
   const clips = useMemo(() => items.map((i) => i.clip), [items]);
   const texts = useDrawnTexts(clips);

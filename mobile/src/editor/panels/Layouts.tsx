@@ -1,5 +1,4 @@
 import { Plus } from 'lucide-react-native';
-import { useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 
 import { byPart, partsOf, placeCmds, refusal, type SavedLayout } from '../../../../src/lib/layoutParts';
@@ -25,7 +24,7 @@ import type { Clip, Project } from '../../types';
 import { undoOffer } from '../clipActions';
 import { HeadButton } from '../controls';
 import { PanelTabs, SideRow } from '../parts';
-import { useLock, type Item } from '../state';
+import { useLock, usePanelState, type Item } from '../state';
 import { ToolPanel } from '../ToolPanel';
 import { Framing, framed } from './Format';
 import { LayoutTile, type Cell } from './LayoutTile';
@@ -141,7 +140,7 @@ export function SeveralLayout({ project, items }: { project: Project; items: Ite
     share(order, [{ type: 'splitScreen', clipIds: order.map((c) => c.id), layout: layout.layout }]);
   const swapWhy = !current || !next ? 'Choose a split screen first.' : cornerUnder(project, current, next) ? sentence(UNDER_ALL) : null;
   const pictures = framed(project, items);
-  const [chosen, setChosen] = useState<'split' | 'each'>('split');
+  const [chosen, setChosen] = usePanelState<'split' | 'each'>('layouts.chosen', 'split');
   const tab = !split ? 'each' : pictures.length > 0 ? chosen : 'split';
   return (
     <ToolPanel

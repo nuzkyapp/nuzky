@@ -33,7 +33,7 @@ import type { Clip, Project, Track } from '../../types';
 import { deleteOwnStyle, loadOwnStyles, renameOwnStyle, saveOwnStyle, sharedLook, useOwnStyles } from '../captions';
 import { Switch } from '../controls';
 import { ChipRow, ColorRow, LockNote, PanelBody, PanelTabs, SideRow, SliderRow, usePanelEdge } from '../parts';
-import { useEditorWidth, useLock } from '../state';
+import { useEditorWidth, useLock, usePanelState } from '../state';
 import { addOwnThing } from '../../team/items';
 import { useTeamStyles } from '../../team/looks';
 import { TeamMark } from '../../team/parts';
@@ -120,7 +120,7 @@ export function CaptionLookTabs({
   placeRows?: ReactNode;
 }) {
   const lock = useLock();
-  const [tab, setTab] = useState<Tab>(opened);
+  const [tab, setTab] = usePanelState<Tab>('captionLook.tab', opened);
   const clip = alone && selected ? selected : null;
   const clips = useMemo(() => (clip ? [clip] : track.clips), [clip, track.clips]);
   const texts = useDrawnTexts(clips, selected);

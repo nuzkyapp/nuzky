@@ -1,4 +1,4 @@
-import { createContext, useContext } from 'react';
+import { createContext, useCallback, useContext, useState } from 'react';
 import type { LayoutChangeEvent } from 'react-native';
 import { create } from 'zustand';
 
@@ -85,6 +85,25 @@ useEngine.subscribe(({ snapshot: now }, { snapshot: before }) => {
   if (now?.sessionEpoch !== before?.sessionEpoch) useEditor.setState({ zoom: DEFAULT_ZOOM, clipboard: null, picked: null });
   else if (!sameTimeline(now, before)) useEditor.setState({ selection: null, cut: null, picked: null, marked: null });
 });
+
+let keptInPanel: Record<string, unknown> = {};
+useEditor.subscribe((now, before) => {
+  if (now.panel !== before.panel) keptInPanel = {};
+});
+
+/** State such as a panel's tab that lasts as long as the panel is open, also when a phone that closes swaps the editor
+ * around it. `name` is the state's own among those of a panel. */
+export function usePanelState<T>(name: string, first: T | (() => T)) {
+  const [value, setValue] = useState<T>(() => (name in keptInPanel ? (keptInPanel[name] as T) : first instanceof Function ? first() : first));
+  const change = useCallback(
+    (next: T) => {
+      keptInPanel[name] = next;
+      setValue(next);
+    },
+    [name],
+  );
+  return [value, change] as const;
+}
 
 /** The panel a selected text opens with: its words with the keyboard up, font, style and the rest. */
 export const TEXT_EDIT = 'textEdit';

@@ -26,6 +26,7 @@ import { useFontOwners } from '../../team/looks';
 import { TeamMark } from '../../team/parts';
 import { Chip, ChipRow, ColorRow, SideRow, SliderChoice, SliderRow } from '../parts';
 import { addFont, useFontWeights, useFonts, useSamples, useTeamsFonts, type DrawnText, type Restyle, type TextStyle } from '../styles';
+import { usePanelState } from '../state';
 
 export const COLORS = ['#ffffff', '#000000', '#ffe14d', '#ff9f0a', '#ff453a', '#ff4fd8', '#2997ff', '#30d158'];
 
@@ -53,7 +54,7 @@ export type StyleProps = Restyle & {
 
 /** Every control of a text's style, its parts chosen by the chips on top. */
 export function StyleControls(props: StyleProps) {
-  const [part, setPart] = useState<StylePart>('font');
+  const [part, setPart] = usePanelState<StylePart>('textStyle.part', 'font');
   return (
     <>
       <SideRow>

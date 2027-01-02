@@ -15,7 +15,7 @@ import { choice, color, field, font, timecode } from '../../theme';
 import type { Project, Snapshot } from '../../types';
 import { selectMade } from '../clipActions';
 import { KeyboardRoom, LockNote, PanelFrame, PanelHead, PanelTabs, SideRow } from '../parts';
-import { TEXT_EDIT, openPanel, select, usePanelSlot } from '../state';
+import { TEXT_EDIT, openPanel, select, usePanelSlot, usePanelState } from '../state';
 import { passEntry } from '../steps';
 import { canvasUnit, scaleStyle, useLock, usePresets, useSamples, type TextPreset } from '../styles';
 import { ShapeGrid } from './Shape';
@@ -107,7 +107,7 @@ async function addSticker(key: string) {
 }
 
 export function TextTool({ project }: { project: Project }) {
-  const [tab, setTab] = useState<Tab>('text');
+  const [tab, setTab] = usePanelState<Tab>('text.tab', 'text');
   const lock = useLock();
   useEffect(loadCatalog, []);
   return (
