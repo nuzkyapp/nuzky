@@ -6,7 +6,6 @@ import { rememberLanguage } from "./chosenLanguages";
 import { copyText } from "./clipboard";
 import { askExportPath } from "./exportFolder";
 import { aiLocked, currentEpoch, enqueue, findClip, undoAction, useEditor, whenIdle } from "./store";
-import { wordsShown } from "./keywords";
 import { CAPTION_STYLES, canvasUnit, scaleStyle } from "./presets";
 import { isSpeechCaptionTrack } from "./project";
 import { openTimelineOf } from "./timelineViews";
@@ -403,19 +402,14 @@ export function captionsCover(project: Project, view: TranscriptView): boolean {
   return heard.every((c) => tracks[0].clips.some((o) => within(c, o.startUs, o.startUs + o.durationUs)));
 }
 
-const unspaced = (text: string) => text.replace(/\s+/g, "");
+/** `text` without spaces and the capital it may open with. */
+const plain = (text: string) => text.replace(/ +/g, "").replace(/[\p{L}\p{N}]/u, (first) => first.toLowerCase());
 
-/** Whether `caption` reads as whole words of `view` from the moment it starts with, but for a capital it may open with. */
-function readsAsSaid({ startUs, content }: Clip, view: TranscriptView): boolean {
-  if (content.type !== "text" || !content.words || !wordsShown(content.text, content.words)) return false;
-  const from = startUs + content.words[0].startUs;
-  const off = (at: number) => Math.abs(view.words[at].startUs - from);
-  const first = view.words.reduce((best, _, at) => (off(at) < off(best) ? at : best), 0);
-  const text = unspaced(content.text);
-  let said = "";
-  for (let at = first; at < view.words.length && said.length < text.length; at++) said += unspaced(view.words[at].text);
-  const [a, b] = [[...text], [...said]];
-  return a.slice(1).join("") === b.slice(1).join("") && a[0]?.toLowerCase() === b[0]?.toLowerCase();
+/** Whether `caption` reads as the words of `view` said while it shows, each whole and on lines Nuzky broke. */
+function readsAsSaid({ startUs, durationUs, content }: Clip, view: TranscriptView): boolean {
+  const shows = (at: number) => startUs <= at && at < startUs + durationUs;
+  const said = view.words.filter((w) => shows((w.startUs + w.endUs) / 2)).map((w) => w.text);
+  return content.type === "text" && plain(content.text) === plain(said.join(""));
 }
 
 /** Whether making the captions again, only those over `clipIds` when given, may take back text changed by hand: theirs, or words corrected in the transcript. */
