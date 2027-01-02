@@ -1,5 +1,5 @@
 import { Ellipsis, type LucideIcon } from 'lucide-react-native';
-import { Platform, Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View, type GestureResponderEvent, type StyleProp, type ViewStyle } from 'react-native';
 import type { ReactNode } from 'react';
 
 import { Glass } from './Glass';
@@ -65,7 +65,7 @@ export function RailButton({
 }: {
   Icon: LucideIcon;
   label: string;
-  onPress: () => void;
+  onPress: (event: GestureResponderEvent) => void;
   kind?: 'glass' | 'main' | 'white';
   tint?: string;
   selected?: boolean;
@@ -81,7 +81,7 @@ export function RailButton({
       accessibilityHint={reason ?? undefined}
       accessibilityState={{ disabled: off, selected }}
       disabled={disabled && !reason}
-      onPress={() => (reason ? sayWhy(reason) : onPress())}
+      onPress={(event) => (reason ? sayWhy(reason) : onPress(event))}
       style={({ pressed }) => [styles.button, kind !== 'glass' && styles[kind], kind !== 'glass' && off && styles.dimmed, pressed && !off && styles.pressed]}>
       {kind === 'main' && <View pointerEvents="none" style={styles.edge} />}
       <Icon size={21} color={kind === 'white' ? '#000' : kind === 'main' ? '#fff' : tint} fill={kind === 'white' ? '#000' : 'none'} />

@@ -20,6 +20,7 @@ import { useIntro } from '../src/intro';
 import { OwnWindow, followHinge, useLayout } from '../src/layout';
 import { Screen } from '../src/Screen';
 import { loadTeams, useShownTeam } from '../src/teams';
+import { MenuHost } from '../src/Menu';
 import { MessageHost, screensOpen } from '../src/Messages';
 import { useWelcome } from '../src/welcome/steps';
 import { noteError, watchErrors } from '../src/telemetry';
@@ -155,6 +156,7 @@ export default function Root() {
         <Stack.Screen name="team-add" options={{ presentation: 'fullScreenModal' }} />
         <Stack.Screen name="fill-shots" options={{ presentation: 'fullScreenModal' }} />
       </Stack>
+      <MenuHost />
       <ActionSheetHost />
       <ColorPickerHost />
       <ModelQuestionHost />

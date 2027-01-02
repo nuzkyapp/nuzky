@@ -1,10 +1,9 @@
 import { Redirect, useFocusEffect, useRouter } from 'expo-router';
-import { Check, ChevronRight, Ellipsis, FileX, FolderInput, GalleryVerticalEnd, Play, Plus, Trash2, X, type LucideIcon } from 'lucide-react-native';
+import { ArrowDownAZ, Check, ChevronRight, CircleCheck, Clock, Ellipsis, FileX, FolderInput, FolderPlus, GalleryVerticalEnd, Play, Plus, Trash2, X, type LucideIcon } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Animated, Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Animated, Image, Pressable, StyleSheet, Text, View, type GestureResponderEvent } from 'react-native';
 
 import { daysAgo, whenLabel } from '../../../src/lib/time';
-import { showActionSheet } from '../../src/ActionSheet';
 import { LastProject, contentPad, useTallest } from '../../src/components/LastProject';
 import { ClashNotice, ComputerRow, NewAccountNotice, ThereCard } from '../../src/components/Nearby';
 import { useWorking } from '../../src/components/WorkLine';
@@ -25,6 +24,7 @@ import {
   useLibrary,
 } from '../../src/library';
 import { hasRail, leftPageOf, useRoom, useSides, useWhole } from '../../src/layout';
+import { showMenu, type MenuItem } from '../../src/Menu';
 import { useNearby } from '../../src/nearby';
 import { RailButton } from '../../src/Rail';
 import { EdgeButtons, useTabTop } from '../../src/Screen';
@@ -172,15 +172,17 @@ export default function Home() {
   );
   const stop = <GlassButton Icon={X} label="Stop selecting" onPress={() => useLibrary.setState({ selection: null })} />;
 
-  const more = () => {
-    const sorts = sort === 'name' ? 'Sort by last opened' : 'Sort by name';
-    const options = [...(projects?.length ? [sorts, 'Select projects'] : []), 'New collection…', 'Trash', 'Cancel'];
-    showActionSheet({ options, cancelButtonIndex: options.length - 1, userInterfaceStyle: 'dark' }, (i) => {
-      if (options[i] === sorts) setSettings({ projectSort: sort === 'name' ? 'recent' : 'name' });
-      else if (options[i] === 'Select projects') useLibrary.setState({ selection: [] });
-      else if (options[i] === 'New collection…') newCollection();
-      else if (options[i] === 'Trash') router.push('/trash');
-    });
+  const more = (event: GestureResponderEvent) => {
+    const sorts: MenuItem =
+      sort === 'name'
+        ? { Icon: Clock, label: 'Sort by last opened', run: () => setSettings({ projectSort: 'recent' }) }
+        : { Icon: ArrowDownAZ, label: 'Sort by name', run: () => setSettings({ projectSort: 'name' }) };
+    const select = { Icon: CircleCheck, label: 'Select projects', run: () => useLibrary.setState({ selection: [] }) };
+    showMenu(event, [
+      ...(projects?.length ? [sorts, select] : []),
+      { Icon: FolderPlus, label: 'New collection…', run: () => newCollection() },
+      { Icon: Trash2, label: 'Trash', run: () => router.push('/trash') },
+    ]);
   };
 
   if (welcome) return <Redirect href="/welcome" />;

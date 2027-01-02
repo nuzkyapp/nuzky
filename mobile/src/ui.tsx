@@ -6,6 +6,7 @@ import {
   StyleSheet,
   Text,
   View,
+  type GestureResponderEvent,
   type StyleProp,
   type TextStyle,
   type ViewStyle,
@@ -103,7 +104,7 @@ export function GlassButton({
 }: {
   Icon: LucideIcon;
   label: string;
-  onPress: () => void;
+  onPress: (event: GestureResponderEvent) => void;
   size?: number;
   iconSize?: number;
   iconColor?: string;
@@ -123,7 +124,7 @@ export function GlassButton({
         accessibilityState={{ disabled: off }}
         disabled={disabled && !reason}
         hitSlop={size < 44 ? (44 - size) / 2 : undefined}
-        onPress={() => (reason ? sayWhy(reason) : onPress())}
+        onPress={(event) => (reason ? sayWhy(reason) : onPress(event))}
         style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
         <Icon size={iconSize} color={iconColor} />
       </Pressable>
