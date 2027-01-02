@@ -3122,7 +3122,7 @@ impl Backend {
                 self.phone.is_none(),
                 "INVALID_ARGUMENTS: the user cannot open files on the phone; leave out path and read every page"
             );
-            let out = self.resolve(path);
+            let out = in_folder(&self.project_dir, path);
             ensure!(
                 out.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("json")),
                 "INVALID_ARGUMENTS: the path must end in .json"
@@ -4593,10 +4593,8 @@ impl Backend {
         }
         let own =
             dunce::canonicalize(nuzky_session::store::data_dir()).is_ok_and(|own| self.project_dir.starts_with(own));
-        Ok(match videos_dir().filter(|_| own && Path::new(path).is_relative()) {
-            Some(videos) => videos.join(path),
-            None => self.resolve(path),
-        })
+        let folder = videos_dir().filter(|_| own).unwrap_or_else(|| self.project_dir.clone());
+        Ok(in_folder(&folder, path))
     }
 
     fn resolve(&self, path: &str) -> PathBuf {
@@ -5312,6 +5310,16 @@ fn ensure_file(path: &Path) -> Result<()> {
 /// The user's Videos folder; Linux without desktop folders names none.
 fn videos_dir() -> Option<PathBuf> {
     dirs::video_dir().or_else(|| dirs::home_dir().map(|home| home.join("Videos")))
+}
+
+/// `path` from `folder`. An agent that names the folder the panel started it in means no place of the user's, and a file
+/// there would be lost, so it goes into `folder` under its name.
+fn in_folder(folder: &Path, path: &str) -> PathBuf {
+    let out = folder.join(path);
+    match out.file_name() {
+        Some(name) if nuzky_agent::in_work_dir(&out) => folder.join(name),
+        _ => out,
+    }
 }
 
 /// The new file an agent asks for, in a folder that exists and where the user finds it.

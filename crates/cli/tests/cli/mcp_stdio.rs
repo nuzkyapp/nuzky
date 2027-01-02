@@ -915,7 +915,8 @@ fn zoom_on_clicks_plans_and_applies_a_recordings_zooms_over_stdio() {
 }
 
 /// An agent saves the cut for Final Cut Pro: a new file naming the original picture, never written over, and a
-/// file Nuzky does not write for another editor is refused.
+/// file Nuzky does not write for another editor is refused. One it puts in the AI panel's own folder, which the system
+/// empties, lands beside the project; the user's own temporary folder is kept.
 #[test]
 fn export_timeline_writes_the_cut_for_another_editor_over_stdio() {
     let mut c = Client::new(true);
@@ -933,6 +934,26 @@ fn export_timeline_writes_the_cut_for_another_editor_over_stdio() {
         c.error("export_timeline", json!({"path":"cut.fcpxml"})).contains("OUTPUT_EXISTS: cut.fcpxml already exists")
     );
     assert!(c.error("export_timeline", json!({"path":"cut.edl"})).contains("INVALID_ARGUMENTS"));
+    c.finish();
+
+    let dir = dunce::canonicalize(std::mem::take(&mut c.dir)).unwrap();
+    drop(c);
+    let (project, temp) = (dir.join("project.nuzky"), dir.join("temp"));
+    let panel = temp.join("nuzky-agent");
+    std::fs::create_dir_all(panel.join("antigravity")).unwrap();
+    let env = ["XDG_RUNTIME_DIR", "TMPDIR", "TMP"].map(|name| (name, temp.as_path()));
+    let mut c = Client::spawn_at_env(dir.clone(), &project, true, None, &env);
+    for (asked, lands) in [
+        (panel.join("reel.otio"), dir.join("reel.otio")),
+        (panel.join("antigravity/../gone/late.otio"), dir.join("late.otio")),
+        (temp.join("mine.otio"), temp.join("mine.otio")),
+    ] {
+        let written = c.call("export_timeline", json!({"path": asked}));
+        assert_eq!(written["path"], json!(lands), "{written}");
+        assert!(lands.is_file(), "{written}");
+    }
+    let taken = c.error("export_timeline", json!({"path": panel.join("reel.otio")}));
+    assert!(taken.contains("OUTPUT_EXISTS"), "{taken}");
     c.finish();
 }
 
