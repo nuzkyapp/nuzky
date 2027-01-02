@@ -34,6 +34,14 @@ const LOOK_SIDE: u32 = 512;
 /// An overlay covering this share of the canvas or more is B-roll, a second camera or a full-screen card, which hides
 /// the face on purpose.
 const STICKER_MAX_AREA: f32 = 0.5;
+/// The same for what an agent puts there: a square picture as wide as a vertical canvas is a card, no B-roll.
+const CARD_MAX_AREA: f32 = 0.75;
+/// Looks at what an agent has just placed, which has to answer at once.
+const PLACED_LOOKS: i64 = 8;
+/// A picture with no free place at its size is tried at these shares of it, down to this share of the canvas's shorter
+/// side.
+const SMALLER: [f32; 7] = [1.0, 0.85, 0.7, 0.6, 0.5, 0.4, 0.3];
+const SMALLEST: f32 = 0.25;
 /// Steps a suggested place is searched in, in canvas pixels on 1080 × 1920.
 const STEP: f32 = 20.0 / 1080.0;
 /// Room kept between a moved layer and the face, as a share of the canvas height.
@@ -56,7 +64,8 @@ pub struct Covered {
     /// height in canvas pixels.
     pub face: [i64; 4],
     pub layer: [i64; 4],
-    /// The nearest place free of the face for its whole time; none when there is no such place.
+    /// The nearest place free of the face for its whole time, a picture smaller when it has to be; none when there is no
+    /// such place.
     pub suggestion: Option<Suggestion>,
 }
 
@@ -81,18 +90,55 @@ pub fn covered_faces(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(f32),
 ) -> Result<Vec<Covered>> {
+    covered(project, None, STICKER_MAX_AREA, models_dir, cancel, progress)
+}
+
+/// The same for an agent, whose larger cards count too.
+pub fn covered_by_cards(
+    project: &Project,
+    models_dir: &Path,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(f32),
+) -> Result<Vec<Covered>> {
+    covered(project, None, CARD_MAX_AREA, models_dir, cancel, progress)
+}
+
+/// The same for the first clips of `placed` alone, in a few looks: what an agent has just put over the picture.
+pub fn placed_over_faces(
+    project: &Project,
+    placed: &[&str],
+    models_dir: &Path,
+    cancel: &AtomicBool,
+) -> Result<Vec<Covered>> {
+    let placed = &placed[..placed.len().min(PLACED_LOOKS as usize)];
+    covered(project, Some(placed), CARD_MAX_AREA, models_dir, cancel, &mut |_| {})
+}
+
+fn covered(
+    project: &Project,
+    placed: Option<&[&str]>,
+    most: f32,
+    models_dir: &Path,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(f32),
+) -> Result<Vec<Covered>> {
     models::require(models::REFRAME, models_dir)?;
     let mut text = TextRenderer::new();
-    let layers = layers(project, &mut text);
+    let layers = layers(project, most, &mut text);
+    let asked = |l: &Layer| placed.is_none_or(|ids| l.kind != CAPTION && ids.contains(&l.clip.id.as_str()));
+    if !layers.iter().any(asked) {
+        return Ok(Vec::new());
+    }
     // The picture under them, where the face is looked for.
     let mut picture = without_backgrounds(project);
     picture.tracks.retain(|t| t.kind != TrackKind::Text);
     for track in &mut picture.tracks {
         track.clips.retain(|c| !layers.iter().any(|l| l.clip.id == c.id));
     }
-    let total: i64 = layers.iter().map(|l| l.clip.duration_us).sum();
-    let every = LOOK_EVERY_US.max(total / MAX_LOOKS as i64);
-    let looks: Vec<Vec<i64>> = layers.iter().map(|l| times(l.clip, every)).collect();
+    let total: i64 = layers.iter().filter(|l| asked(l)).map(|l| l.clip.duration_us).sum();
+    let every = LOOK_EVERY_US.max(total / if placed.is_some() { PLACED_LOOKS } else { MAX_LOOKS as i64 });
+    let looks: Vec<Vec<i64>> =
+        layers.iter().map(|l| if asked(l) { times(l.clip, every) } else { Vec::new() }).collect();
     let mut all: Vec<i64> = looks.iter().flatten().copied().collect();
     all.sort_unstable();
     all.dedup();
@@ -115,7 +161,7 @@ pub fn covered_faces(
     let area = free_area(project);
     let mut out = Vec::new();
     // Where the layers already given a place go, so two moved ones never land on each other.
-    let mut shifts: Vec<(&str, [f32; 2])> = Vec::new();
+    let mut shifts: Vec<(&str, [f32; 2], f32)> = Vec::new();
     // Stickers and graphics first: larger, they have fewer places to go.
     let mut order: Vec<usize> = (0..layers.len()).collect();
     order.sort_by_key(|&i| match layers[i].kind {
@@ -124,21 +170,32 @@ pub fn covered_faces(
         _ => 2,
     });
     for (layer, times) in order.iter().map(|&i| (&layers[i], &looks[i])) {
-        let samples: Vec<Sample> = times
+        // A few looks miss captions, which are of one line or two: each counts, with the face of the nearest look.
+        let captions = layers.iter().filter(|l| placed.is_some() && l.kind == CAPTION && layer.kind != CAPTION);
+        let middles = captions.map(|l| l.clip.start_us + l.clip.duration_us / 2);
+        let (from, to) = (times.first().copied().unwrap_or(0), times.last().copied().unwrap_or(0));
+        let mut when: Vec<i64> = times.iter().copied().chain(middles.filter(|t| (from..to).contains(t))).collect();
+        when.sort_unstable();
+        when.dedup();
+        let samples: Vec<Sample> = when
             .iter()
             .filter_map(|t| {
+                let look = times.iter().min_by_key(|look| look.abs_diff(*t))?;
                 let bounds = layer_bounds(project, *t, &mut text);
                 let parts = covers(project, layer, *t, &bounds)?;
                 let others = layers
                     .iter()
                     .filter(|l| l.clip.id != layer.clip.id)
                     .filter_map(|l| {
-                        let d = shifts.iter().find(|(moved, _)| *moved == l.clip.id).map_or([0.0, 0.0], |(_, d)| *d);
-                        Some(covers(project, l, *t, &bounds)?.into_iter().map(move |p| shifted(p.rect, d)))
+                        let (d, k) = shifts
+                            .iter()
+                            .find(|(moved, ..)| *moved == l.clip.id)
+                            .map_or(([0.0, 0.0], 1.0), |(_, d, k)| (*d, *k));
+                        Some(covers(project, l, *t, &bounds)?.into_iter().map(move |p| shifted(scaled(p.rect, k), d)))
                     })
                     .flatten()
                     .collect();
-                Some(Sample { t: *t, parts, faces: faces[all.binary_search(t).ok()?].clone(), others })
+                Some(Sample { t: *t, parts, faces: faces[all.binary_search(look).ok()?].clone(), others })
             })
             .collect();
         let over = |s: &Sample| s.faces.iter().copied().find(|f| s.parts.iter().any(|p| overlap(p.rect, *f)));
@@ -149,11 +206,21 @@ pub fn covered_faces(
         let clip = layer.clip;
         let half = every / 2;
         let rests = samples.iter().any(|s| s.parts.iter().any(|p| !p.moving));
-        let suggestion = rests.then(|| place(&samples, area, layer.kind != STICKER, project)).flatten().map(|d| {
-            shifts.push((&clip.id, d));
+        let sizes = if layer.kind == STICKER { &SMALLER[..] } else { &SMALLER[..1] };
+        let side = project.canvas.width.min(project.canvas.height) as f32;
+        let smaller = |k: f32| -> Option<([f32; 2], f32)> {
+            let samples: Vec<Sample> = samples.iter().map(|s| s.smaller(k)).collect();
+            let least =
+                samples.iter().flat_map(|s| &s.parts).map(|p| p.rect[2].max(p.rect[3])).fold(f32::MAX, f32::min);
+            let d =
+                (k == 1.0 || least >= SMALLEST * side).then(|| place(&samples, area, layer.kind != STICKER, project));
+            Some((d.flatten()?, k))
+        };
+        let suggestion = rests.then(|| sizes.iter().find_map(|&k| smaller(k))).flatten().map(|(d, k)| {
+            shifts.push((&clip.id, d, k));
             Suggestion {
-                layer: int(shifted(around(&shown.parts), d)),
-                edits: moved(clip, [d[0] / project.canvas.width as f32, d[1] / project.canvas.height as f32]),
+                layer: int(shifted(scaled(around(&shown.parts), k), d)),
+                edits: moved(clip, [d[0] / project.canvas.width as f32, d[1] / project.canvas.height as f32], k),
             }
         });
         out.push(Covered {
@@ -197,7 +264,7 @@ pub struct Overlay<'a> {
 
 impl<'a> Overlays<'a> {
     pub fn of(project: &'a Project, text: &mut TextRenderer) -> Self {
-        let mut layers = layers(project, text);
+        let mut layers = layers(project, STICKER_MAX_AREA, text);
         for track in project.tracks.iter().filter(|t| !t.hidden) {
             for clip in &track.clips {
                 let (kind, label) = match &clip.content {
@@ -357,6 +424,14 @@ struct Sample {
     others: Vec<Rect>,
 }
 
+impl Sample {
+    /// With the layer at `k` of its size.
+    fn smaller(&self, k: f32) -> Sample {
+        let parts = self.parts.iter().map(|p| Part { rect: scaled(p.rect, k), ..*p }).collect();
+        Sample { t: self.t, parts, faces: self.faces.clone(), others: self.others.clone() }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Part {
     rect: Rect,
@@ -379,9 +454,10 @@ fn solid(project: &Project, clip: &Clip, t: i64) -> Vec<Part> {
     solid_parts(project, clip, t).into_iter().map(|s| Part { rect: s.rect, moving: s.moving }).collect()
 }
 
-/// The texts, stickers and graphics of the visible tracks. A sticker is a picture over the main track smaller than half
-/// the canvas; a larger one is B-roll, and a graphic as large a full-screen card, which hide the face on purpose.
-fn layers<'a>(project: &'a Project, text: &mut TextRenderer) -> Vec<Layer<'a>> {
+/// The texts, stickers and graphics of the visible tracks. A sticker is a picture over the main track smaller than
+/// `most` of the canvas; a larger one is B-roll, and a graphic over half of it a full-screen card, which hide the face on
+/// purpose.
+fn layers<'a>(project: &'a Project, most: f32, text: &mut TextRenderer) -> Vec<Layer<'a>> {
     let canvas = (project.canvas.width * project.canvas.height) as f32;
     let mut layers = Vec::new();
     for track in project.tracks.iter().filter(|t| !t.hidden) {
@@ -398,7 +474,7 @@ fn layers<'a>(project: &'a Project, text: &mut TextRenderer) -> Vec<Layer<'a>> {
                     let small = layer_bounds(project, middle, text)
                         .iter()
                         .find(|(id, ..)| *id == clip.id)
-                        .is_some_and(|(_, shown, _)| bbox(shown)[2] * bbox(shown)[3] < STICKER_MAX_AREA * canvas);
+                        .is_some_and(|(_, shown, _)| bbox(shown)[2] * bbox(shown)[3] < most * canvas);
                     if !small {
                         continue;
                     }
@@ -474,9 +550,10 @@ fn place(samples: &[Sample], area: Rect, upright_first: bool, project: &Project)
     upright.or_else(|| nearest(steps(w).flat_map(|dx| steps(h).map(move |dy| [dx, dy])).collect()))
 }
 
-/// The edits that shift a clip by `d`, in fractions of the canvas: its transform, or every keyframe, which replace it.
-fn moved(clip: &Clip, [dx, dy]: [f32; 2]) -> Vec<EditCmd> {
-    let shift = |t: &Transform| Transform { x: t.x + dx, y: t.y + dy, ..t.clone() };
+/// The edits that shift a clip by `d`, in fractions of the canvas, at `k` of its size: its transform, or every keyframe,
+/// which replace it.
+fn moved(clip: &Clip, [dx, dy]: [f32; 2], k: f32) -> Vec<EditCmd> {
+    let shift = |t: &Transform| Transform { x: t.x + dx, y: t.y + dy, scale: t.scale * k, ..t.clone() };
     if clip.keyframes.is_empty() {
         let (ClipContent::Media { transform, .. }
         | ClipContent::Text { transform, .. }
@@ -510,6 +587,11 @@ fn around(parts: &[Part]) -> Rect {
 
 pub(crate) fn shifted(r: Rect, [dx, dy]: [f32; 2]) -> Rect {
     [r[0] + dx, r[1] + dy, r[2], r[3]]
+}
+
+/// `k` of the size, around the same middle.
+fn scaled(r: Rect, k: f32) -> Rect {
+    [r[0] + r[2] * (1.0 - k) / 2.0, r[1] + r[3] * (1.0 - k) / 2.0, r[2] * k, r[3] * k]
 }
 
 pub(crate) fn overlap(a: Rect, b: Rect) -> bool {
@@ -548,6 +630,21 @@ mod tests {
         // A face filling the whole safe area leaves no place, and a text wider than it has none either.
         assert!(place(&[sample(caption, vec![area])], area, true, &project).is_none());
         assert!(place(&[sample([90.0, 1190.0, 900.0, 120.0], vec![face])], area, true, &project).is_none());
+    }
+
+    #[test]
+    fn a_picture_with_no_room_at_its_size_goes_beside_the_face_smaller() {
+        let project = Project::new("covered");
+        let area = free_area(&project);
+        // A close face, captions under it, and a square picture over the mouth, as an agent put it.
+        let mut over = sample([238.0, 504.0, 605.0, 605.0], vec![[323.0, 235.0, 289.0, 309.0]]);
+        over.others.push([150.0, 1180.0, 780.0, 130.0]);
+        assert!(place(&[over.smaller(1.0)], area, false, &project).is_none());
+        let small = over.smaller(0.85);
+        assert_eq!(around(&small.parts)[2].round(), 514.0);
+        let d = place(&[small], area, false, &project).unwrap();
+        let there = shifted(scaled(over.parts[0].rect, 0.85), d);
+        assert!(!overlap(there, over.faces[0]) && !overlap(there, over.others[0]), "{there:?}");
     }
 
     #[test]
@@ -619,11 +716,11 @@ mod tests {
                 words: Vec::new(),
             },
         );
-        let edits = moved(&clip, [0.0, 0.1]);
+        let edits = moved(&clip, [0.0, 0.1], 1.0);
         let [EditCmd::UpdateClip { transform: Some(t), .. }] = edits.as_slice() else { panic!() };
         assert!((t.y - 0.25).abs() < 1e-6);
         clip.keyframes = vec![key(0, 0.0), key(500_000, 0.2)];
-        let edits = moved(&clip, [0.05, -0.1]);
+        let edits = moved(&clip, [0.05, -0.1], 1.0);
         let [EditCmd::SetKeyframes { keyframes, .. }] = edits.as_slice() else { panic!() };
         assert!(
             keyframes.iter().zip([-0.1, 0.1]).all(|(k, y)| (k.transform.y - y).abs() < 1e-6 && k.transform.x == 0.05)
@@ -641,7 +738,7 @@ mod tests {
                 transform: Transform { x: 0.2, ..Transform::default() },
             },
         );
-        let edits = moved(&graphic, [0.0, 0.1]);
+        let edits = moved(&graphic, [0.0, 0.1], 1.0);
         let [EditCmd::UpdateClip { transform: Some(t), .. }] = edits.as_slice() else { panic!() };
         assert!((t.x - 0.2).abs() < 1e-6 && (t.y - 0.1).abs() < 1e-6);
     }

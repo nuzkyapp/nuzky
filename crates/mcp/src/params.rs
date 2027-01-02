@@ -906,7 +906,8 @@ pub struct RoughCut {
     /// hide punches in where the speaker jumps; left out, the creator's style decides, else hide.
     pub jumps: Option<Jumps>,
     /// "9:16", "4:5" or "1:1" reframes footage of another shape, following the speaker's face. "16:9" makes the canvas
-    /// wide, for footage not framed for another shape before. Left out, the canvas stays.
+    /// wide, for footage not framed for another shape before. Left out, the canvas stays and footage fills preset's
+    /// shape.
     pub format: Option<String>,
     /// Captions over the speech as build_captions makes them without arguments. Default true.
     pub captions: Option<bool>,

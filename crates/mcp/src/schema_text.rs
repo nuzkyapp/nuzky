@@ -8,8 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Map, Value, json};
 
 /// Replaces `property`, an array of one tagged union in `$defs`, with an array of objects whose description
-/// spells out the union and the types it shares as brief text, and drops `$defs`. The server still checks every
-/// edit in full.
+/// spells out the union and the types it shares as brief text, and drops `$defs`. The objects say that they take more
+/// fields: without it some of OpenRouter's providers let a model write only the ones listed. The server still checks
+/// every edit in full.
 pub(crate) fn as_text(schema: &mut Value, property: &str) {
     let Some(union) = union_of(schema, property) else { return };
     let Some(Value::Object(defs)) = schema.as_object_mut().and_then(|root| root.remove("$defs")) else { return };
@@ -27,7 +28,12 @@ pub(crate) fn as_text(schema: &mut Value, property: &str) {
     *field = json!({
         "type": "array",
         "description": description,
-        "items": {"type": "object", "properties": {"type": {"type": "string", "enum": tags}}, "required": ["type"]},
+        "items": {
+            "type": "object",
+            "properties": {"type": {"type": "string", "enum": tags}},
+            "required": ["type"],
+            "additionalProperties": true,
+        },
     });
 }
 

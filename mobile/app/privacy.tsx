@@ -50,7 +50,7 @@ export default function Privacy() {
           />
           <Row
             label="OpenRouter"
-            detail="OpenRouter and the company that runs your model get the same, with your API key. When you or AI have a sound made, OpenRouter and Google or ByteDance get its description."
+            detail="OpenRouter and the company that runs your model get the same, with your API key and a random number for the chat. When you or AI have a sound made, OpenRouter and Google or ByteDance get its description."
             value={keys?.openrouter.key ? 'On' : 'Off'}
             onPress={ai}
           />

@@ -1652,7 +1652,7 @@ A whole rough cut in one call: cut the words you name, shorten pauses, set the f
 
 - `delete` (array of arrays; optional): INCLUSIVE word ranges to cut: the analysis's suggested_delete you kept and your own slips. Empty shortens the pauses only.
 - `delete_hesitations` (array of integers; optional): after_word of each hesitation from analyze fillers to cut.
-- `format` (string; optional): "9:16", "4:5" or "1:1" reframes footage of another shape, following the speaker's face. "16:9" makes the canvas wide, for footage not framed for another shape before. Left out, the canvas stays.
+- `format` (string; optional): "9:16", "4:5" or "1:1" reframes footage of another shape, following the speaker's face. "16:9" makes the canvas wide, for footage not framed for another shape before. Left out, the canvas stays and footage fills preset's shape.
 - `jumps` (one of `"hide"`, `"keep"`; optional): hide punches in where the speaker jumps; left out, the creator's style decides, else hide.
 - `pace` (one of `"fast"`, `"natural"`, `"calm"`; optional)
 - `path` (string; optional): A NEW file to export to once the run is kept, with preset; a relative path as in export_video.
@@ -1702,7 +1702,8 @@ A whole rough cut in one call: cut the words you name, shorten pauses, set the f
   },
   "reframe": null,
   "revision": 0,
-  "sound": null
+  "sound": null,
+  "undo_run_id": "RUN_ID"
 }
 ```
 
