@@ -85,6 +85,8 @@ struct Chip {
     session: Option<Session>,
 }
 
+/// A computer's processor is quick enough and was not compared.
+const DRAWS_VIDEO: bool = HAS_CHIP && cfg!(target_os = "ios");
 /// Pictures of one size after which more are likely to come.
 const VIDEO: usize = 12;
 
@@ -100,7 +102,7 @@ impl Chip {
             *self = Self { size, ..Self::default() };
         }
         self.seen += 1;
-        if self.seen == VIDEO && HAS_CHIP {
+        if self.seen == VIDEO && DRAWS_VIDEO {
             self.making = std::thread::Builder::new().name("chip".into()).spawn(make).ok();
         }
         if let Some(made) = self.making.take_if(|making| making.is_finished()) {
@@ -201,7 +203,7 @@ impl Detection {
 /// YuNet (OpenCV Zoo): BGR 0..255 in, padded to a multiple of 32; decoding follows OpenCV's
 /// `FaceDetectorYN`.
 ///
-/// In a video the graphics chip looks, on an iPhone 17 in a third of the time.
+/// In a video an iPhone's graphics chip looks, on an iPhone 17 in a third of the time.
 pub struct Yunet {
     processor: Session,
     file: PathBuf,
@@ -580,7 +582,7 @@ impl Selfie {
 /// Robust Video Matting: the frames of a stretch of video in order, the person's alpha in every pixel out. It
 /// carries what it saw in the frames before to the next, so the outline holds still and hair stays hair.
 ///
-/// In a video the graphics chip draws it (`lean::sized`), on an iPhone 17 in 27 instead of 73 ms a frame and with a
+/// In a video an iPhone's graphics chip draws it (`lean::sized`), on an iPhone 17 in 27 instead of 73 ms and with a
 /// thirteenth of the processor's work, the same to five decimal places.
 pub struct Matting {
     processor: Session,

@@ -162,8 +162,9 @@ pub struct Renderer {
     proxies: Option<PathBuf>,
     /// It draws a whole export, whose files are read through, and not single frames.
     exports: bool,
-    /// Clips whose pictures only the graphics chip looks at get them as the hardware decoded them (`crate::coded`).
-    coded: bool,
+    /// The ids of clips whose pictures only the graphics chip looks at, which come as the hardware decoded them
+    /// (`crate::coded`).
+    coded: HashSet<String>,
     /// The person mattes of clips with a background (`crate::matte`), and what to draw while one is not made.
     mattes: Option<(Mattes, Pending)>,
     /// The outlines of objects cut out of clips (`crate::object`), read beside the mattes.
@@ -802,7 +803,7 @@ impl Renderer {
             solids: [[0, 0, 0, 0], [0, 0, 0, 255], [255; 4]].map(|c| Image::new(1, 1, Arc::new(c.to_vec()))),
             proxies: None,
             exports: false,
-            coded: false,
+            coded: HashSet::new(),
             mattes: None,
             objects: None,
             holding: false,
@@ -1169,17 +1170,18 @@ impl Renderer {
     }
 
     /// Hands the hardware decoder's pictures of `project` to the graphics chip as they are, where nothing else reads them:
-    /// a blurred canvas and colour fields do.
+    /// a blurred canvas, colour fields, eye contact, a blurred background and a cutout do. Each clip is settled here once,
+    /// as a frame may draw it in several ways from one decoder.
     pub(crate) fn take_coded(&mut self, project: &Project) {
-        let mut clips = project.tracks.iter().flat_map(|track| &track.clips);
-        self.coded = project.canvas.background_blur <= 0.0 && !clips.any(crate::graphics::has_fields);
-    }
-
-    /// Whether only the graphics chip looks at the pictures of `clip`, in every way a frame draws it.
-    fn is_coded(&self, clip: &Clip) -> bool {
-        self.coded
-            && matches!(&clip.content, ClipContent::Media { eye_contact: false, background, cutout, .. }
+        let clips = || project.tracks.iter().flat_map(|track| &track.clips);
+        if project.canvas.background_blur > 0.0 || clips().any(crate::graphics::has_fields) {
+            return;
+        }
+        let on_chip = |clip: &&Clip| {
+            matches!(&clip.content, ClipContent::Media { eye_contact: false, background, cutout, .. }
                 if cutout.is_none() && !matches!(background, Background::Blur { .. }))
+        };
+        self.coded = clips().filter(on_chip).map(|clip| clip.id.clone()).collect();
     }
 
     /// Frames come back in the planes of `layout`, which an encoder takes, instead of RGBA, where the graphics chip can
@@ -1589,7 +1591,7 @@ impl Renderer {
             let side = self.gpu.max_texture_dimension();
             let size = decode_resolution(project, clip, asset, k, side, steadied, copy.is_some());
             let backward = crate::retime::Retime::of(clip).is_some_and(|map| map.reverse()) != reverse;
-            let coded = self.is_coded(clip);
+            let coded = self.coded.contains(&clip.id);
             let worker = self.worker(&clip.id, &asset.path, copy.as_ref(), false);
             worker.give_coded(coded);
             worker.get(source_time(clip, first).min((asset.duration_us - 1).max(0)), size, false, None, backward).ok();
@@ -1808,7 +1810,7 @@ impl Renderer {
                     }
                 }
                 let size_read = decoded(copy.is_some());
-                let coded = self.is_coded(clip);
+                let coded = self.coded.contains(&clip.id);
                 let worker = self.worker(&clip.id, &asset.path, copy.as_ref(), patience.is_some());
                 worker.give_coded(coded);
                 let got = worker.get(source_t, size_read, playing, patience, backward);
