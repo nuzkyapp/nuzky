@@ -252,7 +252,8 @@ function pages({ whole, aspect, open, keyboard }: Given, width: number): Places 
     const across = middle - 37;
     const tall = Math.min(across / aspect, shown - 34);
     const play = top + tall + 5;
-    const from = Math.max(366, play + 60);
+    /** Under a panel as tall as beside a vertical video, as long as the lanes keep what they have there. */
+    const from = Math.max(play + 60, Math.min(20 + height - 297 + 16, height - 179));
     return {
       ...NONE,
       title: { left: 16, top: 16, width: across, height: 30, middle: true },
