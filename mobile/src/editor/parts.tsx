@@ -788,7 +788,7 @@ const styles = StyleSheet.create({
   note: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 28 },
   noteText: { flex: 1, color: color.fg, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
   noteAction: { color: color.accent, fontFamily: font.semibold, fontSize: 13 },
-  option: { height: 44, paddingHorizontal: 2, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
+  option: { height: 44, paddingHorizontal: 2, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 },
   optionValue: { flexShrink: 1 },
   optionLabel: { color: color.fg, fontFamily: font.regular, fontSize: 14 },
   value: { flexDirection: 'row', alignItems: 'center', gap: 4 },
