@@ -13,13 +13,17 @@ const DIALOG = {
 
 const NIGHT = 'AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_YES)';
 
+/** What changes when a phone opens or closes: unless the app takes these itself, Android makes its screen again. */
+const KEPT = ['density', 'screenLayout', 'screenSize', 'smallestScreenSize', 'orientation'];
+
 /** What Nuzky uses but works without, as its permissions would otherwise keep it from phones and tablets that lack them. */
 const OPTIONAL = ['android.hardware.camera', 'android.hardware.camera.autofocus', 'android.hardware.microphone'];
 
 /**
  * What Expo's Android template leaves for the app to say: Nuzky is dark whatever the phone's theme is, opens on its own
  * background with the scissors instead of the template's placeholder, and keeps its left-to-right layout, as it is in
- * English only and the timeline runs from left to right.
+ * English only and the timeline runs from left to right. A phone that opens, closes or changes the size of its display
+ * keeps the screen it shows.
  */
 module.exports = function android(config) {
   const background = config.backgroundColor;
@@ -27,6 +31,8 @@ module.exports = function android(config) {
   config = withAndroidManifest(config, (mod) => {
     const { manifest } = mod.modResults;
     manifest.application[0].$['android:supportsRtl'] = 'false';
+    const main = manifest.application[0].activity.find(({ $ }) => $['android:name'] === '.MainActivity');
+    main.$['android:configChanges'] = [...new Set([...main.$['android:configChanges'].split('|'), ...KEPT])].join('|');
     const optional = OPTIONAL.map((name) => ({ $: { 'android:name': name, 'android:required': 'false' } }));
     manifest['uses-feature'] = [...(manifest['uses-feature'] ?? []).filter(({ $ }) => !OPTIONAL.includes($['android:name'])), ...optional];
     return mod;

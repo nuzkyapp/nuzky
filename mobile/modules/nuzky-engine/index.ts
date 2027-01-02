@@ -49,7 +49,8 @@ export const askLater = (on: boolean) => native.askLater(on);
 /** Whether the phone shows the time of day as 23:33 rather than 11:33 PM, which its language does not tell. */
 export const clock24 = () => native.clock24();
 
-/** iOS: from now on `hinge` events say when a phone that folds is `half`-folded, and when it no longer is. */
+/** From now on `hinge` events say when a phone that folds is `half`-folded, and when it no longer is. On Android they also
+ * have the `fold`, in pixels of the window. */
 export const watchHinge = () => native.watchHinge();
 
 /** Asks the user for the microphone the first time and readies the phone's sound for recording, or `on` false for playing

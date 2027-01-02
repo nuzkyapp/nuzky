@@ -21,9 +21,11 @@ import android.os.Handler
 import android.os.Looper
 import android.text.format.DateFormat
 import android.view.View
+import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.WindowManager
 import android.widget.ImageView
+import com.swmansion.rnscreens.Screen
 import expo.modules.interfaces.permissions.Permissions
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.Promise
@@ -98,7 +100,10 @@ class NuzkyEngineModule : Module() {
       Engine.tell("background", JSONObject().put("on", false))
       keepAwake()
       SignIn.returned()
+      appContext.currentActivity?.let(Hinge::returned)
     }
+
+    OnActivityDestroys { Hinge.stop() }
 
     OnActivityEntersBackground {
       Engine.tell("background", JSONObject().put("on", true).put("gpu", true))
@@ -158,6 +163,8 @@ class NuzkyEngineModule : Module() {
       keepAwake()
     }
 
+    AsyncFunction("watchHinge") { appContext.currentActivity?.let(Hinge::follow) }.runOnQueue(Queues.MAIN)
+
     Function("clock24") { DateFormat.is24HourFormat(Engine.context) }
 
     AsyncFunction("microphone") { on: Boolean, promise: Promise ->
@@ -205,6 +212,19 @@ class NuzkyEngineModule : Module() {
 
     fun send(kind: String, json: String) {
       current?.get()?.sendEvent("onEngine", mapOf("kind" to kind, "json" to json))
+    }
+
+    /** When a phone opens to a display with another density, react-native-screens tells its screens' size in points of
+     * the old one and never again, as their pixels stay. They tell it again once the change is over, twice for a phone
+     * that takes longer; the same size changes nothing. */
+    fun measureAgain() {
+      val window = current?.get()?.appContext?.currentActivity?.window?.decorView ?: return
+      for (wait in longArrayOf(100, 600)) window.postDelayed({ tellSizes(window) }, wait)
+    }
+
+    private fun tellSizes(view: View) {
+      if (view is Screen) view.updateState(view.width, view.height, (view.top + view.translationY).toInt())
+      if (view is ViewGroup) for (i in 0 until view.childCount) tellSizes(view.getChildAt(i))
     }
 
     /** The screen stays on while Nuzky shows and something plays or works. The first work also asks whether Android may
