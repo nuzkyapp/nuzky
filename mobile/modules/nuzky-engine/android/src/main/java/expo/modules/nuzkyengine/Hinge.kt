@@ -9,18 +9,20 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.lang.ref.WeakReference
 
-/** Tells JavaScript where the window folds, in pixels of the window, and whether the phone is half-folded, as on a
+/** Tells JavaScript where the window folds, in points of the window, and whether the phone is half-folded, as on a
  * table. A fold that does not separate the window is only a line on a flat screen. */
 object Hinge {
   private var following: Job? = null
   private var activity: WeakReference<Activity>? = null
+  private var fold: FoldingFeature? = null
 
   fun follow(now: Activity) {
     stop()
     activity = WeakReference(now)
     following = MainScope().launch {
       WindowInfoTracker.getOrCreate(now).windowLayoutInfo(now).collect { layout ->
-        tell(layout.displayFeatures.filterIsInstance<FoldingFeature>().firstOrNull())
+        fold = layout.displayFeatures.filterIsInstance<FoldingFeature>().firstOrNull()
+        tell()
       }
     }
   }
@@ -35,16 +37,19 @@ object Hinge {
     following = null
   }
 
-  private fun tell(fold: FoldingFeature?) {
+  /** The fold in points of the display that shows now, whose density JavaScript may hear of later. */
+  fun tell() {
+    val density = activity?.get()?.resources?.displayMetrics?.density ?: return
+    val fold = fold
     val json = JSONObject().put("half", fold?.state == FoldingFeature.State.HALF_OPENED)
     if (fold != null) {
       json.put(
         "fold",
         JSONObject()
-          .put("left", fold.bounds.left)
-          .put("top", fold.bounds.top)
-          .put("width", fold.bounds.width())
-          .put("height", fold.bounds.height())
+          .put("left", fold.bounds.left / density)
+          .put("top", fold.bounds.top / density)
+          .put("width", fold.bounds.width() / density)
+          .put("height", fold.bounds.height() / density)
           .put("across", fold.orientation == FoldingFeature.Orientation.HORIZONTAL)
           .put("separating", fold.isSeparating)
       )

@@ -219,7 +219,10 @@ class NuzkyEngineModule : Module() {
      * that takes longer; the same size changes nothing. */
     fun measureAgain() {
       val window = current?.get()?.appContext?.currentActivity?.window?.decorView ?: return
-      for (wait in longArrayOf(100, 600)) window.postDelayed({ tellSizes(window) }, wait)
+      for (wait in longArrayOf(100, 600)) window.postDelayed({
+        tellSizes(window)
+        Hinge.tell()
+      }, wait)
     }
 
     private fun tellSizes(view: View) {

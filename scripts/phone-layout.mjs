@@ -11,7 +11,7 @@ const ts = createRequire(new URL('mobile/package.json', root))('typescript');
 /** `layout.tsx`, `places.ts` and `Rail.tsx` of a commit or of the working tree, as `os` runs them. */
 function load(os, ref) {
   const stubs = {
-    'react-native': { Platform: { OS: os }, PixelRatio: { get: () => 1 }, StyleSheet: { create: (styles) => styles } },
+    'react-native': { Platform: { OS: os }, StyleSheet: { create: (styles) => styles } },
     './theme': { color: {}, font: {} },
     react: { createContext: () => ({}) },
     zustand: { create: () => () => {} },

@@ -1,5 +1,5 @@
 import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
-import { PixelRatio, Platform, View, useWindowDimensions, type StyleProp, type ViewStyle } from 'react-native';
+import { Platform, View, useWindowDimensions, type StyleProp, type ViewStyle } from 'react-native';
 import { create } from 'zustand';
 import { SafeAreaInsetsContext, SafeAreaProvider, useSafeAreaFrame, useSafeAreaInsets, type EdgeInsets } from 'react-native-safe-area-context';
 
@@ -215,12 +215,8 @@ export function useSides() {
 
 const useHinge = create<{ half: boolean; fold: Fold | null }>(() => ({ half: false, fold: null }));
 
-/** A fold as Android tells of it, in pixels; one of a flat screen without a gap is no matter of the layout. */
-function separating(fold?: Fold & { separating: boolean }): Fold | null {
-  if (!fold?.separating) return null;
-  const dp = (pixels: number) => pixels / PixelRatio.get();
-  return { left: dp(fold.left), top: dp(fold.top), width: dp(fold.width), height: dp(fold.height), across: fold.across };
-}
+/** A fold as Android tells of it; one of a flat screen without a gap is no matter of the layout. */
+const separating = (fold?: Fold & { separating: boolean }): Fold | null => (fold?.separating ? fold : null);
 
 /** Follows the hinge of a phone that folds. */
 export function followHinge() {
