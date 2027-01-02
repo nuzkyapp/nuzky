@@ -65,7 +65,7 @@ pub struct TurnRequest {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub prompt: Message,
-    /// An empty folder of Nuzky's own, so no project instructions or settings load from it.
+    /// A folder of Nuzky's own, so no project instructions or settings load from it.
     pub cwd: PathBuf,
     /// Nuzky's data folder, where OpenCode's and Gemini's conversations keep the tools they got.
     pub data: PathBuf,
@@ -242,7 +242,10 @@ impl Turn {
         let (mut cmd, cwd) = match req.agent {
             AgentId::Claude => (claude::command(&req), req.cwd.clone()),
             AgentId::Opencode => (opencode::command(&req)?, req.cwd.clone()),
-            AgentId::Codex => (codex::command(&req), req.cwd.clone()),
+            AgentId::Codex => {
+                codex::write_base(&req.cwd).context("Writing Codex's instructions")?;
+                (codex::command(&req), req.cwd.clone())
+            }
             AgentId::ChatGpt | AgentId::OpenRouter => {
                 bail!("{} runs in Nuzky, not as a process", req.agent.name())
             }
