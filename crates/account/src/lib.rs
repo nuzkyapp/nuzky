@@ -220,7 +220,7 @@ impl Account {
                     Ok(who) if reg.subject.as_deref() == Some(who.sub.as_str()) => {
                         reg.email = Some(who.email);
                         reg.name = who.name;
-                        reg.picture = self.keep_picture(&http, reg.picture.take(), who.picture);
+                        reg.picture = picture::keep(&http, &self.dir, &self.issuer, reg.picture.take(), who.picture);
                         reg.save(&self.dir)?;
                     }
                     Ok(_) => log::warn!("The Nuzky account server named another account after renewing"),
@@ -356,7 +356,7 @@ impl Account {
             reg.subject = Some(who.sub);
             reg.email = Some(who.email);
             reg.name = who.name;
-            reg.picture = self.keep_picture(&http, reg.picture.take(), who.picture);
+            reg.picture = picture::keep(&http, &self.dir, &self.issuer, reg.picture.take(), who.picture);
             reg.save(&self.dir)?;
             (reg, replaced)
         };
@@ -551,11 +551,6 @@ impl Account {
         };
         let subject = reg.subject.context("SYNC_FAILED: the sign-in names no account")?;
         Ok(Some((subject, tokens.access_token)))
-    }
-
-    /// The phone shows no picture, so it asks Google for none.
-    fn keep_picture(&self, http: &ureq::Agent, kept: Option<String>, asked: Option<String>) -> Option<String> {
-        picture::keep(http, &self.dir, &self.issuer, kept, asked.filter(|_| !self.phone))
     }
 
     fn signed_in(&self, reg: Registration) -> Status {
