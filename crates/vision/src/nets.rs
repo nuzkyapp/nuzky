@@ -39,9 +39,6 @@ fn builder(threads: usize) -> Result<SessionBuilder> {
     builder.with_intra_op_spinning(false).map_err(ort_error)
 }
 
-/// Whether the models that enlarge pictures and follow objects run on the graphics chip: on a Mac's, through Core ML.
-pub(crate) const HAS_CHIP: bool = cfg!(target_os = "macos");
-
 /// A builder of sessions on the graphics chip, with the sizes the model leaves open set to `sizes`; an error where
 /// there is no Core ML. iOS takes the chip from an app in the background, so runs go through `with_chip`.
 #[cfg_attr(not(target_vendor = "apple"), allow(unused_variables))]
@@ -64,15 +61,6 @@ pub(crate) fn chip_builder(sizes: &[(&str, i64)]) -> Result<SessionBuilder> {
     }
     #[cfg(not(target_vendor = "apple"))]
     bail!("No model runs on this graphics chip")
-}
-
-/// The session of `path` on the graphics chip (`chip_builder`), where the chip takes it.
-pub(crate) fn chip(path: &Path, sizes: &[(&str, i64)]) -> Option<Session> {
-    if !HAS_CHIP {
-        return None;
-    }
-    let built = chip_builder(sizes).and_then(|mut builder| builder.commit_from_file(path).map_err(ort_error));
-    built.inspect_err(|error| log::warn!("Running {} on the processor: {error:#}", path.display())).ok()
 }
 
 /// The graphics chip's session of a model the processor can run as well, for a video, whose pictures all have one size.

@@ -12,13 +12,13 @@ use anyhow::{Context, Result, ensure};
 use nuzky_engine::matte::LONG_SIDE;
 use nuzky_engine::model::{Asset, Clip, CutoutMark, Project};
 use nuzky_engine::object::{self, Frames, From, Objects, Outline, Seen, Track, Writer};
-use ort::session::{RunOptions, Session};
+use ort::session::Session;
 use ort::value::Tensor;
 
 use crate::frame::Frame;
 use crate::matte::give_way;
 use crate::models;
-use crate::nets::{cancellable, check_cancel, chip, normalised, ort_error, session, with_chip};
+use crate::nets::{cancellable, check_cancel, normalised, ort_error, session};
 
 /// The side of the square the model looks at a frame in, of the outlines it answers and of its smallest features.
 const SIDE: usize = 1024;
@@ -68,6 +68,35 @@ fn on_chip(path: &Path, threads: usize) -> Result<Session> {
     session(path, threads)
 }
 
+/// A session on the graphics chip, with the sizes the model leaves open set to these.
+#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+fn chip(path: &Path, sizes: &[(&str, i64)]) -> Option<Session> {
+    #[cfg(target_os = "macos")]
+    {
+        use ort::ep::coreml::{ComputeUnits, CoreML, ModelFormat};
+        let chip = CoreML::default()
+            .with_model_format(ModelFormat::MLProgram)
+            .with_compute_units(ComputeUnits::CPUAndGPU)
+            .with_static_input_shapes(true)
+            .build()
+            .error_on_failure();
+        let build = || -> Result<Session> {
+            crate::runtime::require()?;
+            let mut builder =
+                Session::builder().map_err(ort_error)?.with_execution_providers([chip]).map_err(ort_error)?;
+            for (name, size) in sizes {
+                builder = builder.with_dimension_override(*name, *size).map_err(ort_error)?;
+            }
+            builder.commit_from_file(path).map_err(ort_error)
+        };
+        match build() {
+            Ok(session) => return Some(session),
+            Err(error) => log::warn!("Following objects on the processor: {error:#}"),
+        }
+    }
+    None
+}
+
 struct Encoder(Session);
 
 impl Encoder {
@@ -78,7 +107,7 @@ impl Encoder {
     fn look(&mut self, square: &[u8], cancel: &AtomicBool) -> Result<Features> {
         let input = tensor(&[1, 3, SIDE, SIDE], normalised(square))?;
         let session = &mut self.0;
-        let run = |options: &RunOptions| {
+        cancellable(cancel, |options| {
             let out = session.run_with_options(ort::inputs!["pixel_values" => input], options).map_err(ort_error)?;
             let take = |name: &str| values(&out[name]);
             Ok(Features {
@@ -87,8 +116,7 @@ impl Encoder {
                 coarse: take("feats2")?,
                 places: take("pos2")?,
             })
-        };
-        with_chip(cancel, || cancellable(cancel, run))
+        })
     }
 }
 
@@ -235,11 +263,10 @@ impl Follower {
             "is_mask_from_pts" => Tensor::from_array((vec![1usize], vec![marked])).map_err(ort_error)?,
         ];
         let session = &mut self.memory;
-        let run = |options: &RunOptions| {
+        let (tokens, places) = cancellable(cancel, |options| {
             let out = session.run_with_options(inputs, options).map_err(ort_error)?;
             Ok((values(&out["memory_tokens"])?, values(&out["memory_pos_enc"])?))
-        };
-        let (tokens, places) = with_chip(cancel, || cancellable(cancel, run))?;
+        })?;
         ensure!(tokens.len() == FRAME_TOKENS * TOKEN && places.len() == tokens.len(), "Unexpected memory of an object");
         self.token_places = places;
         Ok(Remembered { tokens: Arc::new(tokens), pointer: found.pointer.clone() })
@@ -288,11 +315,10 @@ impl Follower {
             None
         };
         let session = on_chip.unwrap_or(&mut self.attention);
-        let run = |options: &RunOptions| {
+        let together = cancellable(cancel, |options| {
             let out = session.run_with_options(inputs, options).map_err(ort_error)?;
             values(&out["conditioned_features"])
-        };
-        let together = with_chip(cancel, || cancellable(cancel, run))?;
+        })?;
         ensure!(together.len() == CELLS * FEATURES, "Unexpected features of an object");
         Ok(by_plane(&together))
     }
