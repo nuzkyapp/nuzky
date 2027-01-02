@@ -7,6 +7,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -223,6 +224,25 @@ class NuzkyEngineModule : Module() {
         tellSizes(window)
         Hinge.tell()
       }, wait)
+    }
+
+    /** A large display lets no app choose its orientation and drops what is asked there, so a closed phone would stay upright
+     * as the last screen on its small display wanted. A screen that turns freely asks again once a phone is closed or opened;
+     * Android passes on only another value than the last one. */
+    fun turnAgain() {
+      val activity = current?.get()?.appContext?.currentActivity ?: return
+      val window = activity.window.decorView
+      window.postDelayed({
+        if (shown(window)?.screenOrientation != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) return@postDelayed
+        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_USER
+        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+      }, 600)
+    }
+
+    /** The topmost screen that says how the phone may be turned. */
+    private fun shown(view: View): Screen? {
+      if (view is ViewGroup) for (i in view.childCount - 1 downTo 0) shown(view.getChildAt(i))?.let { return it }
+      return (view as? Screen)?.takeIf { it.screenOrientation != null }
     }
 
     private fun tellSizes(view: View) {

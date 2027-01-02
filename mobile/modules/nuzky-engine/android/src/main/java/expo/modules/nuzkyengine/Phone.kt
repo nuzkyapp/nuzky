@@ -65,6 +65,7 @@ object Sound {
 object Health : ComponentCallbacks2 {
   fun watch(context: Context) {
     density = context.resources.configuration.densityDpi
+    least = context.resources.configuration.smallestScreenWidthDp
     context.registerComponentCallbacks(this)
     if (Build.VERSION.SDK_INT < 29) return
     context.getSystemService(PowerManager::class.java).addThermalStatusListener { status ->
@@ -84,10 +85,13 @@ object Health : ComponentCallbacks2 {
   override fun onLowMemory() = Engine.tell("memoryPressure")
 
   private var density = 0
+  private var least = 0
 
   override fun onConfigurationChanged(newConfig: Configuration) {
     if (density != 0 && density != newConfig.densityDpi) NuzkyEngineModule.measureAgain()
+    if (least != 0 && least != newConfig.smallestScreenWidthDp) NuzkyEngineModule.turnAgain()
     density = newConfig.densityDpi
+    least = newConfig.smallestScreenWidthDp
   }
 }
 
