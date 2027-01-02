@@ -31,6 +31,10 @@ const UNFINISHED_WORDS: usize = 12;
 /// words of where it began.
 const RESTART_WORDS: usize = 3;
 const RESTART_SPAN: usize = 12;
+/// A sentence given up is begun again at most this many sentences later, when someone else spoke in between, after at
+/// most this many words such as "Now,".
+const INTERRUPTED_SENTENCES: usize = 5;
+const INTERRUPTED_LEAD: usize = 2;
 /// A sentence that says again the last clause of the previous one shares at least this many words with it.
 const TAIL_WORDS: usize = 4;
 /// A word this long is a content word: said differently instead of misheard, it changes what the
@@ -43,6 +47,7 @@ const MID_PAUSE_US: i64 = 300_000;
 /// A whole sentence of at most this many words said twice is as often meant so, or two people talking: "We'll see. We'll
 /// see."
 const ECHO_WORDS: usize = 3;
+const INTERRUPTED: &str = "given up and begun again after what was said in between";
 const BROKEN_OFF: &str = "broken off and begun again";
 pub(crate) const STOPS_SHORT: &str = "stops on a word no clause ends on, where another begins";
 /// Recognition writes an ellipsis for a thought given up and for a pause in a sentence that goes on alike.
@@ -244,6 +249,29 @@ pub struct Retakes {
     pub maybe: Vec<Filler>,
     /// Every group's `delete`, every filler and every unfinished attempt, sorted and merged.
     pub suggested_delete: Vec<[usize; 2]>,
+}
+
+impl Retakes {
+    /// What is given up and said again, so a finished cut that still holds it was most likely made without looking. All
+    /// of it can go at once: an attempt a group keeps, which may be the only one left, is never listed as given up.
+    pub fn said_again(&self) -> Vec<Filler> {
+        let given_up = |a: &Attempt| Filler { from: a.from, to: a.to, text: a.text.clone() };
+        let attempts = self.groups.iter().flat_map(|g| {
+            g.sentences.iter().enumerate().filter(|(k, _)| *k != g.keep).map(|(_, attempt)| given_up(attempt))
+        });
+        let kept: Vec<&Attempt> = self.groups.iter().map(|g| &g.sentences[g.keep]).collect();
+        let stays = |a: &Attempt| kept.iter().any(|k| a.from <= k.to && k.from <= a.to);
+        let reviewed = self
+            .review
+            .iter()
+            .filter(|r| [BROKEN_OFF, INTERRUPTED].contains(&r.reason.as_str()) && !stays(&r.sentences[0]));
+        let mut found: Vec<Filler> = attempts
+            .chain(self.unfinished.iter().cloned())
+            .chain(reviewed.map(|r| given_up(&r.sentences[0])))
+            .collect();
+        found.sort_by_key(|f| f.from);
+        found
+    }
 }
 
 /// A sentence: inclusive words, its fillers and the words compared with other sentences.
@@ -488,6 +516,18 @@ pub fn retakes(words: &[TimelineWord], languages: &HashMap<String, String>) -> R
         let next = Attempt::new(words, &filler, to + 1, end, true);
         review.push(Review { sentences: vec![given_up, next], reason: reason.into() });
     }
+    for (p, s) in interrupted(&sentences[..said], words) {
+        let (first, next) = (&sentences[p], &sentences[s]);
+        let cut = [first.from, first.to];
+        // Not the attempt a group keeps, nor one listed with the pieces between it and the whole one.
+        if !clear(&cut, &again) || kept.iter().chain(&given_up).any(|other| !apart(&cut, other)) {
+            continue;
+        }
+        review.retain(|r| r.sentences[0].from < cut[0] || r.sentences[0].to > cut[1]);
+        let given_up = Attempt::new(words, &filler, first.from, first.to, false);
+        let next = Attempt::new(words, &filler, next.from, next.to, true);
+        review.push(Review { sentences: vec![given_up, next], reason: INTERRUPTED.into() });
+    }
     let unfinished: Vec<Filler> =
         again.into_iter().map(|[from, to]| Filler { from, to, text: text(words, from, to) }).collect();
     review.sort_by_key(|r| r.sentences[0].from);
@@ -508,6 +548,30 @@ pub fn retakes(words: &[TimelineWord], languages: &HashMap<String, String>) -> R
     }
     let maybe = maybe_fillers(words, spoken);
     Retakes { groups, fillers, unfinished, review, maybe, suggested_delete }
+}
+
+/// Sentences that trail off or break off and the later one each is begun again in, with others between: "You've just
+/// returned from CAVES, the training pro…" "Yes, happy to see you." "Now, you just returned from CAVES, a training program."
+fn interrupted(sentences: &[Sentence], words: &[TimelineWord]) -> Vec<(usize, usize)> {
+    let given_up = |s: &Sentence| {
+        let last = words[s.to].text.trim_end();
+        s.broken || last.ends_with("...") || last.ends_with('…')
+    };
+    let again = |p: &Sentence, s: &Sentence| {
+        let (earlier, later) = (p.tokens(), s.tokens());
+        words[p.from].asset_id == words[s.from].asset_id
+            && (0..=INTERRUPTED_LEAD.min(later.len())).any(|lead| {
+                let found = prefix_match(&earlier, &later[lead..]);
+                found.accepted() && found.matched >= TAIL_WORDS && found.meaning.is_empty() && found.swapped.is_empty()
+            })
+    };
+    (0..sentences.len())
+        .filter(|&p| given_up(&sentences[p]))
+        .filter_map(|p| {
+            let later = p + 2..=(p + INTERRUPTED_SENTENCES).min(sentences.len() - 1);
+            Some((p, later.into_iter().find(|&s| again(&sentences[p], &sentences[s]))?))
+        })
+        .collect()
 }
 
 /// How many sentences back an attempt at a sentence may lie, with only fragments of it between.
@@ -868,6 +932,13 @@ fn relate(earlier: &Sentence, later: &Sentence, words: &[TimelineWord], min_word
         Some(k) => format!("\"{}\"", bare(&words[sentence.words[k].0].text)),
         None => "nothing".to_owned(),
     };
+    // "and perform the mission. And the mission was…" share no more than they differ in.
+    let content_matched = |s: &Sentence, l: &Sentence| {
+        s.words.iter().filter(|(_, w)| content(w) && l.words.iter().any(|(_, o)| alike(w, o))).count()
+    };
+    if found.meaning.is_empty() && found.swapped.is_empty() && !flipped && content_matched(short, long) <= lost.len() {
+        return Relation::Unrelated;
+    }
     let reasons: Vec<String> = found
         .meaning
         .iter()
@@ -1368,6 +1439,14 @@ mod tests {
             ("Mikrofon dejte blízko.", 900_000),
         ]);
         assert!(!found.suggested_delete.iter().any(|cut| cut[0] == 0), "{found:#?}");
+        assert!(found.said_again().iter().all(|slip| slip.from > 0), "nor is it called given up: {found:#?}");
+        let found = one(&[
+            ("Dneska vám ukážu kameru,", 700_000),
+            ("Dneska vám, ehm, ukážu kameru,", 700_000),
+            ("a taky mikrofon.", 900_000),
+        ]);
+        assert_eq!(found.groups[0].delete, [[4, 8]], "{found:#?}");
+        assert_eq!(found.said_again().iter().map(|s| s.from).collect::<Vec<_>>(), [4], "{found:#?}");
         let found =
             one(&[("Kamera musí stát pevně na stativu.", 900_000), ("Kamera musí stát na stativu ven-", 900_000)]);
         assert!(found.suggested_delete.is_empty(), "{found:#?}");
@@ -1585,6 +1664,33 @@ mod tests {
             ("Dneska vám ukážu mikrofon a kameru Sony na cesty.", 900_000),
         ]);
         assert!(!found.suggested_delete.iter().any(|&[a, _]| a <= 6), "{found:#?}");
+    }
+
+    /// An interview: the host gives a question up, the guest speaks, and the host begins again.
+    #[test]
+    fn a_sentence_begun_again_after_someone_else_spoke_is_listed_whole() {
+        let guest = ("Yes, and we are happy to hear from you.", 900_000);
+        let again = ("Now, you just returned from CAVES, a training program in Europe.", 900_000);
+        let found = one(&[("You've just returned from CAVE, the training pro...", 900_000), guest, again]);
+        assert!(found.suggested_delete.is_empty(), "{found:#?}");
+        assert_eq!(reviewed(&found), [(INTERRUPTED, vec![[0, 7], [17, 27]])]);
+        assert_eq!(found.said_again().iter().map(|f| (f.from, f.to)).collect::<Vec<_>>(), [(0, 7)]);
+        let other = ("Now, you just bought a new camera for the studio.", 900_000);
+        let found = one(&[("You've just returned from CAVE, the training pro...", 900_000), guest, other]);
+        assert!(found.review.iter().all(|r| r.reason != INTERRUPTED), "{found:#?}");
+
+        let found = one(&[
+            ("Minulý týden v pátek vyšla…", 900_000),
+            ("GPT-63 Astra…", 900_000),
+            ("Astra a lidi.", 900_000),
+            ("Minulý týden v pátek vyšla GPT-63 Astra a lidi jásali.", 900_000),
+        ]);
+        assert_eq!(found.review.iter().map(|r| r.sentences.len()).max(), Some(4), "{found:#?}");
+        let found = one(&[("We went down and we lived there for, I slept there five nights.", 900_000)]);
+        assert_eq!(reviewed(&found), [(STOPS_SHORT, vec![[3, 7], [8, 12]])]);
+        let found =
+            one(&[("And perform the mission.", 900_000), ("And the mission was to explore the cave.", 900_000)]);
+        assert!(found.review.is_empty() && found.suggested_delete.is_empty(), "{found:#?}");
     }
 
     /// Recognition ends a sentence at a pause, so the pieces between two attempts can say the opposite of the last one.
