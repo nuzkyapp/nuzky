@@ -570,7 +570,8 @@ mod tests {
 
     #[test]
     fn the_agent_holds_only_nuzky_with_its_first_tools_in_the_prompt_and_its_paths_as_written() {
-        let text = agent(&request());
+        let request = request();
+        let text = agent(&request);
         let (front, body) = text.strip_prefix("---\n").unwrap().split_once("\n---\n").unwrap();
         assert!(
             front.contains("\nexcludeDefaultComponents: true\ninheritCustomizations: false\ntools: [\"search_web\"]\n")
@@ -581,7 +582,7 @@ mod tests {
             servers,
             json!([{"name": "nuzky-panel", "command": "/opt/Nuzky app", "args": ["mcp", "--project", "/home/u/a: \"b\".nuzky"],
                     "env": {"XDG_RUNTIME_DIR": "/run/user/1000",
-                            "NUZKY_GIVEN_TOOLS": "/home/u/.local/share/nuzky/offered-tools/a1f9edb8-bc56-437d-b2fc-9b65b15c991d"}}])
+                            "NUZKY_GIVEN_TOOLS": request.data.join("offered-tools").join("a1f9edb8-bc56-437d-b2fc-9b65b15c991d")}}])
         );
         assert_eq!(
             body,

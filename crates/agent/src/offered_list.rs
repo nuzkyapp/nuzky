@@ -4,6 +4,7 @@
 use crate::installed::TurnRequest;
 use crate::offer::{keep_offered, named};
 use serde_json::Value;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 fn folder(req: &TurnRequest) -> PathBuf {
@@ -58,7 +59,18 @@ pub(crate) fn given(req: &TurnRequest) -> PathBuf {
 
 pub(crate) fn start_given(req: &TurnRequest) -> std::io::Result<()> {
     create_folder(req)?;
-    if req.resume && list(req).is_some() { Ok(()) } else { keep_offered(&given(req), "") }
+    let (list, definitions) = (given(req), definitions_line(&req.mcp.tools));
+    let same_definitions =
+        || std::fs::read_to_string(&list).is_ok_and(|kept| kept.lines().any(|line| line == definitions));
+    if req.resume && same_definitions() { Ok(()) } else { keep_offered(&list, &format!("{definitions}\n")) }
+}
+
+/// The line of a Gemini conversation's list that is no tool's name: it tells the definitions the conversation read from
+/// those of an updated Nuzky, whose tools it has to read again.
+fn definitions_line(tools: &Value) -> String {
+    let mut hash = DefaultHasher::new();
+    tools.to_string().hash(&mut hash);
+    format!("# {:016x}", hash.finish())
 }
 
 /// Without the pointer the conversation's next message gets every tool.
