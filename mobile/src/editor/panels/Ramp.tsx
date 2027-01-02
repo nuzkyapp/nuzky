@@ -22,10 +22,13 @@ import type { SpeedPoint } from '../../../../src/lib/types';
 import { sayWhy } from '../../Messages';
 import { FIXED_TEXT, color, font } from '../../theme';
 import { SideRow } from '../parts';
+import { useWideSlot } from '../state';
 
 export const times = (speed: number) => `${speed.toFixed(3).replace(/\.?0+$/, '')}×`;
 
+/** The curve's height, and in a wide slot, where the row of its points has to fit under it. */
 const HEIGHT = 104;
+const LOW = 82;
 /** Room above the fastest and under the slowest speed, so a point there stays whole. */
 const PAD = 12;
 /** The column of the scale's labels, and as much room at the other side as a point at the end takes. */
@@ -37,8 +40,8 @@ const MARKS = () => [LIMITS.maxSpeed, 1, LIMITS.minSpeed];
 /** How much faster or slower one swipe of a screen reader makes a point. */
 const STEP = 1.1;
 
-const toY = (speed: number, height = HEIGHT, pad = PAD) => pad + (1 - speedShare(speed)) * (height - 2 * pad);
-const fromY = (y: number) => speedOfShare(Math.min(1, Math.max(0, 1 - (y - PAD) / (HEIGHT - 2 * PAD))));
+const toY = (speed: number, height: number, pad = PAD) => pad + (1 - speedShare(speed)) * (height - 2 * pad);
+const fromY = (y: number, height: number) => speedOfShare(Math.min(1, Math.max(0, 1 - (y - PAD) / (height - 2 * PAD))));
 const clamp = (v: number) => Math.min(1, Math.max(0, v));
 
 let drags = 0;
@@ -194,10 +197,11 @@ function Curve({
   onRemove?: () => void;
 }) {
   const [width, setWidth] = useState(0);
+  const height = useWideSlot() ? LOW : HEIGHT;
   const plot = Math.max(1, width - SCALE - END);
   const toX = (at: number) => SCALE + at * plot;
-  const now = useRef({ points, plot, onChoose, onMove, onDone });
-  now.current = { points, plot, onChoose, onMove, onDone };
+  const now = useRef({ points, plot, height, onChoose, onMove, onDone });
+  now.current = { points, plot, height, onChoose, onMove, onDone };
   const drag = useRef<{ start: SpeedPoint[]; i: number; x: number; y: number; last: SpeedPoint[] | null } | null>(null);
   const steps = useRef({ key: '', at: 0 });
 
@@ -211,19 +215,19 @@ function Curve({
       onStartShouldSetPanResponder: () => true,
       onPanResponderTerminationRequest: () => false,
       onPanResponderGrant: (e) => {
-        const { points, plot, onChoose } = now.current;
+        const { points, plot, height, onChoose } = now.current;
         const [x, y] = [e.nativeEvent.locationX, e.nativeEvent.locationY];
-        const far = (p: SpeedPoint) => Math.hypot(SCALE + p.at * plot - x, toY(p.speed) - y);
+        const far = (p: SpeedPoint) => Math.hypot(SCALE + p.at * plot - x, toY(p.speed, height) - y);
         const i = points.reduce((best, p, j) => (far(p) < far(points[best]) ? j : best), 0);
         if (far(points[i]) > REACH) return;
         Haptics.selectionAsync().catch(() => {});
         onChoose(i);
-        drag.current = { start: points, i, x: points[i].at, y: toY(points[i].speed), last: null };
+        drag.current = { start: points, i, x: points[i].at, y: toY(points[i].speed, height), last: null };
       },
       onPanResponderMove: (_, g) => {
         const held = drag.current;
         if (!held || (!held.last && Math.hypot(g.dx, g.dy) < 3)) return;
-        held.last = movePoint(held.start, held.i, clamp(held.x + g.dx / now.current.plot), fromY(held.y + g.dy));
+        held.last = movePoint(held.start, held.i, clamp(held.x + g.dx / now.current.plot), fromY(held.y + g.dy, now.current.height));
         now.current.onMove(held.last);
       },
       onPanResponderRelease: end,
@@ -247,10 +251,10 @@ function Curve({
   };
   const names: Record<string, string> = { next: 'Next point', previous: 'Previous point', add: 'Add a point', remove: 'Delete the point' };
   const line = rampLine(points, 80)
-    .map(([at, speed]) => `${toX(at).toFixed(1)},${toY(speed).toFixed(1)}`)
+    .map(([at, speed]) => `${toX(at).toFixed(1)},${toY(speed, height).toFixed(1)}`)
     .join(' ');
   const { at, speed } = points[chosen];
-  const under = toY(speed) + 28 <= HEIGHT;
+  const under = toY(speed, height) + 28 <= height;
   return (
     <View
       accessible
@@ -260,18 +264,18 @@ function Curve({
       accessibilityActions={Object.keys(act).map((name) => ({ name, label: names[name] }))}
       onAccessibilityAction={(e) => act[e.nativeEvent.actionName]?.()}
       onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
-      style={styles.curve}
+      style={[styles.curve, { height }]}
       {...responder.panHandlers}>
       {width > 0 && (
         <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-          <Svg width={width} height={HEIGHT} style={StyleSheet.absoluteFill}>
+          <Svg width={width} height={height} style={StyleSheet.absoluteFill}>
             {MARKS().map((s) => (
               <Line
                 key={s}
                 x1={SCALE}
                 x2={width - END}
-                y1={toY(s)}
-                y2={toY(s)}
+                y1={toY(s, height)}
+                y2={toY(s, height)}
                 stroke={s === 1 ? '#ffffff33' : '#ffffff14'}
                 strokeWidth={1}
                 strokeDasharray={s === 1 ? undefined : '2 3'}
@@ -280,18 +284,18 @@ function Curve({
             <Polyline points={line} fill="none" stroke={color.accent} strokeWidth={2} strokeLinejoin="round" />
           </Svg>
           {MARKS().map((s) => (
-            <Text key={s} maxFontSizeMultiplier={1} style={[styles.mark, { top: toY(s) - 7 }]}>
+            <Text key={s} maxFontSizeMultiplier={1} style={[styles.mark, { top: toY(s, height) - 7 }]}>
               {times(s)}
             </Text>
           ))}
           {points.map((p, i) => (
-            <View key={i} style={[styles.dot, i === chosen && styles.dotOn, { left: toX(p.at) - DOT / 2, top: toY(p.speed) - DOT / 2 }]} />
+            <View key={i} style={[styles.dot, i === chosen && styles.dotOn, { left: toX(p.at) - DOT / 2, top: toY(p.speed, height) - DOT / 2 }]} />
           ))}
           <Text
             maxFontSizeMultiplier={1}
             style={[
               styles.bubble,
-              { left: Math.min(width - BUBBLE, Math.max(SCALE - 8, toX(at) - BUBBLE / 2)), top: under ? toY(speed) + 11 : toY(speed) - 27 },
+              { left: Math.min(width - BUBBLE, Math.max(SCALE - 8, toX(at) - BUBBLE / 2)), top: under ? toY(speed, height) + 11 : toY(speed, height) - 27 },
             ]}>
             {times(speed)}
           </Text>
@@ -319,7 +323,7 @@ const styles = StyleSheet.create({
   },
   shapeOn: { backgroundColor: color.accentTint, borderColor: color.accent },
   shapeLabel: { color: color.fg, fontFamily: font.medium, fontSize: 11 },
-  curve: { height: HEIGHT, borderRadius: 10, backgroundColor: '#ffffff0a' },
+  curve: { borderRadius: 10, backgroundColor: '#ffffff0a' },
   mark: { position: 'absolute', left: 6, color: color.muted, fontFamily: font.mono, fontSize: 10, lineHeight: 14 },
   dot: {
     position: 'absolute',

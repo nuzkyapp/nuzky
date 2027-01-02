@@ -1,4 +1,4 @@
-import { Captions, Ellipsis, Eye, EyeOff, Paintbrush, Plus, Type, type LucideIcon } from 'lucide-react-native';
+import { Captions, Ellipsis, Eye, EyeOff, Languages as TranslateIcon, Paintbrush, Plus, Type, type LucideIcon } from 'lucide-react-native';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 
@@ -39,7 +39,7 @@ import {
 } from '../captions';
 import { facesBlocker } from '../faces';
 import { Chip, ChipRow, LockNote, Note, Option, PanelFrame, PanelHead, PanelTabs, SideRow } from '../parts';
-import { CAPTION_EDIT, useLock, type Item } from '../state';
+import { CAPTION_EDIT, useLock, usePanelSlot, type Item } from '../state';
 import { canvasUnit, scaleStyle } from '../styles';
 import type { ItemTool } from '../tools';
 import { CaptionLookTabs, KeyWords, StyleTiles, lookOf } from './CaptionLook';
@@ -247,6 +247,10 @@ function Start({ project, busy, children }: { project: Project; busy: boolean; c
 }
 
 const NO_CLIPS: Clip[] = [];
+/** How tall a slot has to be for the row of languages over the tabs. */
+const LANGUAGE_ROOM = 330;
+/** How wide one has to be for the count of words beside three buttons in the head. */
+const DETAIL_ROOM = 330;
 /** The style new captions start in, the computer's too. */
 const FIRST_STYLE = CAPTION_STYLES[0];
 
@@ -270,6 +274,9 @@ function Made({ project, track, busy, children }: { project: Project; track: Tra
   const maxLines = pickedLines === undefined ? madeLines : pickedLines;
   const same = maxWords === made && maxLines === madeLines;
   const madeWith = reworded ? 'differ from the transcript' : recognised?.model === ELEVENLABS ? model : model && `${model} model`;
+  const slot = usePanelSlot();
+  /** A low slot has no room for a row with the only language. */
+  const alone = !!slot && slot.height < LANGUAGE_ROOM && captionTracks(project).translations.length === 0;
   const facts = track.translation ? [count(track.clips.length, 'caption')] : [count(words, 'word'), madeWith];
 
   /** Captions made again in the look most of them share. */
@@ -319,8 +326,12 @@ function Made({ project, track, busy, children }: { project: Project; track: Tra
   );
   return (
     <PanelFrame>
-      <PanelHead title="Captions" detail={facts.filter(Boolean).join(' · ')} />
-      <Languages project={project} track={track} language={language} />
+      <PanelHead
+        title="Captions"
+        detail={alone && slot.width < DETAIL_ROOM ? undefined : facts.filter(Boolean).join(' · ')}
+        right={slot && <LanguageButtons project={project} track={track} language={language} translates={alone} />}
+      />
+      {!alone && <Languages project={project} track={track} language={language} buttons={!slot} />}
       {!busy && !track.translation && !lock && <OnlineOffer look={online} again={afresh} remakes clipIds={clipIds} />}
       {uncaptioned.length > 0 && !busy && !track.translation && (
         <Note
@@ -343,16 +354,23 @@ function Made({ project, track, busy, children }: { project: Project; track: Tra
   );
 }
 
-/** The captions of the speech and their translations: the chosen one is what the panel styles, hides or deletes. */
-function Languages({ project, track, language }: { project: Project; track: Track; language: string | null }) {
-  const lock = useLock();
+type Shown = { project: Project; track: Track; language: string | null };
+
+/** How a captions track is called: by its language, or as the speech's until that is known. */
+const nameOf = (t: Track, language: string | null) => (t.translation ? languageName(t.translation) : language ? languageName(language) : 'Speech');
+
+/** Runs `run` when an AI can translate, and says why not otherwise. */
+function useTranslate() {
   const { online } = useOnline();
   const aiWhy = useAiWhy(online);
-  const { speech, translations } = captionTracks(project);
-  if (!speech) return null;
-  const nameOf = (t: Track) => (t.translation ? languageName(t.translation) : language ? languageName(language) : 'Speech');
-  const name = nameOf(track);
-  const translate = (run: () => void) => (aiWhy ? sayWhy(aiWhy) : run());
+  return { aiWhy, translate: (run: () => void) => (aiWhy ? sayWhy(aiWhy) : run()) };
+}
+
+/** What is done with the chosen captions: hiding, saving and deleting them, and with `translates` a new translation. */
+function LanguageButtons({ project, track, language, translates }: Shown & { translates?: boolean }) {
+  const lock = useLock();
+  const { aiWhy, translate } = useTranslate();
+  const name = nameOf(track, language);
   const more = () => {
     const actions: [string, () => void][] = [
       ['Save as .srt', () => saveCaptions(project.name)],
@@ -376,6 +394,25 @@ function Languages({ project, track, language }: { project: Project; track: Trac
     edit([{ type: 'updateTrack', trackId: track.id, hidden: !track.hidden }]).catch(fail);
   };
   return (
+    <>
+      {translates && <Round Icon={TranslateIcon} label="Translate" why={aiWhy} onPress={() => translate(() => chooseTranslation(project, language))} />}
+      <Round
+        Icon={track.hidden ? EyeOff : Eye}
+        label={`${track.hidden ? 'Show' : 'Hide'} the ${name} captions`}
+        why={lock}
+        onPress={hide}
+      />
+      <Round Icon={Ellipsis} label={`More for the ${name} captions`} onPress={more} />
+    </>
+  );
+}
+
+/** The captions of the speech and their translations: the chosen one is what the panel styles, hides or deletes. */
+function Languages({ project, track, language, buttons }: Shown & { buttons: boolean }) {
+  const { aiWhy, translate } = useTranslate();
+  const { speech, translations } = captionTracks(project);
+  if (!speech) return null;
+  return (
     <View style={styles.languages}>
       <View style={styles.names}>
         <SideRow inset={0}>
@@ -384,7 +421,7 @@ function Languages({ project, track, language }: { project: Project; track: Trac
               {[speech, ...translations].map((t) => (
                 <Chip
                   key={t.id}
-                  label={nameOf(t)}
+                  label={nameOf(t, language)}
                   on={t.id === track.id}
                   onPress={() => useCaptionUi.setState({ translation: t.translation ? t.id : null })}
                   onLayout={t.id === track.id ? reveal : undefined}
@@ -404,13 +441,7 @@ function Languages({ project, track, language }: { project: Project; track: Trac
           )}
         </SideRow>
       </View>
-      <Round
-        Icon={track.hidden ? EyeOff : Eye}
-        label={`${track.hidden ? 'Show' : 'Hide'} the ${name} captions`}
-        why={lock}
-        onPress={hide}
-      />
-      <Round Icon={Ellipsis} label={`More for the ${name} captions`} onPress={more} />
+      {buttons && <LanguageButtons project={project} track={track} language={language} />}
     </View>
   );
 }

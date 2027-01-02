@@ -80,7 +80,7 @@ import { LayerGestures } from '../src/editor/LayerGestures';
 import { useMarking } from '../src/editor/marking';
 import { VoiceoverGuard } from '../src/editor/panels/Voiceover';
 import { DOCK_TOOLS, ItemToolbar, type DockTool } from '../src/editor/tools';
-import { closeVoiceover, useVoiceover } from '../src/editor/voiceover';
+import { RECORDING, closeVoiceover, useVoiceover } from '../src/editor/voiceover';
 import { Preview, call, closeProject, message, pauseToMove, redo, seek, undo, useEngine, resolveRecovery, type Step } from '../src/engine';
 import { say, sayWhy } from '../src/Messages';
 import { Glass } from '../src/Glass';
@@ -419,7 +419,7 @@ function Editor({ paged }: { paged: boolean }) {
   const back = (
     <GlassButton Icon={ChevronLeft} label="Back to projects" size={sideways ? 36 : 44} iconSize={sideways ? 20 : 22} onPress={leave} />
   );
-  const exportOff = lock ?? (empty ? NOTHING_YET : null);
+  const exportOff = lock ?? (empty ? NOTHING_YET : paged && reading ? RECORDING : null);
   const exportButton = (
     <Pressable
       accessibilityRole="button"

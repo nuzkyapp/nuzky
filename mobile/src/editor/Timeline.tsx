@@ -790,7 +790,7 @@ export function Timeline({ project, bottomInset, compact: low, strip, missing, o
       </Animated.ScrollView>
       <View pointerEvents="none" style={[styles.playhead, compact && styles.playheadCompact, !!strip && styles.playheadStrip, { left: half - 1, bottom: bottomInset }]} />
       {!compact && <View pointerEvents="none" style={[styles.playheadGrip, { left: half - 6 }]} />}
-      <RecordingClip playhead={half} bottom={bottomInset} pxPerSecond={zoom} />
+      <RecordingClip playhead={half} bottom={bottomInset} pxPerSecond={zoom} strip={!!strip} />
     </View>
   );
 }

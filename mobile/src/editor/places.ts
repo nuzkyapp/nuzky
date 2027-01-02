@@ -36,11 +36,13 @@ const SEEN = (TARGET - 34) / 2;
 /** What the buttons beside the video take at each side of it. */
 const BESIDE = 64;
 /** What the words of a text and its tabs need over the keyboard. */
-const TYPING = 124;
+const TYPING = 108;
 /** The least a panel needs between the fold and the keyboard: the words of a text and its tabs. */
 const LEAST_TYPED = 90;
-/** The panel of a voiceover that is being recorded, without its script. */
+/** The panel of a voiceover that is being recorded, without its script, and the script in it where none stands beside the
+ * video. */
 const RECORDING = 164;
+const SCRIPT = 110;
 /** The least the video keeps over a panel with the keyboard under it. */
 const LEAST_VIDEO = 120;
 
@@ -185,7 +187,7 @@ function sideways({ whole: { height }, aspect, open, keyboard, words }: Given, w
     const panel = { left: from, top: 14, width: width - from - 6 };
     if (keyboard) {
       const room = height - keyboard - 22;
-      return { ...NONE, video: { ...video, height: Math.min(tall, room) }, panel: { ...panel, height: words ? Math.min(room, 160) : room } };
+      return { ...NONE, video: { ...video, height: Math.min(tall, room) }, panel: { ...panel, height: words ? Math.min(room, TYPING) : room } };
     }
     const strip = height - 34 - STRIP;
     const play = strip - 8 - TRANSPORT;
@@ -252,7 +254,8 @@ function pages({ whole, aspect, open, keyboard }: Given, width: number): Places 
     const across = middle - 37;
     const tall = Math.min(across / aspect, shown - 34);
     const play = top + tall + 5;
-    const from = Math.max(366, play + 60);
+    /** Under a panel as tall as beside a vertical video, as long as the lanes keep what they have there. */
+    const from = Math.max(play + 60, Math.min(20 + height - 297 + 16, height - 179));
     return {
       ...NONE,
       title: { left: 16, top: 16, width: across, height: 30, middle: true },
@@ -297,13 +300,14 @@ function stacked({ whole: { width, height }, aspect, open, keyboard, words, read
   if (reading) {
     const beside = !isWide(aspect);
     const across = Math.min(300, video.height * aspect);
-    const lanes = from + RECORDING + 12;
+    const tall = RECORDING + (beside ? 0 : SCRIPT);
+    const lanes = from + tall + 12;
     return {
       ...NONE,
       title,
       video: beside ? { ...video, left: 36, width: across } : video,
       script: beside ? { left: 36 + across + 36, top: video.top, width: width - across - 109, height: video.height } : null,
-      panel: { left: 12, top: from, width: width - 24, height: RECORDING },
+      panel: { left: 12, top: from, width: width - 24, height: tall },
       timeline: { left: 0, top: lanes, width, height: height - lanes, strip: false },
     };
   }
@@ -316,12 +320,10 @@ function stacked({ whole: { width, height }, aspect, open, keyboard, words, read
     dock,
   };
   if (open === 'nothing') return { ...NONE, ...shared, timeline: { left: 0, top: from + 60, width, height: height - from - 60, strip: false } };
-  const strip = from + TRANSPORT + 6;
-  const panel = strip + STRIP + 8;
+  const panel = from + TRANSPORT + 8;
   return {
     ...NONE,
     ...shared,
-    timeline: { left: 0, top: strip, width, height: STRIP, strip: true },
     panel: { left: 12, top: panel, width: width - 24, height: dock.top - 8 - panel },
   };
 }
