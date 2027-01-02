@@ -220,12 +220,14 @@ type RowProps = {
   style?: StyleProp<ViewStyle>;
 };
 
+const SHORT_LABEL = 12;
+
 /** A setting with its value beside it, or under it where the system's text is too large for both on a line. */
 export function Row({ Icon, label, detail, value, onPress, acts, danger, disabled, reason, toggle, right, style }: RowProps) {
   const stacked = useRoom().fontScale >= LARGE_TEXT;
   const plain = !onPress && !toggle && !right;
-  /** A label of one word never breaks; beside it a long value is cut instead. */
-  const word = !stacked && !detail && !label.includes(' ');
+  /** A short label of one word never breaks; beside it a long value is cut instead. */
+  const word = !stacked && !detail && label.length <= SHORT_LABEL && !label.includes(' ');
   const end = (
     <>
       {value !== undefined && (
