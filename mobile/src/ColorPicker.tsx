@@ -1,10 +1,10 @@
 import { useRef, useState } from 'react';
-import { KeyboardAvoidingView, Modal, PanResponder, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { KeyboardAvoidingView, Modal, PanResponder, Platform, Pressable, StyleSheet, Text, TextInput, View, type ModalProps } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { create } from 'zustand';
 
 import { readHex, toHex, toHsv, type Hsv } from './colors';
-import { useSides } from './layout';
+import { useLayout, useSides } from './layout';
 import { MessageHost } from './Messages';
 import { setSettings, useSettings } from './settings';
 import { color, field, font } from './theme';
@@ -20,6 +20,8 @@ type Ask = {
 };
 
 const RECENT = 8;
+/** Without these a modal turns a window that lies down upright. */
+const TURNED: ModalProps['supportedOrientations'] = ['portrait', 'landscape'];
 const HUES = 'linear-gradient(to right, #ff0000, #ffff00, #00ff00, #00ffff, #0000ff, #ff00ff, #ff0000)';
 
 const useAsk = create<{ ask: Ask | null }>(() => ({ ask: null }));
@@ -39,6 +41,7 @@ const clamp = (v: number) => Math.min(1, Math.max(0, v));
 function Picker({ ask }: { ask: Ask }) {
   const insets = useSafeAreaInsets();
   const { left, right } = useSides();
+  const layout = useLayout();
   const recent = useSettings((s) => s.recentColors);
   const [hsv, setHsv] = useState(() => toHsv(ask.value));
   const [typed, setTyped] = useState<string | null>(null);
@@ -66,7 +69,13 @@ function Picker({ ask }: { ask: Ask }) {
   };
 
   return (
-    <Modal transparent statusBarTranslucent navigationBarTranslucent animationType="slide" onRequestClose={close}>
+    <Modal
+      transparent
+      statusBarTranslucent
+      navigationBarTranslucent
+      supportedOrientations={layout === 'phone' ? undefined : TURNED}
+      animationType="slide"
+      onRequestClose={close}>
       <Pressable accessibilityLabel="Close" style={StyleSheet.absoluteFill} onPress={close} />
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.bottom} pointerEvents="box-none">
         <View style={[styles.sheet, { marginLeft: left, marginRight: right, paddingBottom: insets.bottom + 12 }]}>
