@@ -229,17 +229,18 @@ iPhone Duo keeps its status bar and its controls at one side. `layoutOf` in `src
 
 | Layout | When | On iPhone Duo |
 |---|---|---|
-| `page` | upright, with a safe area at one side only | closed, or beside another app |
+| `page` | upright, with a safe area at one side only | closed, or at the right of another app |
 | `sideways` | wider than tall, with a safe area at one side only | closed and turned |
 | `pages` | at least 840 × 600 | open |
 | `stacked` | at least 600 wide and taller than wide | open and upright, also on a table |
-| `phone` | everything else, also a phone held sideways, which has a safe area at both sides | |
+| `phone` | everything else, also a phone held sideways, which has a safe area at both sides | at the left of another app, where the system keeps nothing at the side |
 
 - The edge (`Rail`) is 84 wide, at the side where the system keeps its status bar: round 48 pt buttons under the status bar and a glass capsule at its lower end, each tool 44 × 50 with a 20 pt icon over a 9.5 pt label. What does not fit is behind More. A selected clip swaps the capsule for its own tools, with Delete as a round button under it.
-- A screen gets its place from `Screen` (`src/Screen.tsx`), which both navigators put around each: beside the edge with the controls, and on two pages on the right one. Sheets are the system's and have no frame. The content measures itself by `useRoom`, not by the window, and its safe areas are those of its place.
+- A screen gets its place from `Screen` (`src/Screen.tsx`), which both navigators put around each: beside the edge with the controls, and on two pages on the right one. Sheets are the system's and have no frame; a tall one starts under a status bar at the side, and on a window lying down it takes nearly all the height (`_layout.tsx`). The content measures itself by `useRoom`, not by the window, and its safe areas are those of its place.
 - The round buttons of a bar (`left` and `right` of `NavBar`, `TitleRow`, or anything in `EdgeButtons`) go to the edge under the status bar; a button with words (`action`) stays in the bar. On two pages the title stands on the empty left one, in the large title's type.
 - A screen that shows a picture or the library beside its controls uses both pages: New project, the shots of a template, a moment being trimmed, the cover, the export and what it made, and the versions of the agents. On one page lying down the picture is at the left too. In a tall window it ends above the fold and the buttons start under it.
 - Nothing to press lies within 20 pt of the middle of two pages or of a tall window. What scrolls may cross it.
+- What iOS shows over the app's own view, a full-screen modal or a message, measures the window by itself (`OwnWindow`): the view under it hears of no new size.
 - The parts of a screen move by their styles between these layouts and are never mounted again. Notices and messages lie on one page (`useSides`).
 
 The editor lays itself out. `src/editor/places.ts` has the place of every part:
