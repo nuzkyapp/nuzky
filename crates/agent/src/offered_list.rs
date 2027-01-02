@@ -43,7 +43,8 @@ pub(crate) fn given(req: &TurnRequest) -> PathBuf {
 
 pub(crate) fn start_given(req: &TurnRequest) -> std::io::Result<()> {
     std::fs::create_dir_all(req.cwd.join("offered-tools"))?;
-    if req.resume { Ok(()) } else { std::fs::write(given(req), "") }
+    let goes_on = req.resume && LISTS.lock().unwrap().contains_key(&req.session);
+    if goes_on { Ok(()) } else { std::fs::write(given(req), "") }
 }
 
 pub(crate) fn remember(conversation: &str, list: &Path) {
