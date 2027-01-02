@@ -1285,12 +1285,13 @@ What is said and shown, with the time of every word.
 **Input**
 
 - `cursor` (string; optional): next_cursor of the page before.
+- `cut_pauses` (boolean; optional): List the pauses cut out in cuts too, with the ids that bring them back, instead of only their number, cut_pauses.
 - `detail` (one of `"full"`, `"sentences"`; optional): sentences instead of words, to read a long video cheaply.
 - `limit` (integer; optional): Sentences per page, 1-500 (100 with a cursor); a page also ends at about 45000 characters.
 - `range_us` (array of integers; optional): Half-open timeline interval; word indices remain global.
 - `timeline` (string; optional): Another timeline than the open one, by id or name.
 
-**Output:** `words`: a string for each sentence with a line for each word, `number start-end text` in microseconds, `?` and the probability after the times of a word that was hard to hear, and `(pause N)` after a word before a silence. With `detail: "sentences"`, `sentences` instead, each `first-last start-end text`. Also a `map` of the picture and the `transcript_key`. A long video comes in pages; pass `next_cursor` for the next one.
+**Output:** `words`: a string for each sentence with a line for each word, `number start-end text` in microseconds, `?` and the probability after the times of a word that was hard to hear, and `(pause N)` after a word before a silence. With `detail: "sentences"`, `sentences` instead, each `first-last start-end text`. Also a `map` of the picture, the `transcript_key` and the `cuts` you can bring back; cut pauses are only counted, in `cut_pauses`, unless you pass `cut_pauses: true`. A long video comes in pages; pass `next_cursor` for the next one.
 
 **Errors:** `SPEECH_CHANGED`, `UNKNOWN_TIMELINE`
 
@@ -1416,12 +1417,13 @@ Cut the video by words. Say what to delete or what to keep, or neither to only s
 - `keep_after_word_us` (integer; optional): Maximum silence after a kept word at a cut, 0-1000000 us; overrides EDIT.md Settings.
 - `keep_before_word_us` (integer; optional): Maximum silence before a kept word at a cut, 0-1000000 us; overrides EDIT.md Settings.
 - `pace` (one of `"fast"`, `"natural"`, `"calm"`; optional)
+- `ranges` (boolean; optional): Also answer ranges, every stretch cut out; left out otherwise, as cuts names those that need a look.
 - `request_id` (string; optional): Reuse this id with identical arguments to retry a failed save without cutting twice.
 - `run_id` (string; optional): Required unless dry_run is true.
 - `shorten_pauses_us` (integer; optional)
 - `speed_up_pauses` (number; optional): Speed pauses up this many times, more than 1 and up to 10, instead of cutting them: the silence over shorten_pauses_us between kept words, and before the first and after the last, plays faster, so the picture never jumps. 2 to 4 suits a speaker who moves or shows things with their hands. Deleted words are still cut.
 
-**Output:** The length before and after, `preview_text` of what stays, cuts that may sound wrong and the new `transcript_key`.
+**Output:** The length before and after, `preview_text` of what stays, cuts that may sound wrong and the new `transcript_key`. With `ranges: true` also every stretch cut out, in `ranges`.
 
 **Errors:** `INVALID_SELECTION`, `INVALID_WORD_RANGE`, `NOTHING_TO_CUT`, `REQUEST_CONFLICT`, `SPEECH_CHANGED`, `TRANSCRIPT_MISSING`
 
@@ -1437,7 +1439,6 @@ Cut the video by words. Say what to delete or what to keep, or neither to only s
   "dry_run": false,
   "duration_us": {"after": 11880000, "before": 14200000},
   "preview_text": "Today we cut a short video on the laptop. First we import the clips, then we remove the pauses and add captions, so everyone can follow along without sound.",
-  "ranges": [{"endUs": 1940000, "startUs": 0}, {"endUs": 14200000, "startUs": 13820000}],
   "removed_us": 2320000,
   "revision": 4,
   "transcript_key": "TRANSCRIPT_KEY"
