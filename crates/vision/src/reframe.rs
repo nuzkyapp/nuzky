@@ -311,7 +311,7 @@ fn look_at(
             width: d.rect[2] / fw,
         })
         .collect();
-    Ok((Look { faces, bars: bars(&frame) }, frame))
+    Ok((Look { faces, bars: bars(&frame, fitted(&solo.canvas, &solo.assets[0])) }, frame))
 }
 
 /// The clip `solo` at `t` as a small frame to find cuts in, drawn at the looks' `size`, as the decoder keeps its frames
@@ -381,23 +381,37 @@ const BLACK: f32 = 0.1;
 /// 2.76:1 in 16:9, and a phone's 9:16 video in it.
 const BARS: [f32; 2] = [0.2, 0.4];
 
-/// The black bars of letterboxing or pillarboxing around a picture, as the crop that leaves them out, each side
-/// with a little more so no dark edge stays; a bar under 1 % of the picture is none. None for a picture too dark to
-/// tell, such as a fade through black or a title on black.
-fn bars(frame: &Frame) -> Option<Crop> {
+/// The black bars of letterboxing or pillarboxing around a picture drawn `size` in the middle of `frame`, as the crop
+/// that leaves them out, each side with a little more so no dark edge stays; a bar under 1 % of the picture, which can
+/// also be the edge of a night scene, with only one row more. None for a picture too dark to tell, such as a fade
+/// through black or a title on black.
+fn bars(frame: &Frame, size: [f32; 2]) -> Option<Crop> {
     let (w, h) = (frame.width as usize, frame.height as usize);
     let luma = frame.luma();
     let dark_row = |y: usize| luma[y * w..(y + 1) * w].iter().all(|&v| v < BLACK);
     let dark_column = |x: usize| (0..h).all(|y| luma[y * w + x] < BLACK);
-    let share = |n: usize, of: usize| {
+    // A picture whose shape whole even pixels cannot give leaves a part of a row at the frame's edges empty.
+    let share = |n: usize, of: usize, drawn: f32| {
         let f = n as f32 / of as f32;
-        if f < 0.01 { 0.0 } else { f + 0.005 }
+        let empty = ((of as f32 - drawn) / 2.0 - 0.01).ceil();
+        if f >= 0.01 {
+            f + 0.005
+        } else if n as f32 > empty {
+            (n + 1) as f32 / of as f32
+        } else {
+            0.0
+        }
     };
     let top = (0..h).take_while(|&y| dark_row(y)).count();
     let bottom = (0..h).rev().take_while(|&y| dark_row(y)).count();
     let left = (0..w).take_while(|&x| dark_column(x)).count();
     let right = (0..w).rev().take_while(|&x| dark_column(x)).count();
-    let crop = Crop { left: share(left, w), top: share(top, h), right: share(right, w), bottom: share(bottom, h) };
+    let crop = Crop {
+        left: share(left, w, size[0]),
+        top: share(top, h, size[1]),
+        right: share(right, w, size[0]),
+        bottom: share(bottom, h, size[1]),
+    };
     (crop.top.max(crop.bottom) <= BARS[0] && crop.left.max(crop.right) <= BARS[1]).then_some(crop)
 }
 
@@ -807,6 +821,37 @@ mod tests {
             a.iter().zip(&b).map(|(&a, &b)| (a as f32 + (b as f32 - a as f32) * k) as u8).collect()
         };
         assert!(cuts(&run(&fading).iter().collect::<Vec<_>>()).is_empty());
+    }
+
+    /// The share left out at the top of a grey picture `width`×`height` whose first `black` rows are black, drawn
+    /// whole in the middle of a frame.
+    fn left_out_at_the_top((width, height): (u32, u32), black: f32) -> f32 {
+        let mut project = Project::new("reframe");
+        project.apply(EditCmd::AddAssets { assets: vec![asset(width, height)] }).unwrap();
+        project.apply(EditCmd::AddClip { asset_id: "a".into(), start_us: None, track_id: None }).unwrap();
+        let (solo, (w, h)) = solo(&project, &project.tracks[0].clips[0], &project.assets[0], LOOK_SIDE);
+        let size = fitted(&solo.canvas, &solo.assets[0]);
+        let first = (h as f32 - size[1]) / 2.0;
+        let rgba = (0..h)
+            .flat_map(|y| {
+                let lit = |y: f32| y >= first + black * size[1] / height as f32 && y < first + size[1];
+                let v = if lit(y as f32 + 0.5) { 128 } else { 0 };
+                [v, v, v, 255].repeat(w as usize)
+            })
+            .collect();
+        bars(&Frame { width: w, height: h, rgba }, size).unwrap().top
+    }
+
+    #[test]
+    fn a_black_bar_of_a_few_rows_is_left_out_and_the_edge_of_a_picture_without_one_is_not() {
+        for black in [5.0, 8.0, 30.0] {
+            let out = left_out_at_the_top((1280, 720), black) - black / 720.0;
+            assert!(out > 0.0 && out < 0.01, "{black} rows: {out}");
+        }
+        // A phone's screen recording has a shape its small copy cannot have in whole pixels.
+        for size in [(1280, 720), (1170, 2532)] {
+            assert_eq!(left_out_at_the_top(size, 0.0), 0.0, "{size:?}");
+        }
     }
 
     /// A wide clip of `file` in tmp-test on a 16:9 project, reframed to 9:16, and the face models.
