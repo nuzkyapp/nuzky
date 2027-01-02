@@ -379,6 +379,37 @@ pub fn shorter(bytes: &[u8], windows: usize) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// The model in `bytes` with its inputs at the sizes `inputs` gives and the input `fixed` always that number, so every
+/// size in it is known before it runs, which the graphics chip needs; none when it lacks one of them.
+pub fn sized(bytes: &[u8], inputs: &[(&str, Vec<i64>)], fixed: (&str, f32)) -> Option<Vec<u8>> {
+    let model = fields(bytes)?;
+    let graph = fields(model.iter().find(|f| f.number == GRAPH)?.body)?;
+    let (mut changed, mut found) = (Vec::with_capacity(bytes.len() + 1024), 0);
+    for field in &graph {
+        if field.number != INPUT {
+            changed.extend_from_slice(field.whole);
+            continue;
+        }
+        let name = std::str::from_utf8(fields(field.body)?.iter().find(|f| f.number == 1)?.body).ok()?;
+        found += 1;
+        if name != fixed.0 {
+            let (_, dims) = inputs.iter().find(|(input, _)| *input == name)?;
+            put(&mut changed, INPUT, &value(name.as_bytes(), dims));
+        }
+    }
+    if found != inputs.len() + 1 {
+        return None;
+    }
+    let mut number = Added::default();
+    number.tensor(fixed.0, &[1], FLOAT, &fixed.1.to_le_bytes());
+    changed.extend_from_slice(&number.0);
+    let mut out = Vec::with_capacity(changed.len() + 1024);
+    for field in &model {
+        if field.number == GRAPH { put(&mut out, GRAPH, &changed) } else { out.extend_from_slice(field.whole) }
+    }
+    Some(out)
+}
+
 /// What a graph says of an input or output of 32-bit numbers.
 fn value(name: &[u8], dims: &[i64]) -> Vec<u8> {
     let mut shape = Vec::new();

@@ -16,6 +16,7 @@ use crate::effects::{source_time, transform_at, transition_at, transition_window
 use crate::export::{frame_count, frame_time_us};
 use crate::media::{VideoDecoder, audio_stream, open_input, origin_us};
 use crate::model::{Asset, AssetKind, CHANNELS, Clip, ClipContent, Crop, LoopKind, Project, TrackKind, TransitionKind};
+use crate::planes::Layout;
 use crate::render::{settled, visible_clips};
 use crate::retime::NEAR_US;
 
@@ -97,10 +98,9 @@ fn grid_size(w: u32, h: u32) -> (usize, usize) {
     if w >= h { (GRID_LONG, GRID_SHORT) } else { (GRID_SHORT, GRID_LONG) }
 }
 
-/// The average colour of each cell of `w` × `h` straight RGBA, read at a few points of every cell, as RGBA. When `deep`
-/// the pixels are 16-bit little-endian, read by the high byte of each channel.
-fn grid_of(pixels: &[u8], w: u32, h: u32, deep: bool) -> Vec<u8> {
-    let (texel, channel, high) = if deep { (8, 2, 1) } else { (4, 1, 0) };
+/// The average colour of each cell of a `w` × `h` picture, read at a few points of every cell, as RGBA; `colour` gives the
+/// pixel at a column and row.
+fn grid_of(colour: impl Fn(usize, usize) -> [u8; 3], w: u32, h: u32) -> Vec<u8> {
     let (gw, gh) = grid_size(w, h);
     let (w, h) = (w as usize, h as usize);
     let at = |cell: usize, sample: usize, size: usize, cells: usize| {
@@ -111,11 +111,11 @@ fn grid_of(pixels: &[u8], w: u32, h: u32, deep: bool) -> Vec<u8> {
         for cx in 0..gw {
             let mut sum = [0u32; 3];
             for sy in 0..CELL_SAMPLES {
-                let row = at(cy, sy, h, gh) * w;
+                let y = at(cy, sy, h, gh);
                 for sx in 0..CELL_SAMPLES {
-                    let pixel = &pixels[(row + at(cx, sx, w, gw)) * texel..];
-                    for (c, sum) in sum.iter_mut().enumerate() {
-                        *sum += u32::from(pixel[c * channel + high]);
+                    let pixel = colour(at(cx, sx, w, gw), y);
+                    for (sum, value) in sum.iter_mut().zip(pixel) {
+                        *sum += u32::from(value);
                     }
                 }
             }
@@ -124,6 +124,15 @@ fn grid_of(pixels: &[u8], w: u32, h: u32, deep: bool) -> Vec<u8> {
         }
     }
     out
+}
+
+/// The colours of straight RGBA `w` wide; when `deep` it is 16-bit little-endian, read by the high byte of each channel.
+fn colour_in(pixels: &[u8], w: u32, deep: bool) -> impl Fn(usize, usize) -> [u8; 3] {
+    let (texel, channel, high) = if deep { (8, 2, 1) } else { (4, 1, 0) };
+    move |x, y| {
+        let pixel = &pixels[(y * w as usize + x) * texel..];
+        std::array::from_fn(|c| pixel[c * channel + high])
+    }
 }
 
 /// The share of cells at most `DARK_LUMA` bright (BT.709 luma of the encoded values).
@@ -207,7 +216,15 @@ impl Watch {
 
     /// Frame `index`, straight RGBA `w` × `h`, of 16-bit little-endian channels when `deep`.
     pub(crate) fn frame(&mut self, index: u64, pixels: &[u8], w: u32, h: u32, deep: bool) {
-        let cells = grid_of(pixels, w, h, deep);
+        self.cells(index, grid_of(colour_in(pixels, w, deep), w, h));
+    }
+
+    /// As `frame`, of a picture in an encoder's planes.
+    pub(crate) fn planes(&mut self, index: u64, planes: &[u8], layout: &Layout) {
+        self.cells(index, grid_of(|x, y| layout.rgb(planes, x, y), layout.size.0, layout.size.1));
+    }
+
+    fn cells(&mut self, index: u64, cells: Vec<u8>) {
         let black = dark_share(&cells) >= BLACK_SHARE;
         match (black, self.black_from) {
             (true, None) => self.black_from = Some(index),
@@ -720,7 +737,7 @@ fn look_at_picture(path: &Path, from: i64, to: i64, need: Need, cancelled: &dyn 
         let (gw, gh) = grid_size(frame.width(), frame.height());
         let (w, h) = ((gw * CELL_SAMPLES) as u32, (gh * CELL_SAMPLES) as u32);
         let rgba = decoder.convert(frame, t, w, h)?;
-        let cells = grid_of(&rgba.data, rgba.width, rgba.height, false);
+        let cells = grid_of(colour_in(&rgba.data, rgba.width, false), rgba.width, rgba.height);
         Ok(match need {
             Need::Dark => {
                 seen.dark &= dark_share(&cells) >= SOURCE_BLACK_SHARE;

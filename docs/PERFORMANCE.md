@@ -205,13 +205,38 @@ Now x264 takes about three quarters of the processor time, so little is left to 
 
 - **3D scenes draw only what shows** (`crates/engine/src/graphics/three/draw.rs`, `three.wgsl`). Lamps that are off, the shadow of a sky nothing mirrors and a person the scene does not light were worked out in full and then multiplied by zero, and pictures nothing reads were written to memory. Without them 34 frames of the 19 scenes took 1.3 s instead of 4.7 s, every pixel the same.
 - **Scenes without shadows, lenses and beams average fewer pictures**: 8, or as many as the fastest thing in them moves pixels, instead of always 32, each still with 4 samples a pixel. The same frames then took 0.4 s, and 0.26 s without the grain on surfaces no lamp lights. They differ from before by a PSNR of 53 dB on average and 46 dB at worst, along edges. Scenes with shadows keep all 32.
-- **The next frame is prepared while the card draws one** (`render.rs`, `gpu.rs`), and **flat graphics are drawn up to 8 frames ahead** on three threads (`graphics/ahead.rs`). A phone does neither: it may not draw in the background and has less memory.
+- **The next frame is prepared while the card draws one** (`render.rs`, `gpu.rs`), and **flat graphics are drawn up to 8 frames ahead** on three threads (`graphics/ahead.rs`). A phone prepares the next frame too, unless drawing is held ("On a phone" below), and draws no flat graphics ahead, as it has less memory.
 - **A Mac decodes H.264 and HEVC on its video chip** (`media.rs`, `worker.rs`), and in software when that fails, also in the middle of a file. For ordinary files its frames are the software decoder's, byte for byte, in 8 and 10 bits, at full and half size, for SDR and HDR; where a file is damaged the two fill in the missing part differently. The chip ignores a crop on the left or at the top and changes the colours of HEVC with transparency without an error, so the first five pictures each decoder reads that are not one colour all over are compared with the software decoder's, and one that differs sends the file to software. Comparing again after every cut made this export 1.5 s longer. Single frames, as for covers, are decoded in software as before. An earlier try was slower, as the colours of 10-bit frames were converted on one thread; now they are on several.
 - **The loudness of each track is measured at the same time as the others'** (`export.rs`), and without the peaks nobody reads. The sound of the file is the same.
 
 **The preview of that video no longer turns blocky after a cut** (`crates/preview/src/pace.rs`). The first frame of a graphic takes up to 60 ms to prepare on the processor. The preview blamed the graphics card, dropped to half the size and took 1.5 s to come back. Playing 14 s of it, 21 % of the frames were drawn in fewer pixels before and none in three runs now; with an export beside it 23 to 25 % before and 4 to 6 % now. As many frames were shown, 419 or 420 of 420 alone; beside an export 415 to 419 in two of three runs, and in the first, right after the export started, 307 before and 341 now.
 
 Not measured: Windows, Linux, a slower Mac, and scenes with lamps and shadows, whose frames take about as long as before.
+
+## On a phone
+
+Measured with `scripts/ios/bench.sh` on an iPhone 17 with HEVC HLG from its own camera, 1080 × 1920 at 30 fps, the version before and the one after in turn. The phone was warm to hot (thermal state fair or serious) throughout, and hot it lets jobs rest a third of the time, so a cool one is quicker.
+
+| | Before | After | Processor time |
+|---|---|---|---|
+| Export, 20 s, SDR | 7.4, 8.8 s | 5.0, 5.0 s | 24 and 30 s to 7 and 8 s |
+| Export, 10 s, HDR | 7.3, 10.2 s | 2.6, 3.7 s | 26 and 38 s to 5 and 9 s |
+| Eye contact, 20 s of video | 18.7, 19.3, 20.0 s | 9.0, 9.1, 10.1 s | 30 to 31 s to 23 to 25 s |
+| Cutting a person out, 10 s of video | 83.9, 92.4, 94.8 s | 40.8, 43.4, 44.8 s | 221 to 250 s to 86 to 95 s |
+
+Cutting the person out took a third of the energy, 71 to 75 J instead of 209 to 236. The exports differ from before by a PSNR of 51 dB (SDR) and 53 dB (HDR) on average and 48 dB at worst.
+
+- **The phone's video chip decodes what an export, the looks for eyes and a person, following an object and measuring the camera's motion read** (`media.rs`). A Mac's did so in an export already and now does for the rest too, where outlines and eyes come out byte for byte the same and exports picture for picture. On Android the pictures are compared with the software decoder's every 10 s of a file. Where the chip fails, or does nothing for 5 s on Android, reading goes on in software from the next frame.
+- **The graphics chip converts colours** (`coded.rs`, `planes.rs`): the decoder's pictures go to it as they are, and it hands frames back in the planes the encoder takes. Clips something else looks at, such as those with eye contact or a cut-out, clips played backwards and chips without compute shaders stay with the processor.
+- **The next frame of an export is drawn while the last is encoded**, unless drawing is held because the user left the app (`hold.rs`).
+- **Core ML runs the person's outline and the face detector on an iPhone's graphics chip** (`crates/vision/src/nets.rs`), once 12 pictures of a size came, as getting it ready takes seconds. The outlines differ by at most 1 of 255 levels.
+- **A phone's recogniser of people and chairs looks at every fourth frame instead of every second** (`matte.rs`), while the outline is drawn. Over 300 frames the outlines differ by 0.16 of 255 levels on average, and at worst 0.5 % of a frame's pixels by more than a quarter.
+
+What stays on the processor was slower or failed on the chip: that recogniser took 204 instead of 166 ms, the look for what a person holds (about 5 s, once for every 6 s of video) ran out of the memory iOS gives an app, and Core ML refuses the face landmarks model or runs it three times slower. Following an object was not tried there. Timing words during recognition, as a Mac does, left captions of 145 s of speech as slow (49.9 and 56.9 s without, 52.6 and 55.2 s with it) for a third more processor time. Reading and blending outlines on more cores did not shorten the cut-out either.
+
+An 85 s video with the person in 19 graphics needs 64 s of their outline, which takes 5.6 minutes once, with what they hold; 30 s of it then export in about 20 s.
+
+On Android only an emulator was used, which has no hardware decoders to time. Exports come out right there, also when a decoder gets stuck or stops before the end of the file, one that starts to decode wrongly is noticed at the next check, and 10-bit pictures from MediaCodec equal the software decoder's sample by sample (60 frames of AV1). The models run on the processor.
 
 ## Not changed
 
