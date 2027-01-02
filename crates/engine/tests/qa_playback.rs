@@ -58,7 +58,8 @@ fn cut_pieces_of_one_file_share_a_decoder_and_show_the_right_frames() {
 }
 
 /// Playing backwards across a cut into another file shows that file's last frame at once, as playing forwards
-/// shows the next file's first frame: its decoder read it while the clip after the cut played.
+/// shows the next file's first frame: its decoder read it while the clip after the cut played. A preview that changes
+/// its size then keeps that frame until one of the new size is decoded.
 #[test]
 fn playing_backwards_across_a_cut_shows_the_earlier_file_at_once() {
     if !available() {
@@ -81,14 +82,17 @@ fn playing_backwards_across_a_cut_shows_the_earlier_file_at_once() {
             renderer.render(p, t, 192, 128, Wait::Ready, true).unwrap();
             std::thread::sleep(Duration::from_millis(40));
         }
-        let frame = renderer.render(p, at, 192, 128, Wait::Ready, true).unwrap();
-        frame.chunks(4).filter(|px| px[0] > 150 && px[2] < 100).count()
+        [(192, 128), (48, 32)].map(|(w, h)| {
+            let frame = renderer.render(p, at, w, h, Wait::Ready, true).unwrap();
+            frame.chunks(4).filter(|px| px[0] > 150 && px[2] < 100).count()
+        })
     };
-    let red_pixels = red_after(&p, 5_000_000, 2_960_000);
+    let [red_pixels, resized] = red_after(&p, 5_000_000, 2_960_000);
     assert!(red_pixels * 10 > 192 * 128 * 9, "{red_pixels} of {} pixels are red at the cut", 192 * 128);
+    assert!(resized * 10 > 48 * 32 * 9, "{resized} of {} pixels are red once the preview is smaller", 48 * 32);
     // A 2 s wipe shows the earlier file a second before the cut, from the wipe's first frame backwards.
     p.tracks[0].clips[1].transition_in =
         Some(nuzky_engine::model::Transition::new(nuzky_engine::model::TransitionKind::WipeLeft, 2_000_000));
-    let red_pixels = red_after(&p, 5_500_000, 3_960_000);
+    let [red_pixels, _] = red_after(&p, 5_500_000, 3_960_000);
     assert!(red_pixels > 100, "{red_pixels} pixels are red where the wipe starts");
 }

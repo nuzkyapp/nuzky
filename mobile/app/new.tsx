@@ -13,7 +13,7 @@ import { inShownTeam } from '../src/teams';
 import { Import, Stopped, type Progress } from '../src/importMedia';
 import { Region, libraryOf, useRoom, useWhole } from '../src/layout';
 import { discardProject, joinShownCollection } from '../src/library';
-import { LARGE_TEXT, color, font, time } from '../src/theme';
+import { FIXED_TEXT, LARGE_TEXT, color, font, time } from '../src/theme';
 import { Button, GlassButton, NavBar, Segmented } from '../src/ui';
 
 const FORMATS = [
@@ -39,7 +39,7 @@ const NO_FILES = () => ({ running: null as Import | null, waiting: [] as Import[
 export default function NewProject() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const { width } = useRoom();
+  const { width, fontScale } = useRoom();
   /** The library's page; what is picked from it then fills the right one. */
   const whole = useWhole();
   const beside = libraryOf(whole);
@@ -57,7 +57,7 @@ export default function NewProject() {
   const files = useRef(NO_FILES()).current;
   const strip = useRef<ComponentRef<typeof ScrollView>>(null);
   const stripSize = useRef(0);
-  const narrow = !page && width < 390;
+  const narrow = (!page && width < 390) || fontScale > 1;
   const busy = creating || picking || progress !== null;
 
   useEffect(() => {
@@ -136,7 +136,7 @@ export default function NewProject() {
       for (const waiting of files.waiting.splice(0)) waiting.done();
       await joinShownCollection(path).catch((e) => useEngine.setState({ error: message(e) }));
       router.dismiss();
-      router.push('/editor');
+      router.navigate('/editor');
     } catch (e) {
       if (files.closed) return;
       useEngine.setState({ error: message(e) });
@@ -256,7 +256,7 @@ export default function NewProject() {
         )}
         {page && chosen.length === 0 && <View style={styles.flex} />}
         <View style={[styles.formatRow, page && styles.formatBeside, lying && styles.formatLying]}>
-          <Text style={styles.formatLabel}>Format</Text>
+          <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.formatLabel}>Format</Text>
           <Segmented
             label="Format"
             value={format}

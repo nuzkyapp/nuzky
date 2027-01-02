@@ -46,6 +46,8 @@ struct State {
     unhurried: bool,
     /// Ascending by time. frames[i] is shown for [frames[i].t, frames[i+1].t).
     frames: VecDeque<RgbaFrame>,
+    /// The frame shown before `size` changed, shown in the meantime until one of the new size is decoded.
+    resized: Option<RgbaFrame>,
     /// Where what can be read starts: later than 0 in a copy made of a part of a video.
     start_us: i64,
     /// Time the queue was seeked to; frames[0] also covers [base_us, frames[0].t).
@@ -76,6 +78,16 @@ impl State {
         }
         let exact = idx + 1 < self.frames.len() || self.eof;
         Some((idx, exact))
+    }
+
+    /// The frame to show at `t` while the exact one is not decoded.
+    fn nearest(&self, t: i64, backward: bool) -> Option<&RgbaFrame> {
+        let nearest = match self.covering(t) {
+            Some((idx, _)) => self.frames.get(idx),
+            None if backward => self.frames.back(),
+            None => self.frames.front(),
+        };
+        nearest.or(self.resized.as_ref())
     }
 
     fn needs_seek(&self) -> bool {
@@ -267,6 +279,7 @@ impl VideoWorker {
         let started = Instant::now();
         let mut st = self.shared.state.lock().unwrap();
         if st.size != size {
+            st.resized = st.nearest(t_us, backward).cloned();
             st.size = size;
             st.frames.clear();
             st.epoch += 1;
@@ -310,11 +323,9 @@ impl VideoWorker {
                 }
             }
             self.shared.cv.notify_all();
-            let nearest = |st: &State| match backward {
-                true => st.frames.back().cloned(),
-                false => st.frames.front().cloned(),
+            let Some(wait) = wait.filter(|_| st.error.is_none()) else {
+                return Ok(st.nearest(t_us, backward).cloned());
             };
-            let Some(wait) = wait.filter(|_| st.error.is_none()) else { return Ok(nearest(&st)) };
             if wait.stop.load(Ordering::Relaxed) {
                 return Err(Missed::Stopped);
             }
@@ -482,6 +493,9 @@ fn run(
                 log::error!("Decoding {} failed: {e:#}", path.display());
                 st.error = Some(format!("{e:#}"));
             }
+        }
+        if !st.frames.is_empty() {
+            st.resized = None;
         }
         shared.cv.notify_all();
     }

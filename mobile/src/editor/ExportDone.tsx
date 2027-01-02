@@ -44,7 +44,7 @@ import { say } from '../Messages';
 import { getVision } from '../models';
 import { Screen } from '../Screen';
 import { onCellular, useSettings } from '../settings';
-import { color, font, gallery, time } from '../theme';
+import { FIXED_TEXT, color, font, gallery, time } from '../theme';
 import { useChapterList } from '../transcript';
 import { Button, GlassButton, NavBar, Segmented } from '../ui';
 import { useBack } from '../useBack';
@@ -280,7 +280,9 @@ function Done({ result, title, cover, back = 'Back to export settings', onBack, 
       onPress={() => done && onPress(done)}
       style={[styles.target, large && styles.targetBeside, !done && styles.dim]}>
       <View style={[styles.tile, large && styles.tileBeside, { backgroundColor: fill }]}>{icon}</View>
-      <Text style={styles.targetLabel}>{label}</Text>
+      <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.targetLabel}>
+        {label}
+      </Text>
     </Pressable>
   );
 
