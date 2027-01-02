@@ -6,7 +6,7 @@ import { GeistMono_400Regular } from '@expo-google-fonts/geist-mono/400Regular';
 import { GeistMono_500Medium } from '@expo-google-fonts/geist-mono/500Medium';
 import { GeistMono_600SemiBold } from '@expo-google-fonts/geist-mono/600SemiBold';
 import { useFonts } from 'expo-font';
-import { DarkTheme, Stack, ThemeProvider, type ErrorBoundaryProps, type NativeStackNavigationOptions } from 'expo-router';
+import { DarkTheme, Stack, ThemeProvider, useSegments, type ErrorBoundaryProps, type NativeStackNavigationOptions } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useRef } from 'react';
 import { AppState, Platform, Text, View } from 'react-native';
@@ -63,6 +63,7 @@ export default function Root() {
   const teamShown = !!useShownTeam();
   const layout = useLayout();
   const turns = layout !== 'phone';
+  const [top] = useSegments();
   const kept = useRef(new Map<string, 'default' | 'portrait'>()).current;
   /** Android turns the phone for a screen whose orientation changes also while another covers it, so that one keeps its own
    * until it shows again. */
@@ -103,7 +104,7 @@ export default function Root() {
     <ThemeProvider value={THEME}>
       <StatusBar style="light" />
       <Stack
-        screenOptions={({ route, navigation }) => ({ headerShown: false, orientation: orientationOf(route.key, navigation.isFocused()), contentStyle: { backgroundColor: color.bg } })}
+        screenOptions={({ route }) => ({ headerShown: false, orientation: orientationOf(route.key, !top || route.name === top), contentStyle: { backgroundColor: color.bg } })}
         screenLayout={({ route, options, children }) => {
           if (LAID_OUT.includes(route.name) || options.presentation === 'formSheet') return children;
           const screen = <Screen uses={USES[route.name]}>{children}</Screen>;
