@@ -992,6 +992,8 @@ pub struct TextStylePatch {
     #[cfg_attr(feature = "ts", ts(as = "Option<Option<String>>"))]
     #[cfg_attr(feature = "schema", schemars(with = "Option<Option<String>>"))]
     pub arrive_from: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub word_fade: Option<bool>,
 }
 
 /// The `Transform` fields to change.
@@ -1063,6 +1065,9 @@ impl TextStylePatch {
         set(&mut style.max_lines, &self.max_lines);
         set(&mut style.even_lines, &self.even_lines);
         set(&mut style.arrive_from, &self.arrive_from);
+        if let Some(fade) = self.word_fade {
+            style.word_fade = fade;
+        }
     }
 }
 
@@ -5786,6 +5791,7 @@ mod tests {
             even_lines: false,
             language: None,
             arrive_from: None,
+            word_fade: false,
         };
         let seg = |start_us, end_us, text: &str| CaptionSegment {
             start_us,
@@ -6963,6 +6969,7 @@ mod tests {
             even_lines: false,
             language: None,
             arrive_from: None,
+            word_fade: false,
         };
         let seg =
             |s, e, t: &str| CaptionSegment { start_us: s, end_us: e, text: t.into(), words: Vec::new(), reading: None };
@@ -7145,6 +7152,7 @@ mod tests {
             even_lines: false,
             language: None,
             arrive_from: None,
+            word_fade: false,
         };
         let seg =
             |s, e, t: &str| CaptionSegment { start_us: s, end_us: e, text: t.into(), words: Vec::new(), reading: None };
@@ -7191,6 +7199,7 @@ mod tests {
             even_lines: false,
             language: None,
             arrive_from: None,
+            word_fade: false,
         };
         p.apply(EditCmd::AddText {
             start_us: 2_000_000,
@@ -7256,6 +7265,7 @@ mod tests {
             even_lines: false,
             language: None,
             arrive_from: None,
+            word_fade: false,
         };
         let seg = CaptionSegment {
             start_us: 1_000_000,
@@ -7320,6 +7330,7 @@ mod tests {
                 even_lines: false,
                 language: None,
                 arrive_from: None,
+                word_fade: false,
             };
             p.apply(EditCmd::AddCaptions {
                 segments: vec![CaptionSegment {
@@ -7638,6 +7649,7 @@ mod tests {
             even_lines: false,
             language: None,
             arrive_from: None,
+            word_fade: false,
         };
         p.apply(EditCmd::AddText {
             start_us: 500_000,

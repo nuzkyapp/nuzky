@@ -126,6 +126,7 @@ export function sameStyle(a: TextStyle, b: TextStyle, unit = 1) {
     (a.keywords?.pick ?? null) === (b.keywords?.pick ?? null) &&
     sameLine(a.keywords?.line, b.keywords?.line) &&
     lower(a.arriveFrom) === lower(b.arriveFrom) &&
+    Boolean(a.wordFade) === Boolean(b.wordFade) &&
     (!a.letterCase || a.letterCase === (b.letterCase ?? "none")) &&
     (a.align ?? "center") === (b.align ?? "center") &&
     close(a.boxRadius ?? BOX_RADIUS, b.boxRadius ?? BOX_RADIUS) &&

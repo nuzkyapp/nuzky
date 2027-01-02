@@ -100,6 +100,7 @@ mod tests {
             even_lines: false,
             language: None,
             arrive_from: None,
+            word_fade: false,
         };
         let content = ClipContent::Text { text: text.into(), style, transform: Default::default(), words: Vec::new() };
         Clip::new(format!("c{start_us}"), start_us, duration_us, content)
