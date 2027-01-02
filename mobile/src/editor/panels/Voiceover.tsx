@@ -69,7 +69,16 @@ function Script({ script, locked, onTyping }: { script: string; locked: boolean;
   };
   const latest = useRef(flush);
   latest.current = flush;
-  useEffect(() => () => latest.current(), []);
+  const ended = useRef(onTyping);
+  ended.current = onTyping;
+  // A phone that opens or closes swaps the field without a blur.
+  useEffect(
+    () => () => {
+      latest.current();
+      ended.current(false);
+    },
+    [],
+  );
   return (
     <TextInput
       multiline
