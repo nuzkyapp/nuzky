@@ -162,8 +162,11 @@ fn serve(target: Target, project: Option<&Path>) -> Result<()> {
     let target = Arc::new(target);
     let parts = crate::parts::Parts::from_env();
     let mut tools = if std::env::var_os(CONVERSATION_VAR).is_some() { panel_catalog()? } else { catalog()? };
-    if parts.is_some() {
+    if let Some(parts) = &parts {
         tools.push(crate::parts::tool()?);
+        if parts.given.is_some() {
+            tools.push(crate::given::tool()?);
+        }
     }
     let server = Server {
         target: target.clone(),

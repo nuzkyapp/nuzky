@@ -1,4 +1,5 @@
-//! The tools each conversation of the panel's OpenCode got so far, in a file `nuzky mcp` reads (`OFFERED_VAR`).
+//! The tools each conversation of the panel's OpenCode and Gemini got so far, in a file `nuzky mcp` reads (`OFFERED_VAR`,
+//! `GIVEN_VAR`).
 use crate::installed::TurnRequest;
 use crate::offer::named;
 use serde_json::Value;
@@ -31,6 +32,18 @@ pub(crate) fn start(req: &TurnRequest, list: Option<PathBuf>) -> std::io::Result
         }
     }
     std::fs::write(list, names)
+}
+
+/// Where the list of a Gemini conversation is kept. One Nuzky lost track of starts an empty list: `nuzky mcp` then gives
+/// a tool's definition again before the tool runs.
+pub(crate) fn given(req: &TurnRequest) -> PathBuf {
+    let known = LISTS.lock().unwrap().get(&req.session).cloned();
+    known.unwrap_or_else(|| req.cwd.join("offered-tools").join(&req.session))
+}
+
+pub(crate) fn start_given(req: &TurnRequest) -> std::io::Result<()> {
+    std::fs::create_dir_all(req.cwd.join("offered-tools"))?;
+    if req.resume { Ok(()) } else { std::fs::write(given(req), "") }
 }
 
 pub(crate) fn remember(conversation: &str, list: &Path) {

@@ -1605,9 +1605,32 @@ fn a_client_of_short_answers_reads_a_long_transcript_whole_before_it_edits() {
     let tools = c.rpc("tools/list", json!({}))["result"]["tools"].to_string();
     assert!(tools.contains("read_more"));
 
+    c.finish();
     let project = c.dir.join("project.nuzky");
     let mut other = Client::spawn_at(std::mem::take(&mut c.dir), &project, false, Some(None));
     assert!(!other.rpc("tools/list", json!({}))["result"]["tools"].to_string().contains("read_more"));
+    other.finish();
+
+    // Gemini's prompt defines only the first tools: any other runs once its whole definition was read, also in an
+    // earlier message, and never on a guess.
+    let given = other.dir.join("given");
+    let env = [("NUZKY_ANSWER_BYTES", limit), (nuzky_agent::GIVEN_VAR, given.as_path())];
+    let mut first = Client::spawn_at_env(std::mem::take(&mut other.dir), &project, true, None, &env);
+    let run = first.call("begin_run", json!({"label":"title"}))["run_id"].clone();
+    let rename = |name: &str| json!({"run_id":run,"request_id":name,"edits":[{"type":"renameProject","name":name}]});
+    let refused = said(&mut first, "apply_edits", rename("Guessed"));
+    assert!(refused.contains("TOOL_UNREAD") && refused.contains("## apply_edits"), "{refused}");
+    assert!(said(&mut first, "apply_edits", rename("Half read")).starts_with("ANSWER_UNREAD"));
+    assert_eq!(first.call("get_state", json!({}))["name"], "Original");
+    said(&mut first, "read_more", json!({"answer":1,"part":2}));
+    first.call("apply_edits", rename("Read"));
+    said(&mut first, "get_guide", json!({"topics":["cut-list"]}));
+    assert!(said(&mut first, "use_tools", json!({"names":["relink_media"]})).starts_with("## relink_media\n"));
+    first.finish();
+    let dir = std::mem::take(&mut first.dir);
+    let mut second = Client::spawn_at_env(dir, &project, true, None, &env);
+    assert!(!said(&mut second, "get_cuts", json!({})).starts_with("TOOL_UNREAD"), "the topic gave get_cuts");
+    assert!(said(&mut second, "get_chapters", json!({})).starts_with("TOOL_UNREAD"));
 }
 
 /// Every request of an agent sends its tools again, so their size decides most of what a message uses of the user's plan
