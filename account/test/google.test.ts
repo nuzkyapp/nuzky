@@ -197,7 +197,7 @@ describe("Apple", () => {
     assert.equal((await signInByCode(browser, stack, email)).status, 200);
     for (const { tokens } of [phone, google]) {
       const again = await userinfo(tokens.access_token);
-      assert.deepEqual([again.sub, again.name], [claims.sub, claims.name]);
+      assert.deepEqual([again.sub, again.name, again.picture], [claims.sub, claims.name, `${stack.google}/picture.jpg`]);
     }
     const page = await (await browser.get("/account")).text();
     assert.ok(page.includes("Apple, Google, or an emailed code"), "the account page names every way to sign in");

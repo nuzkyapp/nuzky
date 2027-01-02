@@ -132,7 +132,10 @@ export async function restoreVersion(kind: string, revision: number, seen: strin
 listen((kind, value) => {
   if (kind === 'sync') {
     set({ sync: value });
-    const ended = !value.syncing && value.syncedMs === null && !value.error;
-    if (ended && useAccount.getState().status?.state === 'signedIn') checkAccount().catch(() => {});
+    const { status } = useAccount.getState();
+    if (value.syncing || status?.state !== 'signedIn') return;
+    const ended = value.syncedMs === null && !value.error;
+    const pictureMayHaveCome = !status.picture;
+    if (ended || pictureMayHaveCome) checkAccount().catch(() => {});
   }
 });

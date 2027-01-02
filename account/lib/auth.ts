@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { oauthProvider } from "@better-auth/oauth-provider";
 import { hash, verify, type Options as ArgonOptions } from "@node-rs/argon2";
-import { betterAuth } from "better-auth";
+import { betterAuth, type GenericEndpointContext } from "better-auth";
 import { APIError, createAuthMiddleware, getSessionFromCtx } from "better-auth/api";
 import { emailOTP, genericOAuth, haveIBeenPwned, jwt } from "better-auth/plugins";
 import { appToken } from "./app-endpoints";
@@ -42,6 +42,16 @@ function isAuthorizationCode(value: string): boolean {
 /** An account without the ID token, which nothing reads after the sign-in and better-auth would keep as plain text. */
 function withoutIdToken<T extends { idToken?: string | null }>(account: T): T {
   return "idToken" in account ? { ...account, idToken: null } : account;
+}
+
+/** Google's picture also for an account made another way, which better-auth leaves without one when Google joins it. */
+async function keepGooglePicture(account: { providerId?: string; idToken?: string | null; userId?: string }, ctx: GenericEndpointContext | null) {
+  if (account.providerId !== "google" || !account.idToken || !ctx) return;
+  const { sub, picture } = JSON.parse(Buffer.from(account.idToken.split(".")[1], "base64url").toString("utf8"));
+  if (typeof picture !== "string") return;
+  const internal = ctx.context.internalAdapter;
+  const userId = account.userId ?? (await internal.findAccountByKey({ providerId: "google", accountId: sub }))?.userId;
+  if (userId) await internal.updateUser(userId, { image: picture });
 }
 
 export function createAuth(config: Config, database: DatabaseSync, mail: Mailer, onAccountDeleted: () => void) {
@@ -124,10 +134,16 @@ export function createAuth(config: Config, database: DatabaseSync, mail: Mailer,
               for (const unproven of await internal.findAccounts(user.id)) await internal.deleteAccount(unproven.id);
               await internal.deleteUserSessions(user.id);
             }
+            await keepGooglePicture(account, ctx);
             return { data: withoutIdToken(account) };
           },
         },
-        update: { before: async (account) => ({ data: withoutIdToken(account) }) },
+        update: {
+          before: async (account, ctx) => {
+            await keepGooglePicture(account, ctx);
+            return { data: withoutIdToken(account) };
+          },
+        },
       },
     },
     plugins: [

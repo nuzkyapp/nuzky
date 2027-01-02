@@ -204,6 +204,8 @@ export function Group({ title, children, style }: { title?: string; children: Re
 
 type RowProps = {
   Icon?: LucideIcon;
+  /** Stands in place of `Icon`. */
+  left?: ReactNode;
   label: string;
   detail?: string;
   value?: string;
@@ -223,7 +225,7 @@ type RowProps = {
 const SHORT_LABEL = 12;
 
 /** A setting with its value beside it, or under it where the system's text is too large for both on a line. */
-export function Row({ Icon, label, detail, value, onPress, acts, danger, disabled, reason, toggle, right, style }: RowProps) {
+export function Row({ Icon, left, label, detail, value, onPress, acts, danger, disabled, reason, toggle, right, style }: RowProps) {
   const stacked = useRoom().fontScale >= LARGE_TEXT;
   const plain = !onPress && !toggle && !right;
   /** A short label of one word never breaks; beside it a long value is cut instead. */
@@ -240,7 +242,7 @@ export function Row({ Icon, label, detail, value, onPress, acts, danger, disable
   );
   const body = (
     <View accessible={plain} style={[styles.row, detail || stacked ? styles.rowTall : null, (disabled || !!reason) && styles.dimmed, style]}>
-      {Icon && <Icon size={18} color={danger ? color.danger : color.muted} />}
+      {left || (Icon && <Icon size={18} color={danger ? color.danger : color.muted} />)}
       <View style={[word ? styles.rowWord : styles.rowText, stacked && styles.rowStacked]}>
         <Text style={[styles.rowLabel, danger && { color: color.danger }]}>{label}</Text>
         {detail && <Text style={styles.rowDetail}>{detail}</Text>}

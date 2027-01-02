@@ -8,6 +8,7 @@ import { syncedLabel } from '../../src/lib/revisions';
 import type { AccountStatus, TeamView } from '../../src/lib/types';
 import { showActionSheet } from '../src/ActionSheet';
 import { checkAccount, openAccountPage, signOut, syncNow, useAccount } from '../src/account';
+import { AccountPicture } from '../src/components/AccountPicture';
 import { SignInButtons } from '../src/components/SignIn';
 import { message, useEngine } from '../src/engine';
 import { computers, setLimit, useNearbyStatus } from '../src/nearby';
@@ -127,9 +128,7 @@ function SignedInAccount({ status }: { status: SignedIn }) {
   return (
     <>
       <View accessible style={styles.who}>
-        <View style={styles.circle}>
-          <Text style={styles.initial}>{[...(status.name || status.email).trim()][0]?.toUpperCase()}</Text>
-        </View>
+        <AccountPicture status={status} size={44} />
         <View style={styles.names}>
           <Text numberOfLines={1} style={styles.name}>
             {status.name || status.email}
@@ -246,8 +245,6 @@ const styles = StyleSheet.create({
   warning: { flexDirection: 'row', gap: 10, alignItems: 'flex-start' },
   warningText: { flex: 1, color: color.fg, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
   who: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 16, borderRadius: 20, backgroundColor: color.panel },
-  circle: { width: 44, height: 44, borderRadius: 22, backgroundColor: color.raised, alignItems: 'center', justifyContent: 'center' },
-  initial: { color: color.fg, fontFamily: font.semibold, fontSize: 18 },
   names: { flex: 1, gap: 2 },
   name: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
   email: { color: color.muted, fontFamily: font.regular, fontSize: 13 },

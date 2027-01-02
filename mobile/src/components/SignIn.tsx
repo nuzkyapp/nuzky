@@ -6,6 +6,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { AccountProvider } from '../../../src/lib/types';
 import { checkAccount, loadOptions, signIn, useAccount } from '../account';
 import { sayWhy } from '../Messages';
+import { AccountPicture } from './AccountPicture';
 import { AppleLogo, GoogleLogo } from './Brand';
 import { useEngine } from '../engine';
 import { setSettings, useOnline, useSettings } from '../settings';
@@ -100,6 +101,7 @@ export function AccountRow() {
   return (
     <Row
       Icon={UserRound}
+      left={signedIn && <AccountPicture status={status} size={28} />}
       label={signedIn ? status.name || status.email : 'Nuzky account'}
       detail={signedIn ? 'Nuzky account' : undefined}
       value={status?.state === 'signedOut' ? 'Sign in' : undefined}
