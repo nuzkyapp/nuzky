@@ -530,25 +530,30 @@ useAi.subscribe(({ turn, items }, before) => {
     .finally(() => set({ handed: null, byHand: leftOf(useIntro.getState().view, introHere()?.kept ?? []).length > 0 }));
 });
 
+let hearings = 0;
+
 /** Writes down what is said, getting the captions model first, so the words wait by the time the pauses are cut. Over
- * mobile data the model is asked for. */
+ * mobile data the model is asked for. Two editors can be open over each other and both ask for it; the last one gets it. */
 export async function hearWords(online: boolean) {
   const { epoch } = useIntro.getState();
+  const hearing = ++hearings;
+  const isLast = () => hearing === hearings && useIntro.getState().epoch === epoch;
   set({ listened: true, hearing: true });
   try {
     // The recognition of the project before this one may still be stopping, and only one runs at a time.
     const running = latestJob('transcribe')(useEngine.getState());
     if (running && !running.done) await waitJob(running.id);
     await refreshModels().catch(() => {});
-    if (useIntro.getState().epoch !== epoch || useWaitingSpeech.getState().request) return;
+    if (!isLast() || useWaitingSpeech.getState().request) return;
     const { speechModel, exactTiming } = useSettings.getState();
     const look = await lookOnline();
+    if (!isLast()) return;
     if (!online && (look?.on || !modelReady(useModels.getState().speech, speechModel, exactTiming))) return;
     await startSpeech({ quiet: true });
   } catch (e) {
     fail(e);
   } finally {
-    if (useIntro.getState().epoch === epoch) set({ hearing: false });
+    if (isLast()) set({ hearing: false });
   }
 }
 
@@ -573,7 +578,9 @@ export function chooseStyle(preset: string) {
   set({ wanted: preset, chosen: preset });
 }
 
+/** Makes the captions the person waits for in `preset`, once, also when two open editors ask for them. */
 export function makeCaptions(preset: string) {
+  if (useIntro.getState().wanted !== preset) return;
   keep({ style: null });
   set({ wanted: null });
   return startSpeech({ captions: { preset, maxWords: null }, quiet: true }).catch(fail);

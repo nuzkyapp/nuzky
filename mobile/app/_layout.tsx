@@ -90,6 +90,7 @@ export default function Root() {
         <Stack.Screen name="(tabs)" />
         <Stack.Screen
           name="editor"
+          dangerouslySingular
           options={() => ({ gestureEnabled: false, orientation: 'default', animation: useIntro.getState().opening ? 'none' : 'default' })}
         />
         <Stack.Screen name="cover" options={{ gestureEnabled: false }} />
