@@ -181,12 +181,7 @@ impl Fixture {
                 Ok(if renew { "renewed-token" } else { "test-token" }.into())
             }),
         };
-        let shown = move |event| {
-            if event != AgentEvent::Step {
-                tx.send(event).ok();
-            }
-        };
-        let turn = Turn::chatgpt(request, shown).unwrap();
+        let turn = Turn::chatgpt(request, shown_to(tx)).unwrap();
         Self { turn, events, calls, run, history, renew }
     }
     fn finish(&self) -> Vec<AgentEvent> {
@@ -199,6 +194,14 @@ impl Fixture {
         assert!(!self.turn.running());
         assert!(self.run.ended.load(Ordering::Acquire));
         events
+    }
+}
+
+fn shown_to(panel: mpsc::Sender<AgentEvent>) -> impl FnMut(AgentEvent) + Send + 'static {
+    move |event| {
+        if event != AgentEvent::Step {
+            panel.send(event).ok();
+        }
     }
 }
 
@@ -506,7 +509,7 @@ fn stop_while_the_token_renews_sends_nothing() {
             Ok("late-token".into())
         }),
     };
-    let turn = Turn::chatgpt(request, move |event| drop(tx.send(event))).unwrap();
+    let turn = Turn::chatgpt(request, shown_to(tx)).unwrap();
     thread::sleep(Duration::from_millis(100));
     turn.stop();
     assert_eq!(events.recv_timeout(Duration::from_millis(500)).unwrap(), AgentEvent::Done { stopped: true });
