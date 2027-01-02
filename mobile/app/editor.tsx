@@ -788,7 +788,7 @@ function Editor({ paged }: { paged: boolean }) {
                     )}
                     {layers}
                     {missingFrame || emptyFrame || shotToFill}
-                    {video && !empty && <PreviewButtons project={project} video={video} panel={false} />}
+                    {video && !empty && <PreviewButtons project={project} video={video} height={box.height + styles.sidePreview.gap} panel={false} />}
                   </View>
                   {snapshot.openRunLabel ? (
                     <RunPill label={snapshot.openRunLabel} />
