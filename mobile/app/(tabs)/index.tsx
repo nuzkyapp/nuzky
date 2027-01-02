@@ -290,7 +290,7 @@ export default function Home() {
           </View>
         ))}
       </Animated.ScrollView>
-      <Animated.View pointerEvents="none" style={[styles.statusBar, { height: insets.top, opacity: underBar }]} />
+      <Animated.View key={led ? 'fading' : 'solid'} pointerEvents="none" style={[styles.statusBar, { height: insets.top, opacity: underBar }]} />
       {selecting ? (
         <View style={[styles.actions, { left: pad.left, right: pad.right, bottom: floats }]}>
           <Act Icon={FolderInput} label="Move" projects={chosen} run={moveToCollection} />
@@ -376,16 +376,17 @@ function Act({
   const reason =
     projects.length === 0 ? 'Choose projects first.' : movable.length === 0 ? "A project that can't be opened can't be moved." : null;
   return (
-    <Button
-      kind="raised"
-      danger={label === 'Move to Trash'}
-      Icon={Icon}
-      label={label}
-      height={NEW_PROJECT}
-      reason={reason}
-      onPress={() => run(movable)}
-      style={styles.act}
-    />
+    <View style={styles.act}>
+      <Button
+        kind="raised"
+        danger={label === 'Move to Trash'}
+        Icon={Icon}
+        label={label}
+        height={NEW_PROJECT}
+        reason={reason}
+        onPress={() => run(movable)}
+      />
+    </View>
   );
 }
 
@@ -557,5 +558,5 @@ const styles = StyleSheet.create({
   selectOn: { backgroundColor: color.accentStrong, borderColor: '#fff' },
   newProject: { position: 'absolute', right: EDGE, width: 160 },
   actions: { position: 'absolute', flexDirection: 'row', gap: 10 },
-  act: { flex: 1 },
+  act: { flex: 1, borderRadius: NEW_PROJECT / 2, backgroundColor: color.bg },
 });
