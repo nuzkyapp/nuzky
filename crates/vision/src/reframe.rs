@@ -383,8 +383,8 @@ const BARS: [f32; 2] = [0.2, 0.4];
 
 /// The black bars of letterboxing or pillarboxing around a picture drawn `size` in the middle of `frame`, as the crop
 /// that leaves them out, each side with a little more so no dark edge stays; a bar under 1 % of the picture, which can
-/// also be the edge of a night scene, with only one row more. None for a picture too dark to tell, such as a fade
-/// through black or a title on black.
+/// also be the edge of a night scene, with only a row and a half more. None for a picture too dark to tell, such as a
+/// fade through black or a title on black.
 fn bars(frame: &Frame, size: [f32; 2]) -> Option<Crop> {
     let (w, h) = (frame.width as usize, frame.height as usize);
     let luma = frame.luma();
@@ -397,7 +397,7 @@ fn bars(frame: &Frame, size: [f32; 2]) -> Option<Crop> {
         if f >= 0.01 {
             f + 0.005
         } else if n as f32 > empty {
-            (n + 1) as f32 / of as f32
+            (n as f32 + 1.5) / of as f32
         } else {
             0.0
         }
