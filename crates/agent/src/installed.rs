@@ -207,10 +207,11 @@ pub(crate) fn failure_code(resume: bool, message: &str) -> ErrorCode {
     }
 }
 
-/// Keeps what an agent that started Nuzky told its own processes from the agent Nuzky starts.
+/// Keeps what an agent that started Nuzky told its own processes from the agent Nuzky starts, but not what `cmd` sets.
 pub(crate) fn drop_parent_session(cmd: &mut Command) {
+    let set: Vec<_> = cmd.get_envs().filter(|(_, value)| value.is_some()).map(|(name, _)| name.to_owned()).collect();
     for (name, _) in std::env::vars_os() {
-        if name.to_str().is_some_and(parent_session_var) {
+        if name.to_str().is_some_and(parent_session_var) && !set.contains(&name) {
             cmd.env_remove(name);
         }
     }
