@@ -46,6 +46,8 @@ struct State {
     unhurried: bool,
     /// Ascending by time. frames[i] is shown for [frames[i].t, frames[i+1].t).
     frames: VecDeque<RgbaFrame>,
+    /// The frame shown before `size` changed, shown in the meantime until one of the new size is decoded.
+    resized: Option<RgbaFrame>,
     /// Where what can be read starts: later than 0 in a copy made of a part of a video.
     start_us: i64,
     /// Time the queue was seeked to; frames[0] also covers [base_us, frames[0].t).
@@ -57,6 +59,8 @@ struct State {
     detached: bool,
     /// HDR frames come in 16-bit floats, twice the bytes of 8-bit ones.
     deep: bool,
+    /// The hardware's pictures come as they are (`VideoDecoder::coded`).
+    coded: bool,
     /// Bumped when the queue is invalidated, so in-flight work is discarded.
     epoch: u64,
     error: Option<String>,
@@ -76,6 +80,16 @@ impl State {
         }
         let exact = idx + 1 < self.frames.len() || self.eof;
         Some((idx, exact))
+    }
+
+    /// The frame to show at `t` while the exact one is not decoded.
+    fn nearest(&self, t: i64, backward: bool) -> Option<&RgbaFrame> {
+        let nearest = match self.covering(t) {
+            Some((idx, _)) => self.frames.get(idx),
+            None if backward => self.frames.back(),
+            None => self.frames.front(),
+        };
+        nearest.or(self.resized.as_ref())
     }
 
     fn needs_seek(&self) -> bool {
@@ -238,6 +252,16 @@ impl VideoWorker {
         self.shared.state.lock().unwrap().error.clone()
     }
 
+    /// Whether the next frames come as the hardware decoded them, for the graphics chip alone.
+    pub(crate) fn give_coded(&mut self, coded: bool) {
+        let mut st = self.shared.state.lock().unwrap();
+        if st.coded != coded {
+            st.coded = coded;
+            st.frames.clear();
+            st.epoch += 1;
+        }
+    }
+
     /// Returns the frame to show at `t_us`. With `wait`, waits for the exact frame as long as the decoder works on it;
     /// otherwise returns the nearest ready frame or `None` and lets decoding catch up. After a decoding error it gives
     /// the nearest frame and `error` tells why. `backward` when the clip plays its file backwards.
@@ -267,6 +291,7 @@ impl VideoWorker {
         let started = Instant::now();
         let mut st = self.shared.state.lock().unwrap();
         if st.size != size {
+            st.resized = st.nearest(t_us, backward).cloned();
             st.size = size;
             st.frames.clear();
             st.epoch += 1;
@@ -310,11 +335,9 @@ impl VideoWorker {
                 }
             }
             self.shared.cv.notify_all();
-            let nearest = |st: &State| match backward {
-                true => st.frames.back().cloned(),
-                false => st.frames.front().cloned(),
+            let Some(wait) = wait.filter(|_| st.error.is_none()) else {
+                return Ok(st.nearest(t_us, backward).cloned());
             };
-            let Some(wait) = wait.filter(|_| st.error.is_none()) else { return Ok(nearest(&st)) };
             if wait.stop.load(Ordering::Relaxed) {
                 return Err(Missed::Stopped);
             }
@@ -387,6 +410,7 @@ fn run(
             if st.shutdown {
                 return;
             }
+            decoder.coded = st.coded;
             let span = st.backward_frames() as i64 * decoder.frame_duration_us.max(1);
             (
                 st.want_us,
@@ -482,6 +506,9 @@ fn run(
                 log::error!("Decoding {} failed: {e:#}", path.display());
                 st.error = Some(format!("{e:#}"));
             }
+        }
+        if !st.frames.is_empty() {
+            st.resized = None;
         }
         shared.cv.notify_all();
     }

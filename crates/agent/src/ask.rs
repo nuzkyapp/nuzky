@@ -67,7 +67,7 @@ pub fn ask(who: &Asked, system: &str, text: &str, timeout: Duration) -> Result<S
             let (tools, history, run) = (Value::Null, Arc::default(), Arc::new(NoTools));
             let effort = None;
             Turn::claude_api(
-                ClaudeRequest { service, api, key, model, effort, guide, tools, prompt, history, run },
+                ClaudeRequest { service, api, key, model, effort, guide, tools, prompt, session: None, history, run },
                 emit,
             )
         })?,

@@ -14,13 +14,16 @@ use nuzky_engine::{
     Pending, Project, Renderer, check,
     edit::{EditCmd, TimeRange, new_id},
     export::{
-        AudioFormat, BITRATES, ExportOptions, ExportPhase, Exported, Quality, check_extension, check_options,
+        AudioFormat, BITRATES, Delivery, ExportOptions, ExportPhase, Exported, Quality, check_extension, check_options,
         export_again,
     },
     graphics,
     layout::{self, Layout},
     media::{probe, unplayable_sound},
-    model::{AssetKind, Canvas, Clip, ClipContent, CutKind, ReelStatus, Stem, Thumbnail, ThumbnailFormat, Transform},
+    model::{
+        AssetKind, Canvas, Clip, ClipContent, CutKind, ReelStatus, Stem, Thumbnail, ThumbnailFormat, TrackKind,
+        Transform,
+    },
     thumbnail::ImageKind,
 };
 use nuzky_session::{
@@ -465,8 +468,9 @@ impl Backend {
             return Ok(pictures);
         }
         let mut value = self.dispatch(name, arguments, &state)?;
-        if name == "begin_run"
-            && let Some(id) = value["run_id"].as_str()
+        // rough_cut makes a run of its own, which its agent may take back.
+        if let Some(field) = [("begin_run", "run_id"), ("rough_cut", "undo_run_id")].into_iter().find(|f| f.0 == name)
+            && let Some(id) = value[field.1].as_str()
             && let Some(runs) = &mut runs
         {
             runs.insert(id.to_owned());
@@ -1801,7 +1805,29 @@ impl Backend {
         let placed: Vec<&str> = placed.iter().map(String::as_str).collect();
         let mut text = nuzky_engine::text::TextRenderer::new();
         let over = nuzky_vision::covered::Overlays::of(&state.project, &mut text).collisions(&placed, &mut text);
-        over.into_iter().take(MAX_LIES_OVER).map(|c| c.said).collect()
+        let mut said: Vec<String> = over.into_iter().take(MAX_LIES_OVER).map(|c| c.said).collect();
+        said.extend(self.over_faces(&state.project, &placed));
+        said
+    }
+
+    /// Which of them hide a face, with the place beside it. Only where the face model is already on this device.
+    fn over_faces(&self, project: &Project, placed: &[&str]) -> Vec<String> {
+        let models = nuzky_analysis::models_dir();
+        let found =
+            nuzky_vision::covered::placed_over_faces(&self.media_project(project), placed, &models, &self.closed);
+        let said = |c: nuzky_vision::covered::Covered| {
+            let (from, to) = (c.start_us as f64 / 1e6, c.end_us as f64 / 1e6);
+            let free = match c.suggestion.as_ref().map(|s| s.edits.as_slice()) {
+                Some([EditCmd::UpdateClip { transform: Some(t), .. }]) => {
+                    format!("free beside it: x {:.3}, y {:.3}, scale {:.3}", t.x, t.y, t.scale)
+                }
+                Some(_) => "analyze covered_faces gives a free place".to_owned(),
+                None if c.kind == "sticker" => "no place beside it is free: let it fill the whole frame".to_owned(),
+                None => "no place beside it is free: make it smaller or show it at another time".to_owned(),
+            };
+            format!("{} \"{}\" ({}) covers the face from {from:.1} to {to:.1} s; {free}", c.kind, c.label, c.clip_id)
+        };
+        found.unwrap_or_default().into_iter().take(MAX_LIES_OVER).map(said).collect()
     }
 
     fn analyze(&self, args: Analyze, state: &SessionState) -> Result<Value> {
@@ -1996,7 +2022,7 @@ impl Backend {
                 check_cancel(&cancel)?;
                 return Ok(skipped(reason));
             }
-            let covered = nuzky_vision::covered::covered_faces(&project, &models, &cancel, &mut |p| {
+            let covered = nuzky_vision::covered::covered_by_cards(&project, &models, &cancel, &mut |p| {
                 progress.set("looking", Some(p))
             })?;
             Ok(json!({"kind": "covered_faces", "time_basis": "timeline", "covered": covered}))
@@ -3420,6 +3446,8 @@ impl Backend {
         if args.path.is_some() && answer["sound"]["error"].is_string() {
             answer["export_error"] =
                 json!("NOT_EXPORTED: mix the sound with mix_sound in a run first, then export_video");
+        } else if args.path.is_some() && !answer["slips_left"].is_null() {
+            answer["export_error"] = json!("NOT_EXPORTED: slips_left first; export_video when they are to stay");
         } else if args.path.is_some() && !answer["cuts"]["problems"].is_null() {
             answer["export_error"] = json!(if answer["cuts"]["mend"].is_null() {
                 "NOT_EXPORTED: hear the cuts in cuts.problems with get_waveform, fix those that sound wrong with trimClip in a run (cuts.beside has their clips), then export_video"
@@ -3444,7 +3472,13 @@ impl Backend {
 
     fn rough_cut_in(&self, run: &str, args: &RoughCut) -> Result<Value> {
         let mut before = self.host.session.state()?;
-        let format = args.format.as_deref().filter(|format| *format != WIDE);
+        let uncut = transcript::derive(&self.media_project(&before.project), &self.host.transcripts)?.words;
+        let bars = args.format.is_none() && leaves_bars(&before.project);
+        let can_reframe = vision_models::check(nuzky_vision::models::REFRAME, &self.vision_refused).is_ok();
+        let format = match args.format.as_deref() {
+            None if bars && can_reframe => args.preset.and_then(|preset| reel_shape(preset, &before.project.canvas)),
+            format => format.filter(|format| *format != WIDE),
+        };
         // The length of the pauses, the captions and the look of the cuts go by the shape of the finished video.
         let canvas = &before.project.canvas;
         let (width, height) = wide(canvas);
@@ -3554,14 +3588,32 @@ impl Backend {
         }
         self.going()?;
         let mut answer = json!({
+            "undo_run_id": run,
             "sound": sound,
             "cut": {"duration_us": cut["duration_us"], "removed_us": cut["removed_us"], "preview_text": cut["preview_text"],
                     "cut_level": cut["cut_level"],
                     "from_style": cut["from_style"], "style_warnings": cut["style_warnings"]},
             "reframe": reframed,
+            "bars": (bars && format.is_none()).then_some(BARS_LEFT),
             "captions": captions,
             "cuts": cuts,
         });
+        let mut left = nuzky_analysis::retakes(&derived.words, &derived.languages).said_again();
+        // Numbered as in the transcript the cut was decided on, for the same call made again.
+        let uncut = |word: usize| {
+            let word = &derived.words[word];
+            uncut.iter().position(|w| (&w.asset_id, w.source_start_us) == (&word.asset_id, word.source_start_us))
+        };
+        left.retain_mut(|slip| match (uncut(slip.from), uncut(slip.to)) {
+            (Some(from), Some(to)) => {
+                (slip.from, slip.to) = (from, to);
+                true
+            }
+            _ => false,
+        });
+        if !left.is_empty() {
+            answer["slips_left"] = json!({"words": findings::fillers(&left), "note": SLIPS_LEFT});
+        }
         for field in ["from_team", "from_template"] {
             if !cut[field].is_null() {
                 answer["cut"][field] = cut[field].clone();
@@ -4847,6 +4899,47 @@ fn check_unframed(project: &Project) -> Result<()> {
         canvas.height
     );
     Ok(())
+}
+
+/// What rough_cut says of words given up and said again that it was not told to cut.
+const SLIPS_LEFT: &str = "Given up and said again right after, and still in the video. Unless the user wants them kept, undo_run this rough cut and call it again with them in delete too";
+
+/// What rough_cut says when it left the bars of `leaves_bars` in.
+const BARS_LEFT: &str = "The footage does not fill the canvas, so black bars show. Unless the user wants them, undo this rough cut and call it again with format";
+
+/// Whether every video on the main track is wide where the canvas is not, or the other way round, and nobody has framed
+/// it yet, as in a new vertical project.
+fn leaves_bars(project: &Project) -> bool {
+    let canvas = &project.canvas;
+    let main = project.tracks.iter().find(|track| track.kind == TrackKind::Video);
+    let mut videos = main
+        .into_iter()
+        .flat_map(|track| &track.clips)
+        .filter_map(|clip| match &clip.content {
+            ClipContent::Media { asset_id, .. } => Some((clip, project.asset(asset_id)?)),
+            _ => None,
+        })
+        .filter(|(_, asset)| asset.kind == AssetKind::Video)
+        .peekable();
+    canvas.background_blur <= 0.0
+        && videos.peek().is_some()
+        && videos.all(|(clip, asset)| {
+            (asset.width > asset.height) != (canvas.width > canvas.height)
+                && layout::base(clip) == Transform::default()
+                && layout::stack_copies(project, std::slice::from_ref(&clip.id)).is_empty()
+        })
+}
+
+/// The format `reframe` takes for `preset`, when the canvas has its shape already.
+fn reel_shape(preset: Delivery, canvas: &Canvas) -> Option<&'static str> {
+    let (across, down) = preset.aspect();
+    let format = match (across, down) {
+        (9, 16) => "9:16",
+        (4, 5) => "4:5",
+        (1, 1) => "1:1",
+        _ => return None,
+    };
+    (canvas.width * down == canvas.height * across).then_some(format)
 }
 
 /// The name build_captions gives the project: the one asked for, only while the project has its first name.

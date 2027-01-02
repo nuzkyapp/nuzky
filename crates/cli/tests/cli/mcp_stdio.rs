@@ -1630,7 +1630,7 @@ fn the_tools_every_request_carries_stay_small() {
     for name in ["get_guide", "get_state", "begin_run", "end_run", "get_transcript", "job"] {
         assert!(always.contains(&name), "{name} is not offered from the start: {always:?}");
     }
-    assert!(all <= 157_500, "every tool: {all} characters");
+    assert!(all <= 157_600, "every tool: {all} characters");
     assert!(first <= 36_000, "the tools offered from the start: {first} characters");
     let guide = include_str!("../../../../skills/nuzky-edit/SKILL.md").replace("\r\n", "\n");
     let graphics = include_str!("../../../../skills/nuzky-edit/motion-graphics.md").replace("\r\n", "\n").len();
@@ -1777,6 +1777,9 @@ fn a_rough_cut_cuts_captions_and_exports_in_one_call_and_one_undo_step() {
     let run = c.call("begin_run", json!({"label":"whole"}))["run_id"].clone();
     c.call("apply_edits", json!({"run_id":run,"request_id":"whole","edits":framed(1.0)}));
     c.call("end_run", json!({"run_id":run,"action":"keep"}));
+    // Without the face model wide footage stays as it is on the vertical canvas, and the agent is told.
+    let barred = c.call("rough_cut", json!({"transcript_key":key,"captions":false,"jumps":"keep"}));
+    assert!(barred["bars"].to_string().contains("black bars"), "{barred}");
     let versions = c.call("list_history", json!({}))["versions"].as_array().unwrap().len();
 
     let mut ask = json!({"transcript_key":key,"delete":[[1,1]],"delete_hesitations":[2],"project_name":"Kamera",
@@ -1788,6 +1791,7 @@ fn a_rough_cut_cuts_captions_and_exports_in_one_call_and_one_undo_step() {
     ask["corrections"][0]["expected"] = json!("stojí");
     let cut = c.call("rough_cut", ask);
     assert_eq!(cut["words_corrected"], 1, "{cut}");
+    assert!(cut["slips_left"].is_null(), "{cut}");
     let (before, after) =
         (cut["cut"]["duration_us"]["before"].as_i64().unwrap(), cut["cut"]["duration_us"]["after"].as_i64().unwrap());
     assert!(after < before - 400_000, "{cut}");
@@ -1806,6 +1810,8 @@ fn a_rough_cut_cuts_captions_and_exports_in_one_call_and_one_undo_step() {
     let export = wait_job(&mut c, &cut["export"], Duration::from_secs(120), |_| false);
     assert_eq!(export["status"], "done", "{export}");
     assert!(c.dir.join("cut.mp4").is_file());
+    c.call("undo_run", json!({"run_id":cut["undo_run_id"]}));
+    assert_eq!(c.call("get_state", json!({}))["canvas"]["width"], 1080, "its agent can take it back");
     c.finish();
 }
 

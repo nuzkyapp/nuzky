@@ -18,6 +18,7 @@ use ffmpeg_next as ff;
 
 use crate::audio::PeakWriter;
 use crate::card::Card;
+use crate::coded::Coded;
 use crate::gpu::Texels;
 use crate::model::{Asset, AssetKind, CHANNELS, SAMPLE_RATE};
 
@@ -1013,9 +1014,15 @@ pub struct VideoDecoder {
     pub frame_duration_us: i64,
     /// `convert` gives HDR frames in 16-bit floats, for an HDR export.
     pub deep: bool,
+    /// `convert` leaves the hardware's pictures as they are (`crate::coded`).
+    pub(crate) coded: bool,
     pub activity: Arc<Activity>,
     card: Option<Box<Card>>,
     pieces: Option<Pieces>,
+    /// The file to go on with in software once the hardware fails on a frame (`open_to_read`).
+    in_reserve: Option<PathBuf>,
+    /// Where the last `seek` went.
+    sought_us: i64,
 }
 
 unsafe impl Send for VideoDecoder {}
@@ -1107,9 +1114,12 @@ impl VideoDecoder {
             scaler: None,
             frame_duration_us: (1_000_000.0 / fps.clamp(1.0, 240.0)) as i64,
             deep: false,
+            coded: false,
             activity: Arc::default(),
             card: None,
             pieces: None,
+            in_reserve: None,
+            sought_us: 0,
         })
     }
 
@@ -1179,18 +1189,46 @@ impl VideoDecoder {
         Ok(decoder)
     }
 
-    /// For an export, which reads a file straight through: on a Mac what phones record is decoded on the GPU, and
-    /// `next_frame` errs on a picture unlike the software decoder's (`Card::compare`).
+    /// For an export, which reads a file straight through: on a Mac and on phones what phones record is decoded by the
+    /// hardware, and `next_frame` errs on a picture unlike the software decoder's (`Card::compare`).
     pub(crate) fn open_for_export(path: &Path) -> Result<Self> {
         let decoder = Self::open(path)?;
         let phones = matches!(decoder.decoder.id(), ff::codec::Id::H264 | ff::codec::Id::HEVC)
             && matches!(decoder.decoder.format(), Pixel::YUV420P | Pixel::YUVJ420P | Pixel::YUV420P10LE);
-        if !cfg!(target_os = "macos") || !phones || decoder.is_image {
+        let has_hardware = cfg!(any(target_vendor = "apple", target_os = "android"));
+        if !has_hardware || !phones || decoder.is_image {
             return Ok(decoder);
         }
         Ok(Self::open_hardware(path)
             .map(|hardware| Self { card: Some(Box::new(Card::new(path))), ..hardware })
             .unwrap_or(decoder))
+    }
+
+    /// For work that reads stretches of a file in order, such as looking for eyes in every frame: as `open_for_export`,
+    /// and it goes on in software by itself once the hardware fails.
+    pub(crate) fn open_to_read(path: &Path) -> Result<Self> {
+        let decoder = Self::open_for_export(path)?;
+        let in_reserve = decoder.on_hardware().then(|| path.to_owned());
+        Ok(Self { in_reserve, ..decoder })
+    }
+
+    /// Goes on in software from the frame after the last one given, or from where the last `seek` went.
+    fn leave_hardware(&mut self, path: &Path, why: &anyhow::Error) -> Result<()> {
+        log::warn!("Decoding {} in software: {why:#}", path.display());
+        let (given, sought) = (self.given_us, self.sought_us);
+        let software = Self::open(path)?;
+        *self = Self { activity: self.activity.clone(), deep: self.deep, coded: self.coded, ..software };
+        if given.is_some() || sought > 0 {
+            self.seek(given.unwrap_or(sought))?;
+        }
+        while let Some(given) = given {
+            let next = self.next_in_file()?;
+            if next.as_ref().is_none_or(|(t, _)| *t > given) {
+                (self.pending, self.given_us) = (next, Some(given));
+                break;
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn on_hardware(&self) -> bool {
@@ -1229,6 +1267,7 @@ impl VideoDecoder {
                 self.turn_to(at)?;
             }
         }
+        self.sought_us = t_us;
         // Demuxers without an index (MPEG-TS) search packet timestamps and can land after the
         // keyframe, so decoding starts at a later one, or finds none in the last GOP. Seek further
         // back until it does not.
@@ -1334,6 +1373,17 @@ impl VideoDecoder {
     }
 
     fn next_in_file(&mut self) -> Result<Option<(i64, frame::Video)>> {
+        let why = match self.next_decoded() {
+            Err(why) if !self.activity.abandon.load(Ordering::Relaxed) => why,
+            Ok(None) if self.given_us.is_none() && self.in_reserve.is_some() => anyhow!("no picture came"),
+            decoded => return decoded,
+        };
+        let Some(path) = self.in_reserve.take() else { return Err(why) };
+        self.leave_hardware(&path, &why)?;
+        self.next_decoded()
+    }
+
+    fn next_decoded(&mut self) -> Result<Option<(i64, frame::Video)>> {
         if std::mem::take(&mut self.image_rewound)
             && let Some((t, f)) = &self.image
         {
@@ -1451,6 +1501,12 @@ impl VideoDecoder {
 
     pub fn convert(&mut self, f: &frame::Video, t_us: i64, w: u32, h: u32) -> Result<RgbaFrame> {
         let size = (w.max(2), h.max(2));
+        if self.coded
+            && let Some((coded, data)) = Coded::of(f)
+        {
+            let (data, texels) = (Arc::new(data), Texels::Coded(coded));
+            return Ok(RgbaFrame { t_us, width: size.0, height: size.1, data, transfer: transfer(f), texels });
+        }
         if f.format() == Pixel::NV12 && size == (f.width(), f.height()) {
             // swscale's special converter for NV12 (`rgba_flags`) garbles widths that are no multiple of 16 (FFmpeg 8.1).
             return to_rgba(&mut self.scaler, &crate::card::planar(f)?, t_us, size, self.deep);
@@ -2215,5 +2271,87 @@ mod tests {
         drop(sink);
         std::fs::remove_file(path.with_extension("peaks")).ok();
         std::fs::remove_file(path).ok();
+    }
+
+    /// An export from a phone, whose chip converts the decoder's pictures, shows the colours of one from a computer, whose
+    /// processor does.
+    #[test]
+    fn the_chip_shows_a_decoders_picture_in_the_colours_the_processor_does() {
+        use crate::gpu::{Draw, Gpu, Image};
+        let (w, h) = (320u32, 180u32);
+        let mut gpu = Gpu::with_range(false).unwrap();
+        for (format, space, range) in [
+            (Pixel::NV12, color::Space::BT709, color::Range::MPEG),
+            (Pixel::NV12, color::Space::SMPTE170M, color::Range::JPEG),
+            (Pixel::P010LE, color::Space::BT2020NCL, color::Range::MPEG),
+        ] {
+            let mut f = frame::Video::new(format, w, h);
+            f.set_color_space(space);
+            f.set_color_range(range);
+            for plane in 0..2 {
+                let stride = f.stride(plane);
+                for (y, row) in f.data_mut(plane).chunks_exact_mut(stride).enumerate() {
+                    for x in 0..w as usize {
+                        let (along, channel) = if plane == 0 { (x, 0) } else { (x / 2 * 2, x % 2) };
+                        let down = y << plane;
+                        let wave = (along as f32 / (37.0 + 20.0 * channel as f32)).sin() * (down as f32 / 29.0).cos();
+                        let level = 126.0 + wave * if plane == 0 { 80.0 } else { 40.0 };
+                        if format == Pixel::P010LE {
+                            row[x * 2..][..2].copy_from_slice(&(((level * 4.0) as u16) << 6).to_le_bytes());
+                        } else {
+                            row[x] = level as u8;
+                        }
+                    }
+                }
+            }
+            for size in [(w, h), (w / 2, h / 2)] {
+                let (coded, data) = Coded::of(&f).unwrap();
+                let on_chip =
+                    Image { width: size.0, height: size.1, data: Arc::new(data), texels: Texels::Coded(coded) };
+                let wanted = to_rgba(&mut None, &crate::card::planar(&f).unwrap(), 0, size, false).unwrap();
+                let [made, wanted] = [on_chip, Image::new(size.0, size.1, wanted.data)].map(|image| {
+                    let layer = crate::render::solid(&image, size.0, size.1);
+                    gpu.render(size.0, size.1, [0.0, 0.0, 0.0, 1.0], &[Draw::Layer(layer)]).unwrap()
+                });
+                let off: u64 = made.iter().zip(&wanted).map(|(a, b)| u64::from(a.abs_diff(*b))).sum();
+                let mean = off as f64 / made.len() as f64;
+                assert!(made.len() == wanted.len() && mean < 1.0, "{format:?} at {size:?}: {mean:.2} levels off");
+            }
+        }
+    }
+
+    /// A phone's decoder that fails partway leaves no frame out and shows none twice.
+    #[test]
+    fn reading_goes_on_in_software_at_the_next_frame_when_the_hardware_fails() {
+        init();
+        let path = std::env::temp_dir().join(format!("nuzky-leaves-{}.mp4", std::process::id()));
+        let encoded = std::process::Command::new("ffmpeg")
+            .args(["-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=10:d=6", "-c:v", "libx264"])
+            .args(["-g", "20", "-bf", "3", "-pix_fmt", "yuv420p"])
+            .arg(&path)
+            .status();
+        if !encoded.is_ok_and(|status| status.success()) {
+            eprintln!("skipping: ffmpeg or its encoder is unavailable");
+            return;
+        }
+        let times = |fails_after: Option<usize>, from: i64| {
+            let mut decoder = VideoDecoder::open(&path).unwrap();
+            decoder.seek(from).unwrap();
+            let mut times = Vec::new();
+            loop {
+                if fails_after == Some(times.len()) {
+                    decoder.leave_hardware(&path, &anyhow!("broken by the test")).unwrap();
+                }
+                let Some((t, _)) = decoder.next_frame().unwrap() else { return times };
+                times.push(t);
+            }
+        };
+        for from in [0, 3_100_000] {
+            let whole = times(None, from);
+            for failed in [0, 1, 7, 20] {
+                assert_eq!(times(Some(failed), from), whole, "from {from} µs, failed after {failed} frames");
+            }
+        }
+        std::fs::remove_file(&path).ok();
     }
 }

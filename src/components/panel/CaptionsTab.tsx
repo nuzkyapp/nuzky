@@ -1,14 +1,14 @@
-import { Captions, Check, Languages, ScanFace, SlidersHorizontal } from "lucide-react";
+import { Captions, Check, Languages, RefreshCw, ScanFace, SlidersHorizontal } from "lucide-react";
 import { useRef, useState } from "react";
 import { checkFaces, useFaces } from "../../lib/faces";
 import { useFollow } from "../../lib/follow";
 import { useReframe } from "../../lib/reframe";
 import { isLook, scaleStyle } from "../../lib/presets";
 import { translateCaptions } from "../../lib/agent";
-import { useOnlineLook } from "../../lib/onlineSpeech";
-import { PHRASE_WORDS, startSpeech, useSpeech } from "../../lib/speech";
+import { useOnlineLook, useOnlineSpeech } from "../../lib/onlineSpeech";
+import { PHRASE_WORDS, startSpeech, transcribeAgain, useSpeech } from "../../lib/speech";
 import { type CaptionLook, builtInStyles, forTrack } from "../../lib/textStyle";
-import { languageName, speaks, speechBlocker } from "../../lib/transcript";
+import { AUTO, languageName, speaks, speechBlocker } from "../../lib/transcript";
 import { MAIN_TRACK, isCaptionTrack, isSpeechCaptionTrack, presetOver, useCanvasUnit, useEditor } from "../../lib/store";
 import type { CaptionPreset, Clip, Track } from "../../lib/types";
 import { CaptionLanguages, useSpeechLanguage, useTranslateBlocked } from "./CaptionLanguages";
@@ -95,6 +95,7 @@ export function CaptionsTab() {
   useToastsAbove(footer);
   const lock = useLockReason();
   const captionWords = useSpeech((s) => s.captionWords);
+  const language = useSpeech((s) => s.language);
   const epoch = useEditor((s) => s.snap?.sessionEpoch ?? null);
   const unit = useCanvasUnit();
   // A project made from a template waits with the captions of the template until a style is picked here.
@@ -138,10 +139,12 @@ export function CaptionsTab() {
   const ids = selected && !whole ? selected.split(" ") : [];
   const replaced = useCaptionsOver(ids);
   const online = useOnlineLook(ids.length > 0 ? ids : null);
+  const paid = useOnlineSpeech((s) => s.on);
   const remake = ids.length > 0 ? replaced > 0 : hasCaptions;
 
   // Regenerating keeps the look of the captions already there, edits included.
   const start = () => startSpeech(look, false, ids.length > 0 ? ids : null);
+  const retry = () => void transcribeAgain(look, ids.length > 0 ? ids : null, true);
   // Before there are captions, a style is the look waiting for Generate; a style without its own font or case keeps the one waiting.
   const choose = (preset: CaptionPreset) =>
     useSpeech.setState({ captionLookFor: epoch, captionLook: { style: presetOver(preset.style, pending.style, 1), animIn: preset.animIn ?? null, animOut: preset.animOut ?? null } });
@@ -276,6 +279,17 @@ export function CaptionsTab() {
           </div>
         ) : (
           main
+        )}
+        {remake && !translation && (online?.on ?? paid) === false && (
+          <Button
+            variant="secondary"
+            className="h-7 w-full text-[12px]"
+            disabled={!!blocker || busy}
+            disabledReason={blocker ?? (busy ? BUSY : undefined)}
+            onClick={retry}
+          >
+            <RefreshCw size={13} /> {language === AUTO ? "Transcribe again" : `Transcribe again in ${languageName(language)}`}
+          </Button>
         )}
         {making && replaced > 0 && <span className="text-[12px] text-muted">{`Replaces the ${replaced === 1 ? "caption" : `${replaced} captions`} over them`}</span>}
         {!running && <JobError job={last} />}

@@ -387,6 +387,7 @@ fn text(clip: &TextClip, project: &Project, fonts: &[String], left: &mut Left) -
             even_lines: false,
             language: None,
             arrive_from: None,
+            word_fade: false,
         },
         None => {
             let mut style = crate::params::default_look().style;

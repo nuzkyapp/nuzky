@@ -579,6 +579,7 @@ fn in_panel(spec: &Arc<Spec>, host: &Arc<Host>, project: &Path, steps: &mut Vec<
             ),
             tools,
             prompt,
+            session: None,
             history: conversation.history,
             run: for_claude(in_app_tools(host.clone(), project, conversation.owner, None).unwrap()),
         };

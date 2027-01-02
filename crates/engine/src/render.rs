@@ -28,10 +28,11 @@ use crate::model::{
     key_words, parse_color, spoken_word,
 };
 use crate::object::{Objects, Shown};
+use crate::planes::Layout;
 use crate::plugin_effects::{self, Loaded, Lookup};
 use crate::retime::NEAR_US;
 use crate::stabilize::{Cameras, Found as Camera};
-use crate::text::{TextRenderer, TextStats, letter_ages};
+use crate::text::{TextRenderer, TextStats, letter_ages, word_fade_ages};
 use crate::worker::{Missed, Patience, STALL, VideoWorker};
 
 const BACKGROUND_SIZE: f32 = 96.0;
@@ -161,6 +162,9 @@ pub struct Renderer {
     proxies: Option<PathBuf>,
     /// It draws a whole export, whose files are read through, and not single frames.
     exports: bool,
+    /// The ids of clips whose pictures only the graphics chip looks at, which come as the hardware decoded them
+    /// (`crate::coded`).
+    coded: HashSet<String>,
     /// The person mattes of clips with a background (`crate::matte`), and what to draw while one is not made.
     mattes: Option<(Mattes, Pending)>,
     /// The outlines of objects cut out of clips (`crate::object`), read beside the mattes.
@@ -407,13 +411,28 @@ fn placement(
             // Karaoke: the word being said, by its place in the whole text, which a typewriter reveals from the start.
             let spoken = style.highlight.as_ref().and_then(|_| spoken_word(text, words, t_us - clip.start_us));
             let keys = key_words(text, words, style.keywords.as_ref().and_then(|k| k.pick));
-            let mut ages = style.arrive_from.as_ref().and_then(|_| letter_ages(text, words, t_us - clip.start_us));
+            let fading = style.arrive_from.is_none() && style.word_fade;
+            let mut ages = if style.arrive_from.is_some() {
+                letter_ages(text, words, t_us - clip.start_us)
+            } else if style.word_fade {
+                word_fade_ages(
+                    text,
+                    words,
+                    t_us - clip.start_us,
+                    clip.duration_us - clip.anim_out.map_or(0, |out| out.duration_us),
+                )
+            } else {
+                None
+            };
             // A typewriter shows more and more of the text as it is laid out whole: key words on a line of their own
             // would change places as the words around them come.
-            if end < text.len() && (style.arrive_from.is_some() || style.key_line().is_some()) {
+            if end < text.len() && (style.arrive_from.is_some() || style.word_fade || style.key_line().is_some()) {
                 ages.get_or_insert_with(|| vec![f32::MAX; text.len()])[end..].fill(-1.0);
             }
             let text = match ages {
+                Some(ages) if fading => {
+                    text_renderer.render_fading(text, &style, scale, wrap * scale, spoken, &keys, &ages)
+                }
                 Some(ages) => text_renderer.render_arriving(text, &style, scale, wrap * scale, spoken, &keys, &ages),
                 None => text_renderer.render_spoken(&text[..end], &style, scale, wrap * scale, spoken, &keys),
             };
@@ -799,6 +818,7 @@ impl Renderer {
             solids: [[0, 0, 0, 0], [0, 0, 0, 255], [255; 4]].map(|c| Image::new(1, 1, Arc::new(c.to_vec()))),
             proxies: None,
             exports: false,
+            coded: HashSet::new(),
             mattes: None,
             objects: None,
             holding: false,
@@ -1135,6 +1155,7 @@ impl Renderer {
         fresh.hung_frames = self.gpu.hung_frames;
         fresh.repeats = self.gpu.repeats;
         fresh.compare = self.gpu.compare;
+        fresh.in_planes = self.gpu.in_planes;
         fresh.effect_shaders = std::mem::take(&mut self.gpu.effect_shaders);
         let old = std::mem::replace(&mut self.gpu, fresh);
         // A device stuck on a shader may block while it is dropped; the frame does not wait for it.
@@ -1161,6 +1182,29 @@ impl Renderer {
 
     pub(crate) fn draw_an_export(&mut self) {
         self.exports = true;
+    }
+
+    /// Hands the hardware decoder's pictures of `project` to the graphics chip as they are, where nothing else reads them:
+    /// a blurred canvas, colour fields, eye contact, a blurred background and a cutout do. Each clip is settled here once,
+    /// as a frame may draw it in several ways from one decoder.
+    pub(crate) fn take_coded(&mut self, project: &Project) {
+        let clips = || project.tracks.iter().flat_map(|track| &track.clips);
+        if project.canvas.background_blur > 0.0 || clips().any(crate::graphics::has_fields) {
+            return;
+        }
+        let on_chip = |clip: &&Clip| {
+            // Played backwards, many pictures are kept at once, and undecoded ones of 4K are large.
+            !crate::retime::Retime::of(clip).is_some_and(|map| map.reverse())
+                && matches!(&clip.content, ClipContent::Media { eye_contact: false, background, cutout, .. }
+                    if cutout.is_none() && !matches!(background, Background::Blur { .. }))
+        };
+        self.coded = clips().filter(on_chip).map(|clip| clip.id.clone()).collect();
+    }
+
+    /// Frames come back in the planes of `layout`, which an encoder takes, instead of RGBA, where the graphics chip can
+    /// make them; answers whether it can.
+    pub(crate) fn give_planes(&mut self, layout: &Layout) -> bool {
+        self.gpu.give_planes(layout)
     }
 
     pub fn drawing(&self) -> Duration {
@@ -1564,9 +1608,10 @@ impl Renderer {
             let side = self.gpu.max_texture_dimension();
             let size = decode_resolution(project, clip, asset, k, side, steadied, copy.is_some());
             let backward = crate::retime::Retime::of(clip).is_some_and(|map| map.reverse()) != reverse;
-            self.worker(&clip.id, &asset.path, copy.as_ref(), false)
-                .get(source_time(clip, first).min((asset.duration_us - 1).max(0)), size, false, None, backward)
-                .ok();
+            let coded = self.coded.contains(&clip.id);
+            let worker = self.worker(&clip.id, &asset.path, copy.as_ref(), false);
+            worker.give_coded(coded);
+            worker.get(source_time(clip, first).min((asset.duration_us - 1).max(0)), size, false, None, backward).ok();
         }
     }
 
@@ -1782,7 +1827,9 @@ impl Renderer {
                     }
                 }
                 let size_read = decoded(copy.is_some());
+                let coded = self.coded.contains(&clip.id);
                 let worker = self.worker(&clip.id, &asset.path, copy.as_ref(), patience.is_some());
+                worker.give_coded(coded);
                 let got = worker.get(source_t, size_read, playing, patience, backward);
                 if patience.is_some()
                     && let Some(error) = worker.error()
@@ -2892,6 +2939,7 @@ fn shrink_blur(
                 let at = i * 8 + c * 2;
                 half::f16::from_le_bytes([image.data[at], image.data[at + 1]]).to_f32() * 255.0
             }),
+            Texels::Coded(_) => [0.0; 4],
         }
     };
     let mut pixels = vec![[0.0; 5]; w * h];
@@ -3145,6 +3193,7 @@ mod tests {
             even_lines: false,
             language: None,
             arrive_from: None,
+            word_fade: false,
         };
         for (id, start) in [("out", 0), ("in", 1_000_000)] {
             let mut clip = Clip::new(
@@ -3350,6 +3399,7 @@ mod tests {
             even_lines: false,
             language: None,
             arrive_from: None,
+            word_fade: false,
         };
         // The longest reel caption, 15 characters, is wider than the safe area at 95 px and wraps.
         let segment = CaptionSegment {
@@ -3408,6 +3458,7 @@ mod tests {
             even_lines: false,
             language: None,
             arrive_from: None,
+            word_fade: false,
         };
         let image = text.render("Ahoj světe", &style, 1.0, 972.0).image;
         let clip = Clip::new(
@@ -3485,6 +3536,7 @@ mod tests {
             even_lines: false,
             language: None,
             arrive_from: None,
+            word_fade: false,
         };
         let word = |text: &str, start: i64, end: i64| CaptionWord {
             text: text.into(),

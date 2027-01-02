@@ -267,9 +267,7 @@ impl SpeechRequest {
             && recognised.iter().all(|(_, stored)| stored.language != self.language)
         {
             let was = language_name(&stored.language).unwrap_or("another language");
-            return format!(
-                ". {file} was recognised as {was}. If it is spoken in {asked}, choose Transcribe again in Transcript"
-            );
+            return format!(". {file} was recognised as {was}. If it is spoken in {asked}, choose Transcribe again");
         }
         let spoken = recognised
             .iter()

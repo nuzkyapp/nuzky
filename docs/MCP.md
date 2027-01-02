@@ -544,7 +544,7 @@ The low-level tool: apply a batch of edits, all or none. Anything the other tool
   {type: "replaceClip", assetId: string, clipId: string, sourceInUs?: integer}
   {type: "updateTrack", hidden?: boolean, keepInPlace?: boolean, locked?: boolean, muted?: boolean, trackId: string}
   {type: "linkTracks", linked: boolean}
-  {type: "restyleTrack", style?: {align?: TextAlign, arriveFrom?: string, background?: string, bold?: boolean, boxRadius?: number, color?: string, fontFamily?: string, fontSize?: number, fontWeight?: integer, highlight?: string, keywords?: Keywords, letterCase?: LetterCase, letterSpacing?: number, lineSpacing?: number, maxLines?: integer, maxWidth?: number, shadow?: TextShadow, strokeColor?: string, strokeWidth?: number}, trackId: string, transform?: TransformPatch}
+  {type: "restyleTrack", style?: {align?: TextAlign, arriveFrom?: string, background?: string, bold?: boolean, boxRadius?: number, color?: string, fontFamily?: string, fontSize?: number, fontWeight?: integer, highlight?: string, keywords?: Keywords, letterCase?: LetterCase, letterSpacing?: number, lineSpacing?: number, maxLines?: integer, maxWidth?: number, shadow?: TextShadow, strokeColor?: string, strokeWidth?: number, wordFade?: boolean}, trackId: string, transform?: TransformPatch}
   {type: "setCanvas", background?: string, backgroundBlur?: number, fps?: integer, height: integer, width: integer}
   {type: "addCaptions", animIn?: Animation, animOut?: Animation, segments: CaptionSegment[], style: TextStyle, transform?: TransformPatch, translation?: string}
   {type: "replaceCaptions", animIn?: Animation, animOut?: Animation, ranges?: TimeRange[], segments: CaptionSegment[], style: TextStyle, trackId: string, transform?: TransformPatch}
@@ -599,7 +599,7 @@ The low-level tool: apply a batch of edits, all or none. Anything the other tool
   Stabilize = {type: "none"} | {type: "smooth", strength?: number} | {type: "tripod"}
   TextAlign = "left" | "center" | "right"
   TextShadow = {angle: number, blur: number, color: string, distance: number, opacity: number}
-  TextStyle = {align?: TextAlign, arriveFrom?: string, background?: string, bold?: boolean, boxRadius?: number, color: string, fontFamily?: string, fontSize: number, fontWeight?: integer, highlight?: string, keywords?: Keywords, letterCase?: LetterCase, letterSpacing?: number, lineSpacing?: number, maxLines?: integer, maxWidth?: number, shadow?: TextShadow, strokeColor?: string, strokeWidth?: number}
+  TextStyle = {align?: TextAlign, arriveFrom?: string, background?: string, bold?: boolean, boxRadius?: number, color: string, fontFamily?: string, fontSize: number, fontWeight?: integer, highlight?: string, keywords?: Keywords, letterCase?: LetterCase, letterSpacing?: number, lineSpacing?: number, maxLines?: integer, maxWidth?: number, shadow?: TextShadow, strokeColor?: string, strokeWidth?: number, wordFade?: boolean}
   Thumbnail = {background?: {blur?: number, color?: string, dim?: number, picture?: boolean}, format: ThumbnailFormat, frame?: Transform, image?: string, outline?: {color: string, width: number}, overlays?: {assetId: string, transform: Transform}[], texts?: {behind?: boolean, style: TextStyle, text: string, transform?: Transform}[], timeUs: integer}
   ThumbnailFormat = "cover_9x16" | "youtube_16x9"
   TimeRange = {endUs: integer, startUs: integer}
@@ -1652,7 +1652,7 @@ A whole rough cut in one call: cut the words you name, shorten pauses, set the f
 
 - `delete` (array of arrays; optional): INCLUSIVE word ranges to cut: the analysis's suggested_delete you kept and your own slips. Empty shortens the pauses only.
 - `delete_hesitations` (array of integers; optional): after_word of each hesitation from analyze fillers to cut.
-- `format` (string; optional): "9:16", "4:5" or "1:1" reframes footage of another shape, following the speaker's face. "16:9" makes the canvas wide, for footage not framed for another shape before. Left out, the canvas stays.
+- `format` (string; optional): "9:16", "4:5" or "1:1" reframes footage of another shape, following the speaker's face. "16:9" makes the canvas wide, for footage not framed for another shape before. Left out, the canvas stays and footage fills preset's shape.
 - `jumps` (one of `"hide"`, `"keep"`; optional): hide punches in where the speaker jumps; left out, the creator's style decides, else hide.
 - `pace` (one of `"fast"`, `"natural"`, `"calm"`; optional)
 - `path` (string; optional): A NEW file to export to once the run is kept, with preset; a relative path as in export_video.
@@ -1702,7 +1702,8 @@ A whole rough cut in one call: cut the words you name, shorten pauses, set the f
   },
   "reframe": null,
   "revision": 0,
-  "sound": null
+  "sound": null,
+  "undo_run_id": "RUN_ID"
 }
 ```
 
@@ -1745,7 +1746,7 @@ Finished captions of the speech, placed clear of faces and in the look you choos
 - `style` (object; optional): What to change of the look, any fields, e.g. {"maxLines": 1}; null clears one. Sizes in canvas pixels.
 
   ```ts
-  {align?: "left" | "center" | "right", arriveFrom?: string, background?: string, bold?: boolean, boxRadius?: number, color?: string, fontFamily?: string, fontSize?: number, fontWeight?: integer, highlight?: string, keywords?: {color: string, line?: {size: number, upper?: boolean, weight?: integer}, pick?: "emphasis" | "first" | "last" | "longest"}, letterCase?: "none" | "upper" | "lower" | "title", letterSpacing?: number, lineSpacing?: number, maxLines?: integer, maxWidth?: number, shadow?: {angle: number, blur: number, color: string, distance: number, opacity: number}, strokeColor?: string, strokeWidth?: number} | null
+  {align?: "left" | "center" | "right", arriveFrom?: string, background?: string, bold?: boolean, boxRadius?: number, color?: string, fontFamily?: string, fontSize?: number, fontWeight?: integer, highlight?: string, keywords?: {color: string, line?: {size: number, upper?: boolean, weight?: integer}, pick?: "emphasis" | "first" | "last" | "longest"}, letterCase?: "none" | "upper" | "lower" | "title", letterSpacing?: number, lineSpacing?: number, maxLines?: integer, maxWidth?: number, shadow?: {angle: number, blur: number, color: string, distance: number, opacity: number}, strokeColor?: string, strokeWidth?: number, wordFade?: boolean} | null
   ```
 
 - `style_preset` (string; optional): E.g. karaoke or green_box, which highlight the word being spoken, hormozi, box, minimal; text_styles lists all.
@@ -1796,7 +1797,7 @@ Captions in a second language. The first call reads the sentences; you translate
 - `style` (object; optional): A full caption style for the translation; leave it out to keep the translation's own look.
 
   ```ts
-  {align?: "left" | "center" | "right", arriveFrom?: string, background?: string, bold?: boolean, boxRadius?: number, color: string, fontFamily?: string, fontSize: number, fontWeight?: integer, highlight?: string, keywords?: {color: string, line?: {size: number, upper?: boolean, weight?: integer}, pick?: "emphasis" | "first" | "last" | "longest"}, letterCase?: "none" | "upper" | "lower" | "title", letterSpacing?: number, lineSpacing?: number, maxLines?: integer, maxWidth?: number, shadow?: {angle: number, blur: number, color: string, distance: number, opacity: number}, strokeColor?: string, strokeWidth?: number} | null
+  {align?: "left" | "center" | "right", arriveFrom?: string, background?: string, bold?: boolean, boxRadius?: number, color: string, fontFamily?: string, fontSize: number, fontWeight?: integer, highlight?: string, keywords?: {color: string, line?: {size: number, upper?: boolean, weight?: integer}, pick?: "emphasis" | "first" | "last" | "longest"}, letterCase?: "none" | "upper" | "lower" | "title", letterSpacing?: number, lineSpacing?: number, maxLines?: integer, maxWidth?: number, shadow?: {angle: number, blur: number, color: string, distance: number, opacity: number}, strokeColor?: string, strokeWidth?: number, wordFade?: boolean} | null
   ```
 
 - `style_preset` (string; optional): A built-in style package or a saved style from My styles by name, as for build_captions.

@@ -545,18 +545,21 @@ fn frame_in(fps: u32, t_us: i64, start_us: i64, end_us: i64) -> i64 {
 }
 
 /// When a caption shows settled: past its entry and before its exit, in the middle of its second word, which
-/// karaoke lights, or of its first.
+/// karaoke lights, or of its first; at the end of its last one when its words fade in.
 fn still_time(
     caption: &nuzky_engine::model::Clip,
     anim_in: Option<Animation>,
     anim_out: Option<Animation>,
     frame_us: f64,
 ) -> i64 {
-    let words = match &caption.content {
-        ClipContent::Text { words, .. } => words.as_slice(),
-        _ => &[],
+    let (words, fading) = match &caption.content {
+        ClipContent::Text { words, style, .. } => (words.as_slice(), style.word_fade),
+        _ => (&[][..], false),
     };
-    let said = words.get(1).or(words.first()).map(|w| caption.start_us + (w.start_us + w.end_us) / 2);
+    let said = match words.last().filter(|_| fading) {
+        Some(last) => Some(caption.start_us + last.end_us),
+        None => words.get(1).or(words.first()).map(|w| caption.start_us + (w.start_us + w.end_us) / 2),
+    };
     let low = caption.start_us + anim_in.map_or(0, |a| a.duration_us);
     let high = caption.end_us() - anim_out.map_or(0, |a| a.duration_us) - frame_us.ceil() as i64;
     let middle = caption.start_us + caption.duration_us / 2;

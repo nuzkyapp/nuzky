@@ -40,6 +40,9 @@ ort = { version = "=2.0.0-rc.13", default-features = false, features = ["load-dy
 libc = "0.2"
 ort = { version = "=2.0.0-rc.13", default-features = false, features = ["coreml"] }
 
+[target.'cfg(target_os = "ios")'.dependencies]
+ort = { version = "=2.0.0-rc.13", default-features = false, features = ["coreml"] }
+
 # Microsoft's build for iOS is a static library, so there it is linked into the app: scripts/ios/build-engine.sh.
 # On Android the engine links the shared library from Microsoft's AAR: scripts/android/build-engine.sh.
 [target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]

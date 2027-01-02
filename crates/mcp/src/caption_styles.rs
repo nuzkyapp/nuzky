@@ -339,6 +339,9 @@ fn in_words(style: &TextStyle, anim_in: Option<Animation>, anim_out: Option<Anim
     if let Some(from) = &style.arrive_from {
         words.push(format!("letters sharpen out of {from} as they are said"));
     }
+    if style.word_fade {
+        words.push("words fade in as they are said".into());
+    }
     for (slot, animation) in [("in", anim_in), ("out", anim_out)] {
         if let Some(animation) = animation {
             words.push(format!("{slot} {}", json!(animation.kind).as_str().unwrap_or_default()));

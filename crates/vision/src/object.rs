@@ -544,7 +544,7 @@ fn follow(
     // Without what was remembered at the end of the chunks made before, they are made again.
     let trail = if next == chunks[0] { None } else { Trail::load(&kept) };
     let first = if trail.is_some() { next } else { chunks[0] };
-    let mut frames = Frames::open(asset, SIDE as u32)?;
+    let mut frames = Frames::open_to_follow(asset, SIDE as u32)?;
     let [size, upright] = frames.sizes();
     let mut writer = Writer::new(cache_dir, asset, track, size, first)?;
 
