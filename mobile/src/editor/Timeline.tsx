@@ -599,8 +599,8 @@ export function Timeline({ project, bottomInset, compact: low, strip, missing, o
     const [top, space] = [scrolled.current, room()];
     const [from, to] = span(row);
     if (from >= top && to <= top + space) return;
-    // A lane taller than the room, as over the tools with the phone sideways, shows from its top.
-    let y = from < top || to - from > space ? from : to - space;
+    const framedOverTools = compact && !strip && to - from > space;
+    let y = framedOverTools ? row.top + TOP_PAD / 2 : from < top || to - from > space ? from : to - space;
     if (main && main !== row) {
       const [lo, hi] = [Math.min(from, span(main)[0]), Math.max(to, span(main)[1])];
       if (hi - lo <= space) y = Math.min(lo, Math.max(hi - space, top));
@@ -685,7 +685,7 @@ export function Timeline({ project, bottomInset, compact: low, strip, missing, o
           scrollEnabled={still}
           showsHorizontalScrollIndicator={false}
           scrollEventThrottle={16}
-          contentContainerStyle={[{ width: contentWidth }, !!strip && styles.stripLanes]}
+          contentContainerStyle={[{ width: contentWidth }, compact && styles.compactLanes, !!strip && styles.stripLanes]}
           onScrollBeginDrag={() => {
             dragging.current = true;
             onScrubbing(true);
@@ -788,7 +788,7 @@ export function Timeline({ project, bottomInset, compact: low, strip, missing, o
         </ScrollView>
         {tracks.map((track) => {
           const row = rows.get(track.id);
-          return row && (track.hidden || track.muted || track.locked) && <TrackFlag key={track.id} track={track} row={row} compact={compact} />;
+          return row && (track.hidden || track.muted || track.locked) && <TrackFlag key={track.id} track={track} row={row} compact={compact} over={strip ? STRIP_TOP : compact ? TOP_PAD : 0} />;
         })}
       </Animated.ScrollView>
       <View pointerEvents="none" style={[styles.playhead, compact && styles.playheadCompact, !!strip && styles.playheadStrip, { left: half - 1, bottom: bottomInset }]} />
@@ -860,9 +860,9 @@ function Ruler({
 
 /** Says at the lane's visible left edge that its track is hidden, muted or locked; pressing it shows, plays or unlocks the track again. It
  * hides while the dock or a panel covers part of it. */
-function TrackFlag({ track, row, compact }: { track: Track; row: Row; compact?: boolean }) {
+function TrackFlag({ track, row, compact, over }: { track: Track; row: Row; compact?: boolean; /** The room over the lanes. */ over: number }) {
   const lock = useLock();
-  const top = row.top + (row.height - FLAG) / 2;
+  const top = over + row.top + (row.height - FLAG) / 2;
   const clear = useLanesShown((s) => compact || top + FLAG <= s.bottom);
   const flags = [
     track.hidden && { Icon: EyeOff, label: `Show ${track.name}`, change: { hidden: false } },
@@ -1053,9 +1053,10 @@ const COVER = COVER_SIDE + 24;
 
 const styles = StyleSheet.create({
   timeline: { flex: 1, backgroundColor: color.well, borderTopWidth: 1, borderTopColor: color.hairline },
-  compact: { flex: 0, height: 128, paddingTop: TOP_PAD, borderTopWidth: 0 },
-  strip: { flex: 1, height: undefined, paddingTop: 0 },
+  compact: { flex: 0, height: 128, borderTopWidth: 0 },
   /** Inside what scrolls, so the frame of a selected clip shows over it. */
+  compactLanes: { paddingTop: TOP_PAD },
+  strip: { flex: 1, height: undefined },
   stripLanes: { paddingTop: STRIP_TOP },
   lanes: { flexGrow: 1 },
   content: { flex: 1 },
