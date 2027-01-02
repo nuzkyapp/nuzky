@@ -39,6 +39,9 @@ type State = {
   typing: boolean;
 };
 
+/** Why the video cannot be exported while a take is recorded. */
+export const RECORDING = 'Stop the recording first.';
+
 const CLOSED: State = {
   phase: 'closed',
   microphone: null,

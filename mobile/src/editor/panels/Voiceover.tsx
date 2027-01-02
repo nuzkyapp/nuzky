@@ -4,7 +4,7 @@ import { Keyboard, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, 
 
 import { MIC_ADVICE } from '../../../../src/lib/soundPlace';
 import { edit, message, useEngine, useMic } from '../../engine';
-import { useRoom } from '../../layout';
+import { useRoom, useWhole } from '../../layout';
 import { color, field, font, timecode } from '../../theme';
 import type { Project } from '../../types';
 import { Button } from '../../ui';
@@ -224,13 +224,16 @@ export function VoiceoverGuard({ quiet, over }: { quiet?: boolean; /** It lies o
 }
 
 /** The take growing up to the playhead, over the lanes of the timeline, `pxPerSecond` wide per second. */
-export function RecordingClip({ playhead, bottom, pxPerSecond }: { playhead: number; bottom: number; pxPerSecond: number }) {
+export function RecordingClip({ playhead, bottom, pxPerSecond, strip }: { playhead: number; bottom: number; pxPerSecond: number; strip: boolean }) {
+  const { layout, insets } = useWhole();
+  /** Beside the edge with the controls and in a tall window the lanes reach the bottom, where the home indicator is. */
+  const clear = layout === 'phone' || strip ? bottom : Math.max(bottom, insets.bottom - 8);
   const on = useVoiceover((s) => s.phase === 'recording' || s.phase === 'stopping');
   const recordedUs = useMic((s) => s.level?.recordedUs ?? 0);
   if (!on) return null;
   const width = Math.max(4, Math.min(playhead, (recordedUs / 1e6) * pxPerSecond));
   return (
-    <View pointerEvents="none" style={[styles.take, { left: playhead - width, bottom: bottom + 8, width }]}>
+    <View pointerEvents="none" style={[styles.take, { left: playhead - width, bottom: clear + 8, width }]}>
       {width > 60 && <Text style={styles.takeLabel}>Voiceover</Text>}
     </View>
   );
