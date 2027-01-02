@@ -225,7 +225,7 @@ HDR is 10-bit HEVC in HLG, as the desktop writes it, from VideoToolbox or MediaC
 
 ## Windows with the controls at the side
 
-iPhone Duo keeps its status bar and its controls at one side. `layoutOf` in `src/layout.tsx` chooses by the window and its safe areas, on iOS only; in `phone` nothing differs from other phones. The design is `docs/design/iphone-duo/` on the `docs/iphone-duo-design` branch. Sizes are in points.
+iPhone Duo keeps its status bar and its controls at one side. `layoutOf` in `src/layout.tsx` chooses by the window and its safe areas, on Android by limits of its own (below); in `phone` nothing differs from other phones. The design is `docs/design/iphone-duo/` on the `docs/iphone-duo-design` branch. Sizes are in points.
 
 | Layout | When | On iPhone Duo |
 |---|---|---|
@@ -253,6 +253,15 @@ The editor lays itself out. `src/editor/places.ts` has the place of every part:
 - While the keyboard is up the panel stands right over it and Play and the timeline are away, except on two pages. Half-folded on a table the keyboard takes the whole lower half, so the panel moves over the fold.
 - The hinge comes from `UIHingeInteraction` (iOS 27.1) as the engine's event `hinge` (`ios/Hinge.swift`), so the app builds with Xcode 27.1 or later.
 - The intro is drawn for a phone: its steps have the right page, or the page beside the edge.
+
+On Android the same layouts serve phones that fold, tablets and large windows:
+
+- The open screens are nearly square (750 × 832, 852 × 883), so `pages` starts at 680 wide, also in a window up to a quarter taller than wide, and `stacked` has the taller ones from 600 wide. A closed phone, a flip phone and half of a screen are `phone`.
+- The system's bars lie at the top and the bottom and the edge, always at the right, is 72 wide. Everything to press stays between the bars.
+- The fold comes from Jetpack WindowManager as the same event `hinge` with its place (`Hinge.kt`). It counts while it separates the window: two pages then meet at it, and a phone half-folded on a table is `stacked` around it. On its short lower half a panel under the keyboard, and the script of a voiceover, stand beside the video over the fold.
+- Between a closed phone and an open one the editor does change its tree, so a panel keeps its tab with `usePanelState`.
+- `plugins/android.js` lets the app take a change of the display itself, or Android would make its screen again.
+- After a change in `layout.tsx`, `places.ts` or `Rail.tsx` run `node scripts/phone-layout.mjs <ref>` at the root: it checks that in the sizes of known Android phones nothing leaves the window, overlaps or lies on the fold, and that iPhone Duo's places equal those of the commit `<ref>`, such as `origin/main`.
 
 ## Shared parts
 
