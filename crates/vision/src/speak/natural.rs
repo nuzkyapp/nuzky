@@ -536,11 +536,15 @@ pub(super) fn read(
         let words: Vec<&str> = places.iter().map(|place| &text.text[place.clone()]).collect();
         // Whether the words of a sentence before the text were said does not matter.
         let first = text.words.iter().find(|range| !range.is_empty()).map_or(0, |range| range.start);
+        let rewritten = text.rewritten();
         let mut best: Option<Take> = None;
         for seed in 1..=TRIES {
             let (sound, unlike) = speaks.say(&mut speaker, &text.text, language, seed, cancel)?;
             rate = sound.rate;
-            let heard = listen(&words, &resampled(&sound.samples, sound.rate, HEARD_AT))?;
+            let mut heard = listen(&words, &resampled(&sound.samples, sound.rate, HEARD_AT))?;
+            if !matches!(language, "cs" | "en") {
+                said_otherwise(&sound, &words, &rewritten, &mut heard);
+            }
             let own = &heard[first.min(heard.len())..];
             let lost = own.iter().filter(|word| **word == Heard::Lost).count() + more(&sound, own);
             if best.as_ref().is_none_or(|best| (lost, unlike) < (best.lost, best.unlike)) {
@@ -563,6 +567,40 @@ pub(super) fn read(
         share.at(i, 1.0);
     }
     Ok((rate, said))
+}
+
+/// Takes the lost words among `rewritten` for said where the voice speaks for as long as they take: the word timing model
+/// of every language but Czech and English hears "vierundzwanzig" as 24 and "kilometer" as km, and misses their letters.
+/// Words of one letter, such as the Russian в, run into the next one.
+fn said_otherwise(sound: &Sound, words: &[&str], rewritten: &[bool], heard: &mut [Heard]) {
+    /// Nobody says a letter in less, in seconds.
+    const LETTER: f64 = 0.02;
+    let loud = loudness(sound);
+    let voice = loud.iter().copied().fold(0f32, f32::max);
+    let step = |seconds: f64| ((seconds * 100.0) as usize).min(loud.len());
+    let mut from = 0;
+    while from < heard.len() {
+        if heard[from] != Heard::Lost {
+            from += 1;
+            continue;
+        }
+        let to = (from..heard.len()).find(|&i| heard[i] != Heard::Lost).unwrap_or(heard.len());
+        let start =
+            heard[..from].iter().rev().find_map(|word| if let Heard::At(_, end) = word { Some(*end) } else { None });
+        let end = heard[to..].iter().find_map(|word| if let Heard::At(start, _) = word { Some(*start) } else { None });
+        let (start, end) = (start.map_or(0, step), end.map_or(loud.len(), step));
+        let spoken = loud[start.min(end)..end].iter().filter(|level| **level > voice * QUIET).count() as f64 / 100.0;
+        let between = |word: &&Heard| !matches!(word, Heard::At(..));
+        let first = from - heard[..from].iter().rev().take_while(between).count();
+        let last = to + heard[to..].iter().take_while(between).count();
+        let letters: usize = words[first..last].iter().map(|word| word.chars().count()).sum();
+        if spoken >= letters as f64 * LETTER {
+            for i in (from..to).filter(|&i| rewritten[i] || words[i].chars().count() == 1) {
+                heard[i] = Heard::Unknown;
+            }
+        }
+        from = to;
+    }
 }
 
 /// How many times the voice said something between two words of the text that is not in it.
@@ -732,5 +770,20 @@ mod tests {
         assert!(spans.windows(2).all(|pair| pair[0].1 <= pair[1].0), "{spans:?}");
         let start = &sound[spans[1].0 + 200..spans[1].0 + 2_000];
         assert!(start.iter().any(|s| s.abs() > 0.05), "the word is where its span says");
+    }
+
+    /// A text with a date or a price was refused, as the number it says is heard as digits.
+    #[test]
+    fn a_number_is_taken_for_said_only_where_the_voice_speaks() {
+        let words = ["Dezember", "zweihundertfünfzig", "Euro"];
+        let heard = |spoken: bool| {
+            let tone =
+                |on: bool, steps: usize| (0..steps * 480).map(move |i| if on { (i as f32 * 0.05).sin() } else { 0.0 });
+            let samples = tone(true, 50).chain(tone(spoken, 100)).chain(tone(true, 50)).collect();
+            let mut heard = [Heard::At(0.0, 0.5), Heard::Lost, Heard::At(1.5, 2.0)];
+            said_otherwise(&Sound { samples, rate: 48_000 }, &words, &[false, true, false], &mut heard);
+            heard[1]
+        };
+        assert_eq!([heard(true), heard(false)], [Heard::Unknown, Heard::Lost]);
     }
 }

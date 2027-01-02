@@ -56,6 +56,146 @@
     "sha256": "217a33af817bc468c86573cca7eb52b5bad2b614706b78e507e48227094dc5d6"
   },
   {
+    "voice": "de-jonas",
+    "file": "de-jonas.ogg",
+    "says": "Dieses Video zu schneiden hat drei Wochen gedauert. Und ehrlich? Es wäre fast im Müll gelandet. Dann habe ich eine Sache geändert.",
+    "durationUs": 7909979,
+    "sha256": "1afccc1f614053878ecac31a6e7478b34a4cdd30dc8178b6182217979e6cbcc9"
+  },
+  {
+    "voice": "de-lena",
+    "file": "de-lena.ogg",
+    "says": "Dieses Video zu schneiden hat drei Wochen gedauert. Und ehrlich? Es wäre fast im Müll gelandet. Dann habe ich eine Sache geändert.",
+    "durationUs": 8620000,
+    "sha256": "85c465bb00e0b0328c001004ace8d737677f447d5fd667be5e7f847c1ba85079"
+  },
+  {
+    "voice": "fr-hugo",
+    "file": "fr-hugo.ogg",
+    "says": "Monter cette vidéo m'a pris trois semaines. Et franchement ? Elle a failli finir à la poubelle. Puis j'ai changé une seule chose.",
+    "durationUs": 6200000,
+    "sha256": "7cdb5781a19b43c1e87c1cabf9899026cb3cd681622c8a1178a92007d0887b5d"
+  },
+  {
+    "voice": "fr-camille",
+    "file": "fr-camille.ogg",
+    "says": "Monter cette vidéo m'a pris trois semaines. Et franchement ? Elle a failli finir à la poubelle. Puis j'ai changé une seule chose.",
+    "durationUs": 6940000,
+    "sha256": "392ff5ce276e734df2acbc7269acc9b6d43ccd3ffa3f31790a13ce47e0a78899"
+  },
+  {
+    "voice": "es-mateo",
+    "file": "es-mateo.ogg",
+    "says": "Editar este vídeo me llevó tres semanas. ¿Y sinceramente? Casi acaba en la basura. Luego cambié una sola cosa.",
+    "durationUs": 6710000,
+    "sha256": "b5d1748bdc63753e86e7fed66a6662c7c3a3dbc9451d8a072e10c6654140781a"
+  },
+  {
+    "voice": "es-lucia",
+    "file": "es-lucia.ogg",
+    "says": "Editar este vídeo me llevó tres semanas. ¿Y sinceramente? Casi acaba en la basura. Luego cambié una sola cosa.",
+    "durationUs": 8600000,
+    "sha256": "bb4c75e6a4c6b436ac5eca1b967faa73ac98d9ee99ef4f704f0d5519554dd2ea"
+  },
+  {
+    "voice": "it-marco",
+    "file": "it-marco.ogg",
+    "says": "Montare questo video ha richiesto tre settimane. E sinceramente? Stava per finire nel cestino. Poi ho cambiato una cosa sola.",
+    "durationUs": 10170000,
+    "sha256": "c6fdeae5f9413dc96ccfa2a32aaccb71e7829daa94c5bbc677d9a34415aecac0"
+  },
+  {
+    "voice": "it-giulia",
+    "file": "it-giulia.ogg",
+    "says": "Montare questo video ha richiesto tre settimane. E sinceramente? Stava per finire nel cestino. Poi ho cambiato una cosa sola.",
+    "durationUs": 12010000,
+    "sha256": "541c13ddb389963add0ca4f1feb358a104a53a5b02487748a29358220531728f"
+  },
+  {
+    "voice": "nl-daan",
+    "file": "nl-daan.ogg",
+    "says": "Het monteren van deze video duurde drie weken. En eerlijk? Hij was bijna in de prullenbak beland. Toen veranderde ik één ding.",
+    "durationUs": 7100000,
+    "sha256": "850fb461e167e240ba8a84762b356896e81cb3d0ee43f1f94643a256942320bb"
+  },
+  {
+    "voice": "nl-sanne",
+    "file": "nl-sanne.ogg",
+    "says": "Het monteren van deze video duurde drie weken. En eerlijk? Hij was bijna in de prullenbak beland. Toen veranderde ik één ding.",
+    "durationUs": 7760000,
+    "sha256": "83a11962ad3f5c36c31a06c606ae48a2cca83449ec65c63ee6402388aa21aee1"
+  },
+  {
+    "voice": "pl-jan",
+    "file": "pl-jan.ogg",
+    "says": "Montaż tego filmu zajął trzy tygodnie. A szczerze? Prawie wylądował w koszu. Potem wystarczyło zmienić jedną rzecz.",
+    "durationUs": 8500021,
+    "sha256": "8bc7664445581cfcaa91a8bc64b0d98f0ee99b161790bef5aa5d1326adce44e1"
+  },
+  {
+    "voice": "pl-zofia",
+    "file": "pl-zofia.ogg",
+    "says": "Montaż tego filmu zajął trzy tygodnie. A szczerze? Prawie wylądował w koszu. Potem wystarczyło zmienić jedną rzecz.",
+    "durationUs": 8360000,
+    "sha256": "92baa88b3888727748d3d0e7f767571e8de8c5819d8986b8c233ed6485c77cd1"
+  },
+  {
+    "voice": "pt-rafael",
+    "file": "pt-rafael.ogg",
+    "says": "Editar este vídeo levou três semanas. E sinceramente? Ele quase foi parar no lixo. Depois mudei só uma coisa.",
+    "durationUs": 8680021,
+    "sha256": "3be9682862ec6905ccde97091a05dd923bf410fe3494320a78c716dcb02bb6a6"
+  },
+  {
+    "voice": "pt-beatriz",
+    "file": "pt-beatriz.ogg",
+    "says": "Editar este vídeo levou três semanas. E sinceramente? Ele quase foi parar no lixo. Depois mudei só uma coisa.",
+    "durationUs": 6680000,
+    "sha256": "992e48845d280187eabb6a583b8e47e1ece9821ef0a3773149faf44e7ade3189"
+  },
+  {
+    "voice": "ro-andrei",
+    "file": "ro-andrei.ogg",
+    "says": "Editarea acestui videoclip a durat trei săptămâni. Și sincer? Era cât pe ce să ajungă la gunoi. Apoi am schimbat un singur lucru.",
+    "durationUs": 7960000,
+    "sha256": "3ad4011b34067e066838e8222d4c99616113d3201c772573ba2c5ea2e23cf4e4"
+  },
+  {
+    "voice": "ro-ioana",
+    "file": "ro-ioana.ogg",
+    "says": "Editarea acestui videoclip a durat trei săptămâni. Și sincer? Era cât pe ce să ajungă la gunoi. Apoi am schimbat un singur lucru.",
+    "durationUs": 10440000,
+    "sha256": "875348d9b59e12a60e8f9562e2c1fffefd8e5befc8515737dc1b22b7d7c12a49"
+  },
+  {
+    "voice": "ru-ivan",
+    "file": "ru-ivan.ogg",
+    "says": "Монтаж этого видео занял три недели. И честно? Оно чуть не оказалось в корзине. Потом хватило изменить одну вещь.",
+    "durationUs": 6430000,
+    "sha256": "09ed7e27f79b1ea56313a4178c1192be5d7733443b279b600c400e24e21f1477"
+  },
+  {
+    "voice": "ru-olga",
+    "file": "ru-olga.ogg",
+    "says": "Монтаж этого видео занял три недели. И честно? Оно чуть не оказалось в корзине. Потом хватило изменить одну вещь.",
+    "durationUs": 8020000,
+    "sha256": "5cb79ca3d1c28b16116d8ac2ff30d46276ef0dba9f8da265cfc8d5061c478fb4"
+  },
+  {
+    "voice": "tr-emre",
+    "file": "tr-emre.ogg",
+    "says": "Bu videoyu düzenlemek üç hafta sürdü. Dürüst olmak gerekirse? Neredeyse çöpe gidiyordu. Sonra tek bir şeyi değiştirdim.",
+    "durationUs": 7530021,
+    "sha256": "36ed92e22309cc687c81b78c22a8d7781f1322cdd91ac8567447497e03efccd1"
+  },
+  {
+    "voice": "tr-elif",
+    "file": "tr-elif.ogg",
+    "says": "Bu videoyu düzenlemek üç hafta sürdü. Dürüst olmak gerekirse? Neredeyse çöpe gidiyordu. Sonra tek bir şeyi değiştirdim.",
+    "durationUs": 8200000,
+    "sha256": "7804b640acf393ae22b0bd25b6252a5156c2d5425a4e127905b53b48146b7e2d"
+  },
+  {
     "voice": "en-heart",
     "file": "en-heart.ogg",
     "says": "Editing this video took three weeks. And honestly? It almost ended up in the trash. Then I changed one thing.",

@@ -1184,7 +1184,7 @@ The models `transcribe` can use, with their size and how many words each gets wr
 
 - `language` (string; optional): Language spoken in the video, such as cs, which recommended depends on; auto when left out.
 
-**Output:** `models` with their `id`, and `used_without_model`, the one `transcribe` takes by itself. In Korean `words_wrong_percent` counts characters.
+**Output:** `models` with their `id`, and `used_without_model`, the one `transcribe` takes by itself. In Chinese, Japanese and Korean `words_wrong_percent` counts characters.
 
 **Example**
 
@@ -2702,7 +2702,7 @@ Have a voice on this computer read a text aloud, with captions if you want them.
 **Input**
 
 - `run_id` (string; required)
-- `text` (string; required): In English or Czech, at most 60000 characters.
+- `text` (string; required): In the language of the voice, at most 60000 characters.
 - `captions` (boolean; optional): Also make captions of its words.
 - `clip_id` (string; optional)
 - `price_agreed` (boolean; optional): true once the user agreed to the price in PRICE_UNCONFIRMED.

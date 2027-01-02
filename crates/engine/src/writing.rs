@@ -144,12 +144,12 @@ pub fn continues(c: char) -> bool {
         '\u{300}'..='\u{36f}' | '\u{200c}' | '\u{200d}' | '\u{3099}' | '\u{309a}' | '\u{fe00}'..='\u{fe0f}' | '\u{ff9e}' | '\u{ff9f}')
 }
 
-fn opens(c: char) -> bool {
+pub fn opens(c: char) -> bool {
     matches!(c, '(' | '[' | '“' | '‘' | '「' | '『' | '（' | '［' | '【' | '《' | '〈' | '〔')
 }
 
 /// What no line of Chinese or Japanese begins with.
-fn closes(c: char) -> bool {
+pub fn closes(c: char) -> bool {
     matches!(
         c,
         ')' | ']'

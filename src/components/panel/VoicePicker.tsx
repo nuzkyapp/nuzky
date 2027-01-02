@@ -65,11 +65,14 @@ function Voice({ voice, picked, size, onPick }: { voice: VoiceInfo; picked: bool
   );
 }
 
-function Kind({ title, aside, children, list }: { title: string; aside?: string; children: ReactNode; list?: ReactNode }) {
+function Kind({ title, tag, aside, children, list }: { title: string; /** A muted word after the title. */ tag?: string; aside?: string; children: ReactNode; list?: ReactNode }) {
   return (
     <section className="mt-2.5">
       <h3 className="flex items-baseline justify-between gap-2 text-[12px] font-semibold text-fg">
-        {title}
+        <span>
+          {title}
+          {tag && <span className="ml-1.5 font-normal text-muted">{tag}</span>}
+        </span>
         {aside && <span className="tabular font-normal text-muted">{aside}</span>}
       </h3>
       <div className="mt-0.5 text-[12px] leading-4 text-muted">{children}</div>
@@ -112,6 +115,7 @@ export function VoicePicker({ voices, value, listed, onChange, onShown }: { voic
   const names = () => [...(root.current?.querySelectorAll<HTMLElement>("[data-pick-voice]") ?? [])];
   const here = voicesIn(voices, shown);
   const natural = here.filter((v) => v.natural);
+  const untried = natural.some((v) => v.caution);
   const own = here.filter((v) => v.own);
   const online = here.filter((v) => v.elevenlabs);
   const light = here.filter((v) => !v.natural && !v.own && !v.elevenlabs);
@@ -227,8 +231,8 @@ export function VoicePicker({ voices, value, listed, onChange, onShown }: { voic
             (natural[0].notHere ? (
               <Kind title="Natural voices">{natural[0].notHere}</Kind>
             ) : (
-              <Kind title="Natural voices" aside={state(natural[0])} list={natural.map((v) => row(v, false))}>
-                They sound like a person and work {ON_THIS_COMPUTER}. {natural[0].downloadMb > 0 && !natural[0].started && `One download brings all ${natural.length}. `}
+              <Kind title="Natural voices" tag={untried ? "Experimental" : undefined} aside={state(natural[0])} list={natural.map((v) => row(v, false))}>
+                {untried ? `Nobody has properly tried them in ${shownName} yet. They work` : "They sound like a person and work"} {ON_THIS_COMPUTER}. {natural[0].downloadMb > 0 && !natural[0].started && "One download brings them in every language. "}
                 {naturalNeeds(natural[0])}
               </Kind>
             ))}
