@@ -702,7 +702,8 @@ pub struct EditTranscript {
     pub reel: bool,
     #[serde(default)]
     pub dry_run: bool,
-    /// Also answer ranges, every stretch cut out; left out otherwise, as cuts names those that need a look.
+    /// Answer every range cut out too, only to name them to the user: the list is long, and a check needs just cuts,
+    /// which names those that need a look.
     #[serde(default)]
     pub ranges: bool,
 }

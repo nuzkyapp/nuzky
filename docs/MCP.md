@@ -1417,7 +1417,7 @@ Cut the video by words. Say what to delete or what to keep, or neither to only s
 - `keep_after_word_us` (integer; optional): Maximum silence after a kept word at a cut, 0-1000000 us; overrides EDIT.md Settings.
 - `keep_before_word_us` (integer; optional): Maximum silence before a kept word at a cut, 0-1000000 us; overrides EDIT.md Settings.
 - `pace` (one of `"fast"`, `"natural"`, `"calm"`; optional)
-- `ranges` (boolean; optional): Also answer ranges, every stretch cut out; left out otherwise, as cuts names those that need a look.
+- `ranges` (boolean; optional): Answer every range cut out too, only to name them to the user: the list is long, and a check needs just cuts, which names those that need a look.
 - `request_id` (string; optional): Reuse this id with identical arguments to retry a failed save without cutting twice.
 - `run_id` (string; optional): Required unless dry_run is true.
 - `shorten_pauses_us` (integer; optional)
