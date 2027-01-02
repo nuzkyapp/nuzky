@@ -19,6 +19,7 @@ pub mod fonts;
 pub mod foresight;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod gallery_author;
+mod given;
 pub mod glossary;
 mod guide;
 pub mod import;
@@ -774,17 +775,30 @@ impl ServerHandler for Server {
             if name == parts::READ_MORE {
                 return Ok(parts.read(arguments).into());
             }
-            if let Some(refused) = parts.refuse(&name, &arguments) {
-                return Ok(refused.into());
+            if name == given::USE_TOOLS
+                && let Some(given) = &parts.given
+            {
+                let (answer, gives) = given.asked(&self.tools, arguments);
+                return Ok(parts.first(&name, answer, gives).into());
+            }
+            if let Some((refused, gives)) = parts.refuse(&self.tools, &name, &arguments) {
+                return Ok(parts.first(&name, refused, gives).into());
             }
         }
-        let result = self.answer(request, context).await;
+        let guide = (name == "get_guide").then(|| Value::Object(request.arguments.clone().unwrap_or_default()));
+        let mut result = self.answer(request, context).await;
         if let Some(offered) = &self.offered {
             let answer = serde_json::to_value(&result.content).unwrap_or_default();
             offered.add(&self.tools, &name, &answer, &peer).await;
         }
         Ok(match &self.parts {
-            Some(parts) => parts.first(&name, result),
+            Some(parts) => {
+                let gives = match (&parts.given, guide) {
+                    (Some(given), Some(asked)) => given.with_guide(&self.tools, &asked, &mut result),
+                    _ => Vec::new(),
+                };
+                parts.first(&name, result, gives)
+            }
             None => result,
         }
         .into())

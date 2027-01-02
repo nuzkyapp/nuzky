@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 
 #[derive(Deserialize)]
 struct Spec {
-    /// chatgpt, codex, opencode, claude-panel or claude-terminal, or claude-phone for its first request.
+    /// chatgpt, codex, opencode, gemini, claude-panel or claude-terminal, or claude-phone for its first request.
     agent: String,
     model: String,
     effort: String,
@@ -444,6 +444,16 @@ fn program(
 ) -> TurnRequest {
     let found = nuzky_agent::find(agent);
     let runtime = std::env::var("XDG_RUNTIME_DIR").expect("scripts/isolated.sh sets XDG_RUNTIME_DIR");
+    let mut env =
+        vec![("XDG_RUNTIME_DIR".into(), runtime.clone()), (nuzky_mcp::bridge::CONVERSATION_VAR.into(), owner)];
+    let tools = match agent {
+        AgentId::Antigravity => {
+            env.push((nuzky_mcp::parts::LIMIT_VAR.into(), nuzky_agent::ANTIGRAVITY_ANSWER_BYTES.to_string()));
+            nuzky_mcp::parts::tool_list().unwrap()
+        }
+        AgentId::Opencode => nuzky_mcp::tool_list().unwrap(),
+        _ => Value::Null,
+    };
     TurnRequest {
         agent,
         exe: found.path.expect("Claude Code is not installed"),
@@ -458,11 +468,13 @@ fn program(
         mcp: McpServer {
             command: env!("CARGO_BIN_EXE_nuzky").into(),
             args: ["mcp", "--project", &path.to_string_lossy(), "--allow-write"].map(str::to_owned).into(),
-            env: vec![("XDG_RUNTIME_DIR".into(), runtime), (nuzky_mcp::bridge::CONVERSATION_VAR.into(), owner)],
-            tools: if agent == AgentId::Opencode { nuzky_mcp::tool_list().unwrap() } else { Value::Null },
+            env,
+            tools,
             // As agent_panel.rs does: the others read them from the MCP server.
             instructions: match agent {
-                AgentId::Claude => nuzky_mcp::instructions(&nuzky_mcp::team_style::Whose::Personal),
+                AgentId::Antigravity | AgentId::Claude => {
+                    nuzky_mcp::instructions(&nuzky_mcp::team_style::Whose::Personal)
+                }
                 AgentId::Codex => nuzky_mcp::instructions_with_topics(&nuzky_mcp::team_style::Whose::Personal),
                 _ => String::new(),
             },
@@ -514,6 +526,7 @@ fn in_panel(spec: &Arc<Spec>, host: &Arc<Host>, project: &Path, steps: &mut Vec<
         "chatgpt" => AgentId::ChatGpt,
         "codex" => AgentId::Codex,
         "opencode" => AgentId::Opencode,
+        "gemini" => AgentId::Antigravity,
         _ => AgentId::Claude,
     };
     let chat = new_id();
