@@ -261,8 +261,8 @@ function Made({ project, track, busy, children }: { project: Project; track: Tra
   const { language, uncaptioned, reworded } = useCaptionFacts(project);
   const left = useOnlineLook(uncaptioned.length > 0 ? uncaptioned : null);
   const recognised = useRecognised();
-  const [picked, setPicked] = usePanelState<number | null | undefined>('captions.picked', undefined);
-  const [pickedLines, setPickedLines] = usePanelState<number | null | undefined>('captions.pickedLines', undefined);
+  const [picked, setPicked] = usePanelState<number | null | undefined>(`captions.picked.${track.id}`, undefined);
+  const [pickedLines, setPickedLines] = usePanelState<number | null | undefined>(`captions.pickedLines.${track.id}`, undefined);
   const model = recognised && choiceLabel(recognised.model);
   const online = useOnlineLook(clipIds);
   const latest = useEngine(latestJob('captions'));

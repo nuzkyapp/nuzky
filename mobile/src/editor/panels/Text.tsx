@@ -200,7 +200,7 @@ function EmojiGrid() {
   const groups = useMemo(() => catalog?.groups.filter((g) => g.items.some((i) => i.emoji !== null)) ?? [], [catalog]);
   const byKey = useMemo(() => new Map(groups.flatMap((g) => g.items.map((i) => [i.key, i] as const))), [groups]);
   const [group, setGroup] = useState(0);
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = usePanelState('text.query', '');
   const [found, setFound] = useState<StickerItem[] | null>(null);
   const [toning, setToning] = useState(false);
   const list = useEmojiList();
