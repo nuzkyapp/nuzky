@@ -59,8 +59,8 @@ struct Features {
     places: Vec<f32>,
 }
 
-/// Runs a part whose inputs keep their size on the graphics chip of a Mac, four to six times as fast with the same answers
-/// to four decimal places, or of an iPhone; on the processor elsewhere and where the chip cannot.
+/// Runs a part whose inputs keep their size on a Mac's graphics chip, four to six times as fast with the same answers to
+/// four decimal places; on the processor elsewhere and where the chip cannot.
 fn on_chip(path: &Path, threads: usize) -> Result<Session> {
     if let Some(session) = chip(path, &[]) {
         return Ok(session);
@@ -518,7 +518,7 @@ fn follow(
     // Without what was remembered at the end of the chunks made before, they are made again.
     let trail = if next == chunks[0] { None } else { Trail::load(&kept) };
     let first = if trail.is_some() { next } else { chunks[0] };
-    let mut frames = Frames::open(asset, SIDE as u32)?;
+    let mut frames = Frames::open_to_follow(asset, SIDE as u32)?;
     let [size, upright] = frames.sizes();
     let mut writer = Writer::new(cache_dir, asset, track, size, first)?;
 

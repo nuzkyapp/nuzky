@@ -1178,8 +1178,10 @@ impl Renderer {
             return;
         }
         let on_chip = |clip: &&Clip| {
-            matches!(&clip.content, ClipContent::Media { eye_contact: false, background, cutout, .. }
-                if cutout.is_none() && !matches!(background, Background::Blur { .. }))
+            // Played backwards, many pictures are kept at once, and undecoded ones of 4K are large.
+            !crate::retime::Retime::of(clip).is_some_and(|map| map.reverse())
+                && matches!(&clip.content, ClipContent::Media { eye_contact: false, background, cutout, .. }
+                    if cutout.is_none() && !matches!(background, Background::Blur { .. }))
         };
         self.coded = clips().filter(on_chip).map(|clip| clip.id.clone()).collect();
     }

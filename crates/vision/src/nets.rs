@@ -39,15 +39,15 @@ fn builder(threads: usize) -> Result<SessionBuilder> {
     builder.with_intra_op_spinning(false).map_err(ort_error)
 }
 
-/// Whether models may run on a graphics chip: on a Mac's and an iPhone's, through Core ML, which the simulator lacks.
-pub(crate) const HAS_CHIP: bool = cfg!(all(target_vendor = "apple", not(target_abi = "sim")));
+/// Whether the models that enlarge pictures and follow objects run on the graphics chip: on a Mac's, through Core ML.
+pub(crate) const HAS_CHIP: bool = cfg!(target_os = "macos");
 
-/// A builder of sessions on the graphics chip, with the sizes the model leaves open set to `sizes`; an error without
-/// `HAS_CHIP`. iOS takes the chip from an app in the background, so runs go through `with_chip`.
+/// A builder of sessions on the graphics chip, with the sizes the model leaves open set to `sizes`; an error where
+/// there is no Core ML. iOS takes the chip from an app in the background, so runs go through `with_chip`.
 #[cfg_attr(not(target_vendor = "apple"), allow(unused_variables))]
 pub(crate) fn chip_builder(sizes: &[(&str, i64)]) -> Result<SessionBuilder> {
     #[cfg(target_vendor = "apple")]
-    if HAS_CHIP {
+    {
         use ort::ep::coreml::{ComputeUnits, CoreML, ModelFormat};
         let chip = CoreML::default()
             .with_model_format(ModelFormat::MLProgram)
@@ -60,8 +60,9 @@ pub(crate) fn chip_builder(sizes: &[(&str, i64)]) -> Result<SessionBuilder> {
         for (name, size) in sizes {
             builder = builder.with_dimension_override(*name, *size).map_err(ort_error)?;
         }
-        return Ok(builder);
+        Ok(builder)
     }
+    #[cfg(not(target_vendor = "apple"))]
     bail!("No model runs on this graphics chip")
 }
 
@@ -85,8 +86,9 @@ struct Chip {
     session: Option<Session>,
 }
 
-/// A computer's processor is quick enough and was not compared.
-const DRAWS_VIDEO: bool = HAS_CHIP && cfg!(target_os = "ios");
+/// Whether an iPhone's graphics chip looks at videos for people and faces. A simulator has no Core ML for it, and a
+/// computer's processor is quick enough.
+const DRAWS_VIDEO: bool = cfg!(all(target_os = "ios", not(target_abi = "sim")));
 /// Pictures of one size after which more are likely to come.
 const VIDEO: usize = 12;
 

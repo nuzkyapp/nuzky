@@ -82,7 +82,9 @@ impl Card {
 
     /// Errs when the card's picture at `t` is not the software decoder's.
     pub fn compare(&mut self, t: i64, card: &frame::Video) -> Result<()> {
-        if self.next_us == i64::MIN || card.is_key() && t >= self.next_us {
+        // MediaCodec does not say which pictures are keyframes.
+        let starts = card.is_key() || cfg!(target_os = "android");
+        if self.next_us == i64::MIN || starts && t >= self.next_us {
             let mut software = VideoDecoder::open(&self.path)?;
             software.seek(t)?;
             self.software = Some((software, CHECKED_FRAMES));

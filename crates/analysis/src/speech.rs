@@ -305,9 +305,8 @@ impl<'a> Recogniser<'a> {
         let mut params = WhisperContextParameters::default();
         params.use_gpu(true);
         // whisper-rs turns off the flash attention whisper.cpp uses by default; on a Mac's GPU it recognises 10 minutes
-        // of talk about 14 % faster (docs/PERFORMANCE.md), and an iPhone's is built alike. Other GPUs keep what they were
-        // checked with.
-        params.flash_attn(cfg!(target_vendor = "apple"));
+        // of talk about 14 % faster (docs/PERFORMANCE.md). Other GPUs keep what they were checked with.
+        params.flash_attn(cfg!(target_os = "macos"));
         match WhisperContext::new_with_params(model, params) {
             Ok(context) => recogniser.context = Some(context),
             Err(error) => recogniser.use_processor(&error)?,
