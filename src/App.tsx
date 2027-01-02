@@ -9,18 +9,18 @@ import { onFacesJob } from "./lib/faces";
 import { onReframeJob } from "./lib/reframe";
 import { loadOwnSetup, OWN_DOWNLOAD, onOwnDownload, onOwnVoiceJob } from "./lib/ownVoice";
 import { onDubJob } from "./lib/dub";
-import { lookOnline } from "./lib/onlineSpeech";
+import { lookOnline, useOnlineSpeech } from "./lib/onlineSpeech";
 import { STOPPED, isCharged } from "./lib/onlineWords";
 import { onSpeechJob, onVoiceJob } from "./lib/readAloud";
 import { onSplitSoundJob } from "./lib/splitSound";
 import { onFollowJob } from "./lib/follow";
-import { canRetrySpeech, followModel, forgetHeard, loadCutLevel, offerBetterModel, onSpeechHeard, retrySpeech, shareLanguage, useSpeech } from "./lib/speech";
+import { canRetryLastSpeech, canRetrySpeech, followModel, forgetHeard, loadCutLevel, offerBetterModel, onSpeechHeard, retryLastSpeech, retrySpeech, shareLanguage, useSpeech } from "./lib/speech";
 import { SPEECH_MODEL_IDS } from "./lib/transcript";
 import { useNames } from "./lib/names";
 import { reportBug } from "./lib/diagnostics";
 import { CRASHED, sendReport, startTelemetry, useTelemetry } from "./lib/telemetry";
 import { listed } from "./lib/beatText";
-import { currentEpoch, leftBehind, PLUGIN_RUN, runningExports, runWasDiscarded, undoAction, useEditor } from "./lib/store";
+import { currentEpoch, leftBehind, PLUGIN_RUN, runningExports, runWasDiscarded, type Toast, undoAction, useEditor } from "./lib/store";
 import { formatDuration } from "./lib/time";
 import { MOVES_SOURCE, RESTS_IN_COVER, RESTS_IN_FULL, RESTS_IN_INTRO, WORKS_IN_LOOKS, WORKS_IN_REELS, isClipboard, runAction } from "./lib/actions";
 import type { Asset, HeardWords, JobEvent, ProjectSummary, Snapshot, ModelQuestion, Transport } from "./lib/types";
@@ -230,12 +230,23 @@ function useShortcuts() {
 
 let speechAdvice = 0;
 /** What a speech job made. A sentence after the count says what to do next, so its toast waits to be read, until the next one. */
-function toastSpeech(text: string) {
+function toastSpeech(text: string, action?: Toast["action"]) {
   const { toast, dismissToast } = useEditor.getState();
   dismissToast(speechAdvice);
   const sticky = text.includes(". ");
-  toast({ kind: "success", text, sticky });
+  toast({ kind: "success", text, sticky, action });
   if (sticky) speechAdvice = useEditor.getState().toasts.at(-1)?.id ?? 0;
+}
+
+/** One-click retry for the wrong-language advice, for local recognition only so it never charges ElevenLabs. */
+function speechAdviceAction(text: string, job: JobEvent): Toast["action"] {
+  if (!text.includes("choose Transcribe again") || useOnlineSpeech.getState().on || !canRetryLastSpeech(job.id)) return undefined;
+  const epoch = currentEpoch();
+  return {
+    label: "Transcribe again",
+    run: () => retryLastSpeech(job.id),
+    valid: () => currentEpoch() === epoch && !useEditor.getState().aiRun,
+  };
 }
 
 function onJob(job: JobEvent) {
@@ -265,7 +276,10 @@ function onJob(job: JobEvent) {
   if (job.kind === "beats" && job.status === "done") onBeatsFound(job.id.slice("beats:".length));
   if (job.kind === "beats" && job.status === "failed") toast({ kind: "error", text: `The beat could not be found: ${plainError(job.message ?? "")}` });
   if (introTells(job)) return;
-  if (job.kind === "captions" && job.status === "done") toastSpeech(`Added ${job.output ?? "captions"}`);
+  if (job.kind === "captions" && job.status === "done") {
+    const text = `Added ${job.output ?? "captions"}`;
+    toastSpeech(text, speechAdviceAction(text, job));
+  }
   // The dialog closes once an export starts, so a toast says what it was drawn without, unless one already names it.
   const exported = job.kind === "export" || job.id.startsWith("cover-export:");
   if (exported && job.status === "done" && job.message) warnExported(job.message);
@@ -283,7 +297,10 @@ function onJob(job: JobEvent) {
     toast({ kind: "info", text: STOPPED, sticky: true });
     speechAdvice = useEditor.getState().toasts.at(-1)?.id ?? 0;
   }
-  if (job.kind === "transcript" && job.status === "done") toastSpeech(`Transcript ready: ${job.output ?? "words"}`);
+  if (job.kind === "transcript" && job.status === "done") {
+    const text = `Transcript ready: ${job.output ?? "words"}`;
+    toastSpeech(text, speechAdviceAction(text, job));
+  }
   if (job.kind === "audio" && job.status === "failed") toast({ kind: "error", text: `${job.label} failed: ${plainError(job.message ?? "")}` });
   // Get set up's download finishes its step, also when the step was skipped or Get set up closed meanwhile.
   if (job.id === "speech-model:setup" && job.status === "done") useSetup.getState().finishStep("captions");
