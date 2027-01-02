@@ -642,6 +642,9 @@ pub struct GetTranscript {
     pub limit: Option<usize>,
     /// next_cursor of the page before.
     pub cursor: Option<String>,
+    /// List cut pauses in cuts too, with their ids, not just their number on this page.
+    #[serde(default)]
+    pub cut_pauses: bool,
 }
 #[derive(Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -698,6 +701,9 @@ pub struct EditTranscript {
     pub reel: bool,
     #[serde(default)]
     pub dry_run: bool,
+    /// Also answer every range cut out, only to name them to the user; a check needs just cuts.
+    #[serde(default)]
+    pub ranges: bool,
 }
 /// How pauses go, as the user asks: fast leaves no breath, natural keeps each by what it does, calm cuts only dead ones.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]

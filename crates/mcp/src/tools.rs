@@ -3077,10 +3077,16 @@ impl Backend {
         let said: Vec<_> = sentences.into_iter().map(|s| s.text).collect();
         result[if every_word { "words" } else { "sentences" }] = json!(said);
         result["transcript_key"] = json!(key);
-        let cuts: Vec<_> = transcript::cut_views(&state.project, &derived)
+        let (pauses, cuts): (Vec<_>, Vec<_>) = transcript::cut_views(&state.project, &derived)
             .into_iter()
             .filter(|c| args.range_us.is_none_or(|[a, b]| a <= c.at_us && c.at_us <= b))
             .filter(|c| page.0 <= c.at_us && c.at_us < page.1)
+            .partition(|c| c.kind == CutKind::Pause && c.words.is_empty() && !args.cut_pauses);
+        if !pauses.is_empty() {
+            result["cut_pauses"] = json!(pauses.len());
+        }
+        let cuts: Vec<_> = cuts
+            .into_iter()
             .map(|c| json!({"id": c.id, "kind": c.kind, "at_us": c.at_us, "duration_us": c.duration_us, "text": nuzky_engine::writing::join(&c.words)}))
             .collect();
         result["cuts"] = json!(cuts);
@@ -3296,9 +3302,12 @@ impl Backend {
         let preview_text: String =
             nuzky_engine::writing::join(words.iter().map(|w| w.text.trim())).chars().take(PREVIEW_CHARS).collect();
         let mut response = json!({"duration_us":{"before":before,"after":after},
-            "removed_us":before-after,"ranges":cut_ranges,"preview_text":preview_text,
+            "removed_us":before-after,"preview_text":preview_text,
             "transcript_key":transcript::word_key(&project, &nuzky_engine::speech::map_words(&project, &derived.sources)),
             "revision":state.stamp.revision,"dry_run":args.dry_run});
+        if args.ranges {
+            response["ranges"] = json!(cut_ranges);
+        }
         if !sped_up.is_null() {
             response["sped_up"] = sped_up;
         }
@@ -6130,10 +6139,13 @@ mod transcript_tests {
         let pcm = nuzky_engine::audio::pcm_path(&backend.host.cache_dir, &project.assets[0]);
         std::fs::create_dir_all(pcm.parent().unwrap()).unwrap();
         std::fs::write(&pcm, samples.iter().flat_map(|s| s.to_ne_bytes()).collect::<Vec<u8>>()).unwrap();
+        let run = backend.call("begin_run", json!({"label": "pauses"})).unwrap().structured_content.unwrap()["run_id"]
+            .clone();
         let state = backend.host.session.state().unwrap();
         let key = backend.get_transcript(GetTranscript::default(), &state).unwrap()["transcript_key"].clone();
         let plan = |more: Value| {
-            let mut args = json!({"transcript_key": key, "shorten_pauses_us": 300_000, "dry_run": true});
+            let mut args =
+                json!({"transcript_key": key, "shorten_pauses_us": 300_000, "dry_run": true, "ranges": true});
             args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
             backend.dispatch("edit_transcript", args, &state).unwrap()
         };
@@ -6147,6 +6159,18 @@ mod transcript_tests {
         assert!(!heard(&paused), "{paused}");
         let chosen = plan(json!({"delete": [[2, 2]]}));
         assert!(cut(&chosen, 2_600_000) && heard(&chosen), "{chosen}");
+
+        // Cut pauses are only counted until asked for; one comes back by its id.
+        plan(json!({"run_id": run, "dry_run": false}));
+        let state = backend.host.session.state().unwrap();
+        let read = |args: Value| backend.dispatch("get_transcript", args, &state).unwrap();
+        let (short, long) = (read(json!({})), read(json!({"cut_pauses": true})));
+        let listed = long["cuts"].as_array().unwrap();
+        assert!(listed.len() > 1 && short["cuts"] == json!([]) && short["cut_pauses"] == listed.len(), "{short}");
+        let edits = json!([{"type": "restoreSpeechCuts", "ids": [listed[1]["id"]]}]);
+        backend.call("apply_edits", json!({"run_id": run, "request_id": "back", "edits": edits})).unwrap();
+        let back = backend.host.session.state().unwrap().project.duration_us() - state.project.duration_us();
+        assert_eq!(listed[1]["duration_us"], back);
         drop(backend);
         std::fs::remove_dir_all(dir).unwrap();
     }
