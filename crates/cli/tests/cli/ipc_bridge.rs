@@ -60,6 +60,7 @@ impl App {
                     even_lines: false,
                     language: None,
                     arrive_from: None,
+                    word_fade: false,
                 },
                 duration_us: None,
                 transform: None,

@@ -6,13 +6,16 @@ import { rememberLanguage } from "./chosenLanguages";
 import { copyText } from "./clipboard";
 import { askExportPath } from "./exportFolder";
 import { aiLocked, currentEpoch, enqueue, findClip, undoAction, useEditor, whenIdle } from "./store";
-import { CAPTION_STYLES, scaleStyle } from "./presets";
+import { CAPTION_STYLES, canvasUnit, scaleStyle } from "./presets";
+import { isSpeechCaptionTrack } from "./project";
+import { openTimelineOf } from "./timelineViews";
 import { loadNames, rememberName, useNames } from "./names";
 import { AUTO, DEFAULT_CUT_LEVEL, PAUSE_SPEEDS, SPEECH_MODEL_IDS, SPOKEN_LANGUAGES, nameToSave, sameView, weakModels } from "./transcript";
 import { ELEVENLABS } from "./onlineWords";
 import { formatDuration } from "./time";
+import { joinWords } from "./writing";
 import type { CaptionLook } from "./textStyle";
-import type { CutLevelSource, HeardWord, HeardWords, Project, TakeChosen, TranscriptCut, TranscriptView, WordsCorrected } from "./types";
+import type { Clip, CutLevelSource, HeardWord, HeardWords, Project, TakeChosen, TranscriptCut, TranscriptView, WordsCorrected } from "./types";
 
 const LANGUAGE_KEY = "nuzky.speechLanguage";
 
@@ -330,7 +333,7 @@ export function useSpeechSetupMissing(): number | null {
 }
 
 /** What each transcript or captions job was asked for and in which project, so Try again repeats that job there. */
-const asked = new Map<string, { captions: CaptionLook | null; refresh: boolean; clipIds: string[] | null; anyModel: boolean; epoch: string | undefined }>();
+const asked = new Map<string, { captions: CaptionLook | null; refresh: boolean; clipIds: string[] | null; anyModel: boolean; localOnly: boolean; epoch: string | undefined; timeline: string | undefined; online: boolean }>();
 
 /** Words per caption for whole phrases. */
 export const PHRASE_WORDS = 12;
@@ -340,25 +343,31 @@ export const maxCaptionWords = (words: number) => words || null;
 
 /**
  * Starts recognition for the transcript or for captions in `captions`, only over `clipIds` when given, of every heard file
- * with `refresh`, by ElevenLabs when the user has it do so. `anyModel` goes on with a model that writes nonsense in the language heard. Resolves to the job,
+ * with `refresh`, by ElevenLabs when the user has it do so, which `localOnly` refuses. `anyModel` goes on with a model that writes nonsense in the language heard. Resolves to the job,
  * or null when it did not start, which a toast explains.
  */
-export async function startSpeech(captions: CaptionLook | null, refresh = false, clipIds: string[] | null = null, anyModel = false): Promise<string | null> {
+export async function startSpeech(captions: CaptionLook | null, refresh = false, clipIds: string[] | null = null, anyModel = false, localOnly = false): Promise<string | null> {
   // Captions change the project; a transcript only reads it.
   if (captions && aiLocked()) return null;
   // Taken before waiting, so a project opened meanwhile refuses the request instead of running it.
   const epoch = currentEpoch();
+  const timeline = shownTimeline();
   await followModel();
   const { model: here, language, captionWords } = useSpeech.getState();
   // The backend transcribes the project as it is when the job starts; wait for queued edits.
   await whenIdle();
   forgetHeard();
   try {
-    const model = (await api.onlineSpeech(here, language, clipIds)).on ? ELEVENLABS : here;
+    const online = (await api.onlineSpeech(here, language, clipIds)).on;
+    if (localOnly && online) {
+      useEditor.getState().toast({ kind: "info", text: "ElevenLabs transcribes now and charges for it. Transcript shows the price." });
+      return null;
+    }
+    const model = online ? ELEVENLABS : here;
     const job = captions
       ? await api.startCaptions(model, language, captions, maxCaptionWords(captionWords), clipIds, refresh, anyModel, epoch)
       : await api.startTranscript(model, language, refresh, anyModel, epoch);
-    asked.set(job, { captions, refresh, clipIds, anyModel, epoch });
+    asked.set(job, { captions, refresh, clipIds, anyModel, localOnly, epoch, timeline, online });
     return job;
   } catch (e) {
     useEditor.getState().toast({ kind: "error", text: errorText(e) });
@@ -372,7 +381,100 @@ export const canRetrySpeech = (job: string) => (asked.get(job)?.epoch ?? current
 /** Starts a failed transcript or captions job again as it was asked for, in the same project. */
 export function retrySpeech(job: string, anyModel = false) {
   const request = asked.get(job);
-  if (request && canRetrySpeech(job)) void startSpeech(request.captions, request.refresh, request.clipIds, anyModel || request.anyModel);
+  if (request && canRetrySpeech(job)) void startSpeech(request.captions, request.refresh, request.clipIds, anyModel || request.anyModel, request.localOnly);
+}
+
+const shownTimeline = () => openTimelineOf(useEditor.getState().snap)?.id;
+
+/** Whether the project and the timeline open now still are, asked later. */
+export function whileHere() {
+  const [epoch, timeline] = [currentEpoch(), shownTimeline()];
+  return () => currentEpoch() === epoch && shownTimeline() === timeline;
+}
+
+const speechCaptions = (project: Project) => project.tracks.filter(isSpeechCaptionTrack).flatMap((t) => t.clips);
+const within = (c: Clip, startUs: number, endUs: number) => c.startUs < endUs && startUs < c.startUs + c.durationUs;
+
+/** Whether every clip that is heard has captions, on one track that may change, so that they can be made again with the transcript `view`. */
+export function captionsCover(project: Project, view: TranscriptView): boolean {
+  const tracks = project.tracks.filter((t) => isSpeechCaptionTrack(t) && t.clips.length > 0);
+  if (tracks.length !== 1 || tracks[0].locked || view.untranscribed.length > 0) return false;
+  const heard = project.tracks.flatMap((t) => t.clips).filter((c) => c.content.type === "media" && view.words.some((w) => within(c, w.startUs, w.endUs)));
+  return heard.every((c) => tracks[0].clips.some((o) => within(c, o.startUs, o.startUs + o.durationUs)));
+}
+
+/** Whether `caption` reads exactly as the words of `view` said while it shows, but for the capital Nuzky gives the first one. */
+function readsAsSaid({ startUs, durationUs, content }: Clip, view: TranscriptView): boolean {
+  const shows = (at: number) => startUs <= at && at < startUs + durationUs;
+  const said = joinWords(view.words.filter((w) => shows((w.startUs + w.endUs) / 2)).map((w) => w.text.trim()));
+  return content.type === "text" && [said, said.replace(/[\p{L}\p{N}]/u, (first) => first.toUpperCase())].includes(content.text);
+}
+
+/** Whether making the captions again, only those over `clipIds` when given, may take back text changed by hand: theirs, or words corrected in the transcript. */
+function changedByHand(project: Project, view: TranscriptView, clipIds: string[] | null): boolean {
+  const over = clipIds && project.tracks.flatMap((t) => t.clips).filter((c) => clipIds.includes(c.id));
+  const made = (startUs: number, endUs: number) => !over || over.some((c) => within(c, startUs, endUs));
+  return (
+    view.words.some((w) => w.original !== undefined && made(w.startUs, w.endUs)) ||
+    speechCaptions(project).some((c) => made(c.startUs, c.startUs + c.durationUs) && !readsAsSaid(c, view))
+  );
+}
+
+/** The look the captions on the timeline have now: the selected one's, else the first one's. */
+function lookNow(project: Project): CaptionLook | null {
+  const captions = speechCaptions(project);
+  const { selection } = useEditor.getState();
+  const clip = captions.find((c) => selection.includes(c.id)) ?? captions[0];
+  if (clip?.content.type !== "text") return null;
+  return captionLook({ style: clip.content.style, animIn: clip.animIn ?? null, animOut: clip.animOut ?? null }, canvasUnit(project.canvas));
+}
+
+let deciding = false;
+let question = 0;
+
+/**
+ * Recognises every file again in the language chosen now and makes the captions again with it: those over `clipIds` in
+ * their look, `captions` when there are none, and without `captions` those there when they cover everything heard. Asks
+ * first when that may take back text changed by hand. `localOnly` never lets ElevenLabs charge for it.
+ */
+export async function transcribeAgain(captions: CaptionLook | null, clipIds: string[] | null, localOnly: boolean, anyModel = false) {
+  if (deciding) return;
+  deciding = true;
+  const here = whileHere();
+  const { toast, dismissToast } = useEditor.getState();
+  dismissToast(question);
+  try {
+    const view = await api.transcriptView(useSpeech.getState().cutLevel ?? DEFAULT_CUT_LEVEL).catch(() => null);
+    const project = useEditor.getState().snap?.project;
+    if (!project || !here()) return;
+    const remake = !!captions || (!!view && captionsCover(project, view));
+    const again = () => {
+      const now = useEditor.getState().snap?.project;
+      return startSpeech(remake && now ? (lookNow(now) ?? captions) : null, true, clipIds, anyModel, localOnly);
+    };
+    if (!remake || (view && !changedByHand(project, view, clipIds))) return void (await again());
+    toast({
+      kind: "warning",
+      text: "Text you changed by hand may go back to what was said.",
+      action: { label: "Transcribe again", run: () => void again(), valid: () => here() && !useEditor.getState().aiRun },
+    });
+    question = useEditor.getState().toasts.at(-1)?.id ?? 0;
+  } finally {
+    deciding = false;
+  }
+}
+
+/** Whether the toast of `job` can offer to transcribe again for free: it was not recognised by ElevenLabs, and its timeline is open. */
+export function canTranscribeAgain(job: string): boolean {
+  const request = asked.get(job);
+  // A job over stored transcripts can end before its start has answered.
+  return !request || (request.epoch === currentEpoch() && request.timeline === shownTimeline() && !request.online);
+}
+
+/** `transcribeAgain` for what `job` was asked for, never by ElevenLabs. */
+export function transcribeJobAgain(job: string) {
+  const request = asked.get(job);
+  void transcribeAgain(request?.captions ?? null, request?.clipIds ?? null, true, request?.anyModel);
 }
 
 /**

@@ -291,6 +291,7 @@ mod tests {
             even_lines: false,
             language: None,
             arrive_from: None,
+            word_fade: false,
         };
         p.apply(EditCmd::AddText {
             start_us: 0,

@@ -138,6 +138,7 @@ fn title(start: i64, duration: i64) -> Clip {
         even_lines: false,
         language: None,
         arrive_from: None,
+        word_fade: false,
     };
     let transform = Transform { y: 0.3, ..Transform::default() };
     Clip::new(

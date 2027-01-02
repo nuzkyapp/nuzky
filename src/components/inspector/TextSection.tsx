@@ -4,7 +4,7 @@ import { create } from "zustand";
 import { AlignCenter, AlignLeft, AlignRight, Check, CircleSlash, RotateCcw } from "lucide-react";
 import { parseNumber } from "../../lib/numbers";
 import { BOX_RADIUS, KEYWORD_COLOR, KEYWORD_PICKS, TEXT_GROUPS, TEXT_PRESETS, isLook, sameStyle, scaleStyle, weightOf } from "../../lib/presets";
-import { ALL_WEIGHTS, ARRIVE_FROM, BOX, CASES, DEFAULT_FONT, HIGHLIGHT, KEY_LINE, SHADOW, WEIGHT_NAMES, across, boxColorPatch, boxOpacity, boxOpacityPatch, builtInStyles, captionLookEdits, forTrack, keyColorPatch, keyLinePatch, keyPickPatch, markedByHand, shadowPatch, sizeRange, titleCmds, unlitReason } from "../../lib/textStyle";
+import { ALL_WEIGHTS, ARRIVE_FROM, BOX, CASES, DEFAULT_FONT, HIGHLIGHT, KEY_LINE, SHADOW, WEIGHT_NAMES, across, arriveFromPatch, boxColorPatch, boxOpacity, boxOpacityPatch, builtInStyles, captionLookEdits, forTrack, keyColorPatch, keyLinePatch, keyPickPatch, markedByHand, shadowPatch, sizeRange, titleCmds, unlitReason, wordFadePatch } from "../../lib/textStyle";
 import { languageName } from "../../lib/transcript";
 import { applyCaptionLook, captionLookCmds, captionPlace, editClip, endPreview, isCaptionTrack, markKeyWords, patched, placeCaptions, previewHandlers, restyleCaptions, showPastEntry, useCanvasUnit, useEditor, useTextScales, type StylePatch } from "../../lib/store";
 import type { CaptionPreset, Clip, EditCmd, Project, TextAlign, TextPreset, TextShadow, TextStyle, Track, Transform } from "../../lib/types";
@@ -549,8 +549,9 @@ export function MoreStyle({ style, styles, setStyle, unit = 1 }: StyleProps) {
           <Slider label="Corners" name="Box corners" mixed={differ((s) => s.boxRadius ?? BOX_RADIUS)} value={(style.boxRadius ?? BOX_RADIUS) * 100} min={0} max={100} step={1} unit="%" format={percent} onChange={(v) => setStyle({ boxRadius: v / 100 }, "boxRadius")} />
         </>
       )}
-      <Checkbox toggle label="Letters sharpen one by one" {...on((s) => !!s.arriveFrom)} onChange={(v) => setStyle((s) => ({ arriveFrom: v ? (s.arriveFrom ?? ARRIVE_FROM) : null }), "arrive")} />
+      <Checkbox toggle label="Letters sharpen one by one" {...on((s) => !!s.arriveFrom)} onChange={(v) => setStyle((s) => (v ? arriveFromPatch(s.arriveFrom ?? ARRIVE_FROM) : { arriveFrom: null }), "arrive")} />
       {all((s) => !!s.arriveFrom) && <ColorInput label="Out of color" mixed={differ((s) => s.arriveFrom)} value={style.arriveFrom ?? ARRIVE_FROM} onChange={(arriveFrom) => setStyle({ arriveFrom }, "arriveFrom")} />}
+      <Checkbox toggle label="Words fade in" {...on((s) => !!s.wordFade)} onChange={(v) => setStyle(wordFadePatch(v), "wordFade")} />
       <Checkbox toggle label="Shadow" {...on((s) => !!s.shadow)} onChange={(v) => setStyle((s) => ({ shadow: v ? (s.shadow ?? SHADOW) : null }), "shadow")} />
       {shadow && (
         <>
