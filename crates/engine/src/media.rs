@@ -2272,4 +2272,86 @@ mod tests {
         std::fs::remove_file(path.with_extension("peaks")).ok();
         std::fs::remove_file(path).ok();
     }
+
+    /// An export from a phone, whose chip converts the decoder's pictures, shows the colours of one from a computer, whose
+    /// processor does.
+    #[test]
+    fn the_chip_shows_a_decoders_picture_in_the_colours_the_processor_does() {
+        use crate::gpu::{Draw, Gpu, Image};
+        let (w, h) = (320u32, 180u32);
+        let mut gpu = Gpu::with_range(false).unwrap();
+        for (format, space, range) in [
+            (Pixel::NV12, color::Space::BT709, color::Range::MPEG),
+            (Pixel::NV12, color::Space::SMPTE170M, color::Range::JPEG),
+            (Pixel::P010LE, color::Space::BT2020NCL, color::Range::MPEG),
+        ] {
+            let mut f = frame::Video::new(format, w, h);
+            f.set_color_space(space);
+            f.set_color_range(range);
+            for plane in 0..2 {
+                let stride = f.stride(plane);
+                for (y, row) in f.data_mut(plane).chunks_exact_mut(stride).enumerate() {
+                    for x in 0..w as usize {
+                        let (along, channel) = if plane == 0 { (x, 0) } else { (x / 2 * 2, x % 2) };
+                        let down = y << plane;
+                        let wave = (along as f32 / (37.0 + 20.0 * channel as f32)).sin() * (down as f32 / 29.0).cos();
+                        let level = 126.0 + wave * if plane == 0 { 80.0 } else { 40.0 };
+                        if format == Pixel::P010LE {
+                            row[x * 2..][..2].copy_from_slice(&(((level * 4.0) as u16) << 6).to_le_bytes());
+                        } else {
+                            row[x] = level as u8;
+                        }
+                    }
+                }
+            }
+            for size in [(w, h), (w / 2, h / 2)] {
+                let (coded, data) = Coded::of(&f).unwrap();
+                let on_chip =
+                    Image { width: size.0, height: size.1, data: Arc::new(data), texels: Texels::Coded(coded) };
+                let wanted = to_rgba(&mut None, &crate::card::planar(&f).unwrap(), 0, size, false).unwrap();
+                let [made, wanted] = [on_chip, Image::new(size.0, size.1, wanted.data)].map(|image| {
+                    let layer = crate::render::solid(&image, size.0, size.1);
+                    gpu.render(size.0, size.1, [0.0, 0.0, 0.0, 1.0], &[Draw::Layer(layer)]).unwrap()
+                });
+                let off: u64 = made.iter().zip(&wanted).map(|(a, b)| u64::from(a.abs_diff(*b))).sum();
+                let mean = off as f64 / made.len() as f64;
+                assert!(made.len() == wanted.len() && mean < 1.0, "{format:?} at {size:?}: {mean:.2} levels off");
+            }
+        }
+    }
+
+    /// A phone's decoder that fails partway leaves no frame out and shows none twice.
+    #[test]
+    fn reading_goes_on_in_software_at_the_next_frame_when_the_hardware_fails() {
+        init();
+        let path = std::env::temp_dir().join(format!("nuzky-leaves-{}.mp4", std::process::id()));
+        let encoded = std::process::Command::new("ffmpeg")
+            .args(["-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=10:d=6", "-c:v", "libx264"])
+            .args(["-g", "20", "-bf", "3", "-pix_fmt", "yuv420p"])
+            .arg(&path)
+            .status();
+        if !encoded.is_ok_and(|status| status.success()) {
+            eprintln!("skipping: ffmpeg or its encoder is unavailable");
+            return;
+        }
+        let times = |fails_after: Option<usize>, from: i64| {
+            let mut decoder = VideoDecoder::open(&path).unwrap();
+            decoder.seek(from).unwrap();
+            let mut times = Vec::new();
+            loop {
+                if fails_after == Some(times.len()) {
+                    decoder.leave_hardware(&path, &anyhow!("broken by the test")).unwrap();
+                }
+                let Some((t, _)) = decoder.next_frame().unwrap() else { return times };
+                times.push(t);
+            }
+        };
+        for from in [0, 3_100_000] {
+            let whole = times(None, from);
+            for failed in [0, 1, 7, 20] {
+                assert_eq!(times(Some(failed), from), whole, "from {from} µs, failed after {failed} frames");
+            }
+        }
+        std::fs::remove_file(&path).ok();
+    }
 }

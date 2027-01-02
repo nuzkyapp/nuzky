@@ -33,6 +33,15 @@ impl Layout {
         u64::from(self.starts()[3])
     }
 
+    /// Whether a graphics chip of these `limits` can make the planes: old Android phones have ones that only draw.
+    pub fn fits(&self, limits: &wgpu::Limits) -> bool {
+        let groups = self.size.0.div_ceil(16).max(self.size.1.div_ceil(16));
+        limits.max_storage_buffers_per_shader_stage > 0
+            && limits.max_compute_invocations_per_workgroup >= 64
+            && limits.max_compute_workgroups_per_dimension >= groups
+            && self.bytes() <= limits.max_storage_buffer_binding_size
+    }
+
     /// Copies the picture `planes` into `frame`, which has the layout's format and size.
     pub fn copy(&self, planes: &[u8], frame: &mut frame::Video) {
         let starts = self.starts();

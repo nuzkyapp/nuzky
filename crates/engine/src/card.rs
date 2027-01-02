@@ -9,10 +9,10 @@ use ffmpeg_next as ff;
 use crate::media::VideoDecoder;
 
 /// Reads the pictures a Windows graphics card decoded, and compares some with the software decoder's: the first few of
-/// the file, and a few from a keyframe every `CHECK_EVERY_US` on. Windows computers and Android phones have decoders and
-/// drivers of many makers and ages, and one that decodes wrongly reports no error, while the copy or the export made
-/// from its pictures stays. Apple's ignores where a file crops its pictures on the left or at the top, and changes the colours of one with transparency:
-/// that is wrong from the first picture, so the first few are enough.
+/// the file, and a few from a keyframe every `CHECK_EVERY_US` on. Windows computers and Android phones have decoders
+/// and drivers of many makers and ages, and one that decodes wrongly reports no error, while the copy or the export
+/// made from its pictures stays. Apple's ignores where a file crops its pictures on the left or at the top, and changes
+/// the colours of one with transparency: that is wrong from the first picture, so the first few are enough.
 pub(crate) struct Card {
     path: PathBuf,
     /// Copied from the card, in its layout. New memory for every picture of 4K took longer than filling it.

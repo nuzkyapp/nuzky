@@ -1714,6 +1714,12 @@ impl Gpu {
         self.device.limits().max_texture_dimension_2d
     }
 
+    /// Hands frames back in the planes of `layout` from now on, where the device can make them; answers whether it can.
+    pub(crate) fn give_planes(&mut self, layout: &Layout) -> bool {
+        self.in_planes = layout.fits(&self.device.limits());
+        self.in_planes
+    }
+
     fn target(&mut self, w: u32, h: u32) -> &Target {
         if self.target.as_ref().map(|t| t.size) != Some((w, h)) {
             let texture = self.device.create_texture(&wgpu::TextureDescriptor {

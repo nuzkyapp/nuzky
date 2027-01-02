@@ -270,6 +270,14 @@ final class Bench: UIResponder, UIApplicationDelegate {
 final class Window: UIResponder, UIWindowSceneDelegate {
   var window: UIWindow?
 
+  /// As the app does, so leaving the bench during an export shows whether the engine waits with the graphics chip.
+  func sceneDidEnterBackground(_ scene: UIScene) { away(true) }
+  func sceneWillEnterForeground(_ scene: UIScene) { away(false) }
+
+  private func away(_ on: Bool) {
+    say(["call": "background", "answer": call("background", "{\"on\":\(on),\"gpu\":false}")])
+  }
+
   func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
     guard let scene = scene as? UIWindowScene, window == nil else { return }
     UIApplication.shared.isIdleTimerDisabled = true

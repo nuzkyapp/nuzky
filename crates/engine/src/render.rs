@@ -28,6 +28,7 @@ use crate::model::{
     key_words, parse_color, spoken_word,
 };
 use crate::object::{Objects, Shown};
+use crate::planes::Layout;
 use crate::plugin_effects::{self, Loaded, Lookup};
 use crate::retime::NEAR_US;
 use crate::stabilize::{Cameras, Found as Camera};
@@ -1181,9 +1182,10 @@ impl Renderer {
                 if cutout.is_none() && !matches!(background, Background::Blur { .. }))
     }
 
-    /// Frames come back in the planes an encoder takes (`crate::planes`) instead of RGBA.
-    pub(crate) fn give_planes(&mut self) {
-        self.gpu.in_planes = true;
+    /// Frames come back in the planes of `layout`, which an encoder takes, instead of RGBA, where the graphics chip can
+    /// make them; answers whether it can.
+    pub(crate) fn give_planes(&mut self, layout: &Layout) -> bool {
+        self.gpu.give_planes(layout)
     }
 
     pub fn drawing(&self) -> Duration {

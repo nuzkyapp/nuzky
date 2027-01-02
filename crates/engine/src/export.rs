@@ -972,10 +972,7 @@ fn encode(
     };
     let rate = options.bitrate.map_or(Rate::Quality(options.crf), Rate::Bits);
     let mut file = VideoWriter::create(out, &Video { target, codec, rate, speed: &options.preset })?;
-    let planes = file.planes().filter(|_| PHONE);
-    if planes.is_some() {
-        renderer.give_planes();
-    }
+    let planes = file.planes().filter(|layout| PHONE && renderer.give_planes(layout));
     let clear;
     let project = if target.codec.is_transparent() {
         clear = without_background(project);
