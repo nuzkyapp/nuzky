@@ -36,7 +36,7 @@ const SEEN = (TARGET - 34) / 2;
 /** What the buttons beside the video take at each side of it. */
 const BESIDE = 64;
 /** What the words of a text and its tabs need over the keyboard. */
-const TYPING = 124;
+const TYPING = 108;
 /** The least a panel needs between the fold and the keyboard: the words of a text and its tabs. */
 const LEAST_TYPED = 90;
 /** The panel of a voiceover that is being recorded, without its script. */
@@ -185,7 +185,7 @@ function sideways({ whole: { height }, aspect, open, keyboard, words }: Given, w
     const panel = { left: from, top: 14, width: width - from - 6 };
     if (keyboard) {
       const room = height - keyboard - 22;
-      return { ...NONE, video: { ...video, height: Math.min(tall, room) }, panel: { ...panel, height: words ? Math.min(room, 160) : room } };
+      return { ...NONE, video: { ...video, height: Math.min(tall, room) }, panel: { ...panel, height: words ? Math.min(room, TYPING) : room } };
     }
     const strip = height - 34 - STRIP;
     const play = strip - 8 - TRANSPORT;
