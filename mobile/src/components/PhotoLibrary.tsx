@@ -159,7 +159,7 @@ export function LibraryGrid({
   const tile = (width - (COLUMNS - 1) * 2) / COLUMNS;
   if (access === 'denied')
     return (
-      <View style={[styles.denied, stacked && styles.deniedOver]}>
+      <View style={[styles.denied, stacked && styles.deniedOver, alone && styles.alone]}>
         <Text style={styles.deniedText}>Nuzky can't see your library. Pick what this project needs:</Text>
         <Button kind="raised" Icon={Images} label={`Pick from ${gallery}`} disabled={busy} onPress={onPhotos} />
         <Button kind="raised" Icon={Folder} label="Import from Files" disabled={busy} onPress={onFiles} />
@@ -171,7 +171,7 @@ export function LibraryGrid({
   return (
     <>
       {access === 'limited' && (
-        <View style={styles.limited}>
+        <View style={[styles.limited, alone && styles.alone]}>
           <Text style={styles.limitedText}>Nuzky sees only what you allowed.</Text>
           <Pressable accessibilityRole="button" onPress={allowMore} style={styles.link}>
             <Text style={styles.linkLabel}>Allow more</Text>
@@ -241,6 +241,7 @@ const styles = StyleSheet.create({
   denied: { flex: 1, justifyContent: 'center', gap: 12, paddingHorizontal: 20 },
   /** Ends over the fold of a tall window. */
   deniedOver: { justifyContent: 'flex-start', paddingTop: 24 },
+  alone: { paddingHorizontal: 28 },
   deniedText: { color: color.fg, fontFamily: font.regular, fontSize: 15, lineHeight: 21, paddingBottom: 4 },
   link: { minHeight: 44, justifyContent: 'center', alignItems: 'center' },
   linkLabel: { color: color.accent, fontFamily: font.semibold, fontSize: 14 },
