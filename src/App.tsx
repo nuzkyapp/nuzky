@@ -14,7 +14,7 @@ import { STOPPED, isCharged } from "./lib/onlineWords";
 import { onSpeechJob, onVoiceJob } from "./lib/readAloud";
 import { onSplitSoundJob } from "./lib/splitSound";
 import { onFollowJob } from "./lib/follow";
-import { canRetrySpeech, canTranscribeAgain, followModel, forgetHeard, loadCutLevel, offerBetterModel, onSpeechHeard, retrySpeech, shareLanguage, transcribeJobAgain, useSpeech } from "./lib/speech";
+import { canRetrySpeech, canTranscribeAgain, followModel, forgetHeard, loadCutLevel, offerBetterModel, onSpeechHeard, retrySpeech, shareLanguage, transcribeJobAgain, useSpeech, whileHere } from "./lib/speech";
 import { SPEECH_MODEL_IDS } from "./lib/transcript";
 import { useNames } from "./lib/names";
 import { reportBug } from "./lib/diagnostics";
@@ -241,11 +241,11 @@ function toastSpeech(text: string, action?: Toast["action"]) {
 /** One-click retry for the wrong-language advice, for local recognition only so it never charges ElevenLabs. */
 function speechAdviceAction(text: string, job: JobEvent): Toast["action"] {
   if (!text.includes("choose Transcribe again") || useOnlineSpeech.getState().on || !canTranscribeAgain(job.id)) return undefined;
-  const epoch = currentEpoch();
+  const here = whileHere();
   return {
     label: "Transcribe again",
     run: () => transcribeJobAgain(job.id),
-    valid: () => currentEpoch() === epoch && !useEditor.getState().aiRun,
+    valid: () => here() && canTranscribeAgain(job.id) && !useEditor.getState().aiRun,
   };
 }
 
