@@ -206,7 +206,8 @@ const styles = StyleSheet.create({
   bar: { flex: 1 },
   wide: { width: '100%' },
   row: { height: 62, paddingHorizontal: 8, flexDirection: 'row', alignItems: 'center' },
-  tool: { flex: 1 },
+  /** From nothing, so a tool that joins the others gets the same share as they have. */
+  tool: { flex: 1, width: 0 },
   eighth: { width: '12.5%' },
   tiles: { flexDirection: 'row', flexWrap: 'wrap', rowGap: 14, paddingTop: 2 },
 });
