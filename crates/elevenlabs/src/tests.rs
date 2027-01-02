@@ -56,6 +56,11 @@ fn a_key_is_kept_only_once_elevenlabs_knows_it() {
     assert!(restricted.connected().unwrap());
     restricted.disconnect().unwrap();
     assert_eq!(restricted.account().unwrap(), None);
+
+    let (down, _) = server(|_, _| (503, Vec::new()));
+    let (kept, asked) = down.connect_unless_unknown(GOOD).unwrap();
+    assert!(kept == account(GOOD, None) && asked.is_err() && down.connected().unwrap(), "an outage loses the key");
+    assert!(unknown.connect_unless_unknown(GOOD).is_err() && !unknown.connected().unwrap());
 }
 
 #[test]

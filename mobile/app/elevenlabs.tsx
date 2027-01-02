@@ -2,9 +2,10 @@ import { useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, Linking, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
+import { KeyState } from '../src/components/KeyState';
 import { connectElevenLabs, disconnectElevenLabs, loadElevenLabs, useElevenLabs } from '../src/elevenlabs';
 import { fail } from '../src/engine';
-import { useOnline } from '../src/settings';
+import { useKeyCheck, useKeyChecks } from '../src/keyCheck';
 import { color, field, font } from '../src/theme';
 import { Button, FitSheet } from '../src/ui';
 
@@ -15,11 +16,21 @@ const POLICY = 'https://elevenlabs.io/privacy-policy';
 export default function ElevenLabs() {
   const router = useRouter();
   const account = useElevenLabs((s) => s.account);
-  const { online } = useOnline();
+  const check = useKeyChecks((s) => s.elevenlabs);
   const [key, setKey] = useState('');
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => void loadElevenLabs().then(setError), []);
+  const [saved, setSaved] = useState(false);
+  /** A key is kept, but ElevenLabs no longer takes it. */
+  const [refused, setRefused] = useState(false);
+  useEffect(() => {
+    if (useElevenLabs.getState().account) return;
+    loadElevenLabs().then((why) => {
+      setError(why);
+      setRefused(!!why);
+    });
+  }, []);
+  useKeyCheck('elevenlabs', !!account);
 
   const connect = async () => {
     if (!key.trim() || checking) return;
@@ -27,15 +38,21 @@ export default function ElevenLabs() {
     setError(null);
     const why = await connectElevenLabs(key);
     setChecking(false);
-    if (why) setError(why);
-    else router.back();
+    if (why) return setError(why);
+    setKey('');
+    setRefused(false);
+    setSaved(true);
+  };
+  const forgotten = () => {
+    setRefused(false);
+    setError(null);
   };
   const disconnect = () =>
     Alert.alert('Disconnect ElevenLabs?', 'Its key is removed from this phone. Sounds and speech you already have stay.', [
       { text: 'Cancel', style: 'cancel' },
-      { text: 'Disconnect', style: 'destructive', onPress: () => disconnectElevenLabs().catch(fail) },
+      { text: 'Disconnect', style: 'destructive', onPress: () => disconnectElevenLabs().then(forgotten).catch(fail) },
     ]);
-  const credits = account?.credits;
+  const credits = (check !== 'checking' && check?.credits) || account?.credits;
   return (
     <FitSheet title="ElevenLabs">
       <View style={styles.content}>
@@ -56,6 +73,8 @@ export default function ElevenLabs() {
                 </Text>
               </View>
             )}
+            <KeyState whose="elevenlabs" />
+            {saved && <Button label="Done" onPress={() => router.back()} />}
             <Button kind="raised" danger label="Disconnect" onPress={disconnect} style={styles.remove} />
           </>
         ) : (
@@ -86,13 +105,14 @@ export default function ElevenLabs() {
                 {error}
               </Text>
             )}
-            <Button label={online ? 'Connect' : 'Connect to the internet first'} disabled={!key.trim() || checking || !online} onPress={connect} />
+            <Button label={checking ? 'Checking the key…' : 'Connect'} disabled={!key.trim() || checking} onPress={connect} />
             <Pressable accessibilityRole="link" onPress={() => Linking.openURL(KEYS).catch(fail)} style={styles.get}>
               <Text style={styles.link}>Get a key at ElevenLabs</Text>
             </Pressable>
             <Pressable accessibilityRole="link" onPress={() => Linking.openURL(POLICY).catch(fail)} style={styles.get}>
               <Text style={styles.link}>ElevenLabs&apos;s privacy policy</Text>
             </Pressable>
+            {refused && <Button kind="raised" danger label="Disconnect" onPress={disconnect} />}
           </>
         )}
       </View>

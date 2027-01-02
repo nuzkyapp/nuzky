@@ -54,6 +54,7 @@ import {
 import { AI_EDITING, itemsOf, openPanel, select, selected, useEditor } from './editor/state';
 import { fileName, plainAddress } from './files';
 import { Import, Stopped } from './importMedia';
+import { tellKey, type KeyCheck } from './keyCheck';
 import { say } from './Messages';
 import { allowExport, confirmCellular, missingBytes, refreshModels, refreshVision, useModels } from './models';
 import type { SpeechModels } from './types';
@@ -76,7 +77,7 @@ export type KeyProvider = Exclude<AiProvider, 'chatgpt'>;
 export type AiKeys = Record<KeyProvider, { key: boolean; hint: string | null }>;
 
 /** A saved or removed key, and whether that ended a conversation on it. */
-type KeyChange = { keys: AiKeys; ended: boolean };
+type KeyChange = { keys: AiKeys; ended: boolean; check?: KeyCheck };
 
 export type AiModel = { slug: string; displayName: string; efforts: string[]; defaultEffort: string | null };
 
@@ -264,8 +265,9 @@ export async function loadStatus(renew = false) {
 }
 
 /** Another key ended the conversations of its AI, as none is sent on under another one; what they show stays in Past chats. */
-function keyChanged(provider: KeyProvider, { keys, ended }: KeyChange) {
+function keyChanged(provider: KeyProvider, { keys, ended, check }: KeyChange) {
   account++;
+  tellKey(provider, check);
   set({ keys, models: null });
   if (!ended) return;
   const { chat, items } = useAi.getState();
@@ -284,7 +286,7 @@ function changeKey(provider: KeyProvider, change: () => Promise<KeyChange>): Pro
   return changed;
 }
 
-/** Keeps the key once its company accepts it and edits with that AI from then on; resolves with why it did not work, or null. */
+/** Keeps the key unless its company rejects it and edits with that AI from then on; resolves with why it was not kept, or null. */
 export async function setKey(provider: KeyProvider, key: string, edits = true): Promise<string | null> {
   try {
     await changeKey(provider, () => result('aiSetKey', { provider, key }));

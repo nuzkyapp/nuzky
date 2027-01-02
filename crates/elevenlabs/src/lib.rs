@@ -91,6 +91,16 @@ pub struct Credits {
     pub plan: String,
     pub used: u64,
     pub limit: u64,
+    /// The plan goes on past its limit, for a price.
+    #[serde(skip)]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub extends: bool,
+}
+
+impl Credits {
+    pub fn used_up(&self) -> bool {
+        self.used >= self.limit && !self.extends
+    }
 }
 
 pub struct ElevenLabs {
@@ -138,13 +148,40 @@ impl ElevenLabs {
 
     /// Keeps the key once ElevenLabs knows it. One that may not read the account is a good key too.
     pub fn connect(&self, key: &str) -> Result<Account> {
+        let key = self.whole(key)?;
+        let credits = self.credits(key)?;
+        self.keep(key, credits)
+    }
+
+    /// Keeps the key unless ElevenLabs doesn't know it, so one it can't be asked about just now is not lost; also what
+    /// asking came to.
+    pub fn connect_unless_unknown(&self, key: &str) -> Result<(Account, Result<Option<Credits>>)> {
+        let key = self.whole(key)?;
+        let asked = match self.credits(key) {
+            Err(error) if unknown(&error) => return Err(error),
+            asked => asked,
+        };
+        let credits = asked.as_ref().ok().cloned().flatten();
+        Ok((self.keep(key, credits)?, asked))
+    }
+
+    /// What ElevenLabs says about the connected key: its credits, or None when it may not read them.
+    pub fn check(&self) -> Result<Option<Credits>> {
+        self.credits(&self.key()?)
+    }
+
+    /// The key without the spaces around it, once it looks like one and there is somewhere to keep it.
+    fn whole<'k>(&self, key: &'k str) -> Result<&'k str> {
         let key = key.trim();
         ensure!(
             (20..=256).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_graphic()),
             "INVALID_KEY: That isn't an ElevenLabs API key. Copy the whole key again."
         );
         self.vault.check(NAME)?;
-        let credits = self.credits(key)?;
+        Ok(key)
+    }
+
+    fn keep(&self, key: &str, credits: Option<Credits>) -> Result<Account> {
         self.disconnect()?;
         let id = uuid::Uuid::new_v4().to_string();
         self.vault.save(Entry { name: NAME, host_id: &id }, &key)?;
@@ -165,7 +202,7 @@ impl ElevenLabs {
     pub fn account(&self) -> Result<Option<Account>> {
         let Some(key) = self.kept()? else { return Ok(None) };
         let credits = match self.credits(&key) {
-            Err(error) if !error.to_string().starts_with("ELEVENLABS_KEY") => None,
+            Err(error) if !unknown(&error) => None,
             credits => credits?,
         };
         Ok(Some(account(&key, credits)))
@@ -177,9 +214,17 @@ impl ElevenLabs {
             tier: String,
             character_count: u64,
             character_limit: u64,
+            #[serde(default)]
+            max_credit_limit_extension: serde_json::Value,
         }
         match request::get::<Subscription>(&self.api, key, "/v1/user/subscription", "read the account") {
-            Ok(s) => Ok(Some(Credits { plan: s.tier, used: s.character_count, limit: s.character_limit })),
+            Ok(s) => Ok(Some(Credits {
+                plan: s.tier,
+                used: s.character_count,
+                limit: s.character_limit,
+                extends: s.max_credit_limit_extension == "unlimited"
+                    || s.max_credit_limit_extension.as_f64().is_some_and(|more| more > 0.0),
+            })),
             Err(error) if error.to_string().starts_with("KEY_NOT_ALLOWED") => Ok(None),
             Err(error) => Err(error),
         }
@@ -211,6 +256,10 @@ impl ElevenLabs {
         let path = format!("/v1/music?output_format={MP3}");
         request::post(&self.api, &self.key()?, &path, body, "make music", cancel)
     }
+}
+
+fn unknown(error: &anyhow::Error) -> bool {
+    error.to_string().starts_with("ELEVENLABS_KEY")
 }
 
 fn account(key: &str, credits: Option<Credits>) -> Account {

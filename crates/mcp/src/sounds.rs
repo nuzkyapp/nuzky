@@ -610,6 +610,14 @@ fn freesound(key: &str, text: &str, license: Option<License>, page: u32) -> Resu
     Ok(Page { sounds, more: found.next.is_some(), service: "Freesound" })
 }
 
+/// Checks the kept Freesound key, also while effects are searched elsewhere, with a search for one fixed word.
+pub fn check_freesound() -> Result<()> {
+    let key = settings().freesound_key;
+    ensure!(!key.is_empty(), "KEY_MISSING: There is no Freesound API key.");
+    let url = format!("{}search/?query=rain&fields=id&page_size=1", freesound_base());
+    get_json::<serde_json::Value>("Freesound", &url, Some(&key)).map(drop)
+}
+
 fn freesound_sound(id: &str) -> Result<Sound> {
     let key = freesound_key().context("KEY_MISSING: turn on Freesound and add your API key in the sound library")?;
     let url = format!("{}sounds/{id}/?fields={FREESOUND_FIELDS}", freesound_base());

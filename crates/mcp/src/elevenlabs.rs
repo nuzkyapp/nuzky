@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use nuzky_elevenlabs::VoiceInfo;
-pub use nuzky_elevenlabs::{Account, ElevenLabs};
+pub use nuzky_elevenlabs::{Account, Credits, ElevenLabs};
 use nuzky_vision::speak::{ELEVENLABS_VOICE, Engine, Voice};
 use serde::{Deserialize, Serialize};
 
@@ -35,6 +35,17 @@ pub fn connect(key: &str) -> Result<Account> {
     remove_if_there(&list())?;
     refresh_voices().inspect_err(|error| log::warn!("Listing the ElevenLabs voices: {error:#}")).ok();
     Ok(account)
+}
+
+/// Keeps the key unless ElevenLabs doesn't know it, with what asking about it came to (`ElevenLabs::connect_unless_unknown`).
+pub fn connect_unless_unknown(key: &str) -> Result<(Account, Result<Option<Credits>>)> {
+    let (account, asked) = labs().connect_unless_unknown(key)?;
+    crate::online_speech::forget()?;
+    remove_if_there(&list())?;
+    if asked.is_ok() {
+        refresh_voices().inspect_err(|error| log::warn!("Listing the ElevenLabs voices: {error:#}")).ok();
+    }
+    Ok((account, asked))
 }
 
 pub fn disconnect() -> Result<()> {

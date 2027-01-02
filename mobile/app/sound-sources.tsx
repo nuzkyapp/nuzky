@@ -2,7 +2,9 @@ import { useEffect, useState } from 'react';
 import { Linking, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import type { SoundSettings } from '../../src/lib/types';
+import { KeyState } from '../src/components/KeyState';
 import { call, message, useEngine } from '../src/engine';
+import { useKeyCheck } from '../src/keyCheck';
 import { color, field, font } from '../src/theme';
 import { Button, FitSheet, Group, Row } from '../src/ui';
 
@@ -13,6 +15,8 @@ export default function SoundSources() {
   const [settings, setSettings] = useState<SoundSettings | null>(null);
   const [key, setKey] = useState('');
   const [error, setError] = useState<string | null>(null);
+
+  useKeyCheck('freesound', !!settings?.hasKey);
 
   useEffect(() => {
     call<SoundSettings>('soundSettings')
@@ -78,6 +82,7 @@ export default function SoundSources() {
         )}
         {settings?.hasKey && (
           <>
+            <KeyState whose="freesound" />
             {error && <Text style={styles.error}>{error}</Text>}
             <Pressable accessibilityRole="button" onPress={() => save(false, '')} style={styles.secondary}>
               <Text style={styles.remove}>Remove key</Text>

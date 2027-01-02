@@ -3,9 +3,10 @@ import { useState } from 'react';
 import { ActivityIndicator, Alert, Linking, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { NAMES, forgetKey, setKey as keepKey, useAi, type KeyProvider } from '../src/ai';
+import { KeyState } from '../src/components/KeyState';
 import { message } from '../src/engine';
+import { useKeyCheck } from '../src/keyCheck';
 import { useMaking } from '../src/makeSound';
-import { useOnline } from '../src/settings';
 import { color, field, font } from '../src/theme';
 import { Button, FitSheet } from '../src/ui';
 
@@ -31,11 +32,12 @@ export default function AiKey() {
   const { provider, use } = useLocalSearchParams<{ provider: KeyProvider; use?: 'sounds' }>();
   const { company, starts, bills, get, url } = KEYS[provider];
   const router = useRouter();
-  const { online } = useOnline();
   const kept = useAi((s) => s.keys?.[provider]);
   const [key, setKey] = useState('');
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+  useKeyCheck(provider, !!kept?.key);
 
   const save = async () => {
     if (!key.trim() || checking) return;
@@ -45,7 +47,8 @@ export default function AiKey() {
     setChecking(false);
     if (why) return setError(why);
     if (provider === 'openrouter') useMaking.setState({ failed: null });
-    router.back();
+    setKey('');
+    setSaved(true);
   };
 
   const remove = () =>
@@ -63,10 +66,13 @@ export default function AiKey() {
       <View style={styles.content}>
         <Text style={styles.body}>{bills} The key stays on this phone.</Text>
         {kept?.key ? (
-          <View style={styles.kept}>
-            <Text style={styles.keptLabel}>API key</Text>
-            <Text style={styles.keptValue}>{kept.hint}</Text>
-          </View>
+          <>
+            <View style={styles.kept}>
+              <Text style={styles.keptLabel}>API key</Text>
+              <Text style={styles.keptValue}>{kept.hint}</Text>
+            </View>
+            {!checking && <KeyState whose={provider} />}
+          </>
         ) : null}
         <View style={[styles.field, error && styles.fieldError]}>
           <TextInput
@@ -90,12 +96,11 @@ export default function AiKey() {
           {checking && <ActivityIndicator color={color.accent} />}
         </View>
         {error && <Text style={styles.error}>{error}</Text>}
-        <Button
-          kind="prominent"
-          label={online ? 'Save key' : 'Connect to the internet to check the key'}
-          disabled={!key.trim() || checking || !online}
-          onPress={save}
-        />
+        {saved && kept?.key && !key.trim() ? (
+          <Button label="Done" onPress={() => router.back()} />
+        ) : (
+          <Button label={checking ? 'Checking the key…' : 'Save key'} disabled={!key.trim() || checking} onPress={save} />
+        )}
         <Pressable accessibilityRole="link" onPress={() => Linking.openURL(url)} style={styles.secondary}>
           <Text style={styles.link}>{get}</Text>
         </Pressable>

@@ -3,6 +3,7 @@ import { create } from 'zustand';
 import { spoken } from '../../src/lib/languages';
 import type { ElevenLabsAccount, VoiceInfo } from '../../src/lib/types';
 import { call, message, result } from './engine';
+import { tellKey, type KeyCheck } from './keyCheck';
 
 /** The user's ElevenLabs account; `undefined` until it was looked for, null when none is connected. */
 export const useElevenLabs = create<{ account: ElevenLabsAccount | null | undefined; voices: VoiceInfo[] }>(() => ({
@@ -26,11 +27,12 @@ export async function loadElevenLabs(): Promise<string | null> {
   }
 }
 
-/** Keeps the key once ElevenLabs accepts it; answers why it did not. */
+/** Keeps the key unless ElevenLabs doesn't know it; answers why it was not kept. */
 export async function connectElevenLabs(key: string): Promise<string | null> {
   try {
-    const account = await result<ElevenLabsAccount>('connectElevenLabs', { key: key.trim() });
+    const { account, check } = await result<{ account: ElevenLabsAccount; check: KeyCheck }>('connectElevenLabs', { key: key.trim() });
     looks++;
+    tellKey('elevenlabs', check);
     set({ account });
     return null;
   } catch (e) {

@@ -187,6 +187,10 @@ fn call(method: &str, args: &Value) -> Result<Value> {
             let (service, key) = (ai::service(given.read("provider")?)?, text("key")?);
             return account::job(move || ai::set_key(service, &key));
         }
+        "checkKey" => {
+            let whose = text("whose")?;
+            return account::job(move || Ok(json!(ai::check_kept(&whose)?)));
+        }
         "aiForgetKey" => return ai::forget_key(ai::service(given.read("provider")?)?),
         "probe" => return Ok(media::probe(given.read("paths")?)),
         "stopSound" => {
