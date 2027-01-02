@@ -1,6 +1,6 @@
 import { Check, ChevronDown, ChevronRight, CircleAlert, CircleStop, Clock, TriangleAlert, Users } from 'lucide-react-native';
 import { useEffect, useState, type ReactNode } from 'react';
-import { Image, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import {
   AT_WORK,
@@ -14,7 +14,7 @@ import { stopMember, useAi, type ChatItem } from '../../ai';
 import { sessionEpoch, useEngine } from '../../engine';
 import { say } from '../../Messages';
 import { FIXED_TEXT, color, font } from '../../theme';
-import { useLock } from '../state';
+import { useEditorWidth, useLock } from '../state';
 import { Answer } from './Answer';
 import { Card, CardButton, Changes, Spinner, Steps, UndoRun } from './Cards';
 import { compareBlocked, loadStills, openVersions, stillKey, useVersions } from './versions';
@@ -46,7 +46,7 @@ const LETTER = 7.5;
 /** The agents at work: a tab each, whose conversation the sheet shows. Names that would not fit are numbers. */
 export function TeamTabs({ team, narrow }: { team: TeamItem; narrow: boolean }) {
   const open = useAi((s) => s.member);
-  const window = useWindowDimensions().width;
+  const window = useEditorWidth();
   const needed = team.members.reduce((width, m) => width + BESIDE_NAME + m.name.length * LETTER, 0);
   const named = !narrow && needed <= window - BESIDE_TRACK;
   return (

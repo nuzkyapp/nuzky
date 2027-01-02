@@ -3,7 +3,7 @@ import { File } from 'expo-file-system';
 import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, AppState, Linking, Platform, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { ActivityIndicator, AppState, Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Path } from 'react-native-svg';
 
@@ -13,6 +13,7 @@ import { keep } from '../src/importMedia';
 import { beginWith, seconds, skipPicking } from '../src/intro';
 import { Dashed } from '../src/intro/GhostLayer';
 import { Arrive } from '../src/intro/motion';
+import { hasRail, useLayout, useRoom, useSides } from '../src/layout';
 import { FIXED_TEXT, LARGE_TEXT, color, font, time } from '../src/theme';
 import { Button } from '../src/ui';
 import { useBack } from '../src/useBack';
@@ -32,6 +33,9 @@ type Phase = 'ready' | 'recording' | 'saving';
 export default function RecordYourself() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const sides = useSides();
+  const beside = { left: 16 + sides.left, right: 16 + sides.right };
+  const layout = useLayout();
   const [camera, askCamera, checkCamera] = useCameraPermissions();
   const [microphone, askMicrophone, checkMicrophone] = useMicrophonePermissions();
   const [asking, setAsking] = useState(true);
@@ -123,7 +127,7 @@ export default function RecordYourself() {
     const missing = camera?.granted ? 'microphone' : microphone?.granted ? 'camera' : 'camera and the microphone';
     const again = camera?.granted ? microphone?.canAskAgain : camera?.canAskAgain;
     return (
-      <View style={[styles.screen, styles.refused]}>
+      <View style={[styles.screen, styles.refused, { paddingLeft: 24 + sides.left, paddingRight: 24 + sides.right }]}>
         {asking ? (
           <ActivityIndicator color={color.muted} />
         ) : (
@@ -156,7 +160,7 @@ export default function RecordYourself() {
       />
       <View pointerEvents="none" style={styles.shadeTop} />
       <View pointerEvents="none" style={styles.shadeBottom} />
-      <View style={[styles.top, { top: insets.top + 2 }]}>
+      <View style={[styles.top, beside, { top: insets.top + (hasRail(layout) ? 20 : 2) }]}>
         <View>
           {phase !== 'ready' && (
             <Glass radius={22}>
@@ -177,17 +181,17 @@ export default function RecordYourself() {
           </Pressable>
         </Glass>
       </View>
-      <Arrive style={[styles.words, { top: insets.top + 58 }]}>
+      <Arrive style={[styles.words, beside, { top: insets.top + (hasRail(layout) ? 76 : 58) }]}>
         <Text accessibilityRole="header" maxFontSizeMultiplier={FIXED_TEXT} style={styles.say}>
           Say your name.{'\n'}Wait two seconds.{'\n'}Then say what{'\n'}you ate today.
         </Text>
       </Arrive>
       {phase !== 'ready' && METER && (
-        <Arrive style={[styles.strip, { bottom: insets.bottom + 102 }]}>
+        <Arrive style={[styles.strip, { left: beside.left, bottom: insets.bottom + 102 }]}>
           <LiveVoice bars={bars} />
         </Arrive>
       )}
-      <View style={[styles.controls, { bottom: insets.bottom + 4 }]}>
+      <View style={[styles.controls, beside, { bottom: insets.bottom + 4 }]}>
         <Glass radius={22}>
           <Pressable
             accessibilityRole="button"
@@ -217,7 +221,8 @@ export default function RecordYourself() {
 
 /** The voice as it is recorded, with the pause just made drawn as the intro will draw it. */
 function LiveVoice({ bars }: { bars: number[] }) {
-  const width = useWindowDimensions().width - 32;
+  const { left, right } = useSides();
+  const width = useRoom().width - left - right - 32;
   const fits = Math.floor((width - 16) / STRIP.step);
   const from = Math.max(0, bars.length - fits);
   const shown = bars.slice(from);

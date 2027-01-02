@@ -1,12 +1,14 @@
 import { Pause, Play } from 'lucide-react-native';
 import { useEffect, useRef, useState } from 'react';
-import { Animated, Image, PanResponder, PixelRatio, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Animated, Image, PanResponder, PixelRatio, Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import type { Look } from '../../../../src/lib/agentTeam';
 import { useAi } from '../../ai';
 import { Preview, call, useEngine } from '../../engine';
+import { leftPageOf, rightPage, useRoom, useWhole } from '../../layout';
 import { useReducedMotion } from '../../phone';
+import { Screen } from '../../Screen';
 import { FIXED_TEXT, color, font, time } from '../../theme';
 import { WholeRow } from '../../WholeRow';
 import type { Project } from '../../types';
@@ -30,10 +32,24 @@ const run = (animation: Animated.CompositeAnimation) => new Promise<void>((done)
 
 /** The versions the agents made, over the editor: one plays, and a swipe or its picture switches to another at the same
  * moment. */
-export function CompareVersions({ project, looks }: { project: Project; looks: Look[] }) {
+export function CompareVersions(props: { project: Project; looks: Look[] }) {
+  return (
+    <View accessibilityViewIsModal style={styles.screen}>
+      <Screen uses="pages">
+        <Compared {...props} />
+      </Screen>
+    </View>
+  );
+}
+
+function Compared({ project, looks }: { project: Project; looks: Look[] }) {
   const insets = useSafeAreaInsets();
-  const window = useWindowDimensions();
-  const sideways = window.width > window.height;
+  const room = useRoom();
+  const whole = useWhole();
+  /** The page of the version that plays; the rest then has the right one. */
+  const page = leftPageOf(whole);
+  const sides = page ? { left: 0, right: 0 } : insets;
+  const sideways = !page && room.width > room.height;
   const shown = useVersions((s) => s.shown);
   const using = useVersions((s) => s.using);
   const used = useVersions((s) => s.used);
@@ -77,8 +93,8 @@ export function CompareVersions({ project, looks }: { project: Project; looks: L
     !several && look.finished && look.about,
   ].filter(Boolean);
   return (
-    <View accessibilityViewIsModal style={[styles.screen, { paddingTop: insets.top + 6, paddingBottom: Math.max(insets.bottom, 12) }]}>
-      <View style={[styles.top, { paddingLeft: insets.left + 16, paddingRight: insets.right + 16 }]}>
+    <View style={[styles.flex, { paddingTop: insets.top + 6, paddingBottom: Math.max(insets.bottom, 12) }, page && rightPage(whole)]}>
+      <View style={[styles.top, { paddingLeft: sides.left + 16, paddingRight: sides.right + 16 }]}>
         <View style={styles.side}>
           <Pressable accessibilityRole="button" accessibilityHint="The versions stay in the chat" hitSlop={8} onPress={closeVersions}>
             <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={styles.none}>
@@ -111,12 +127,13 @@ export function CompareVersions({ project, looks }: { project: Project; looks: L
         at={at}
         x={x}
         covering={covering}
+        style={page ? [styles.stageBeside, page] : whole.layout === 'stacked' && { flex: 0, height: room.height / 2 - 20 - insets.top - 68 }}
         onStep={go}
         onWidth={(w) => {
           width.current = w;
         }}
       />
-      <Transport left={insets.left} right={insets.right} />
+      <Transport left={sides.left} right={sides.right} style={page ? styles.transportBeside : whole.layout === 'stacked' && styles.transportUnder} />
       {!sideways && several && (
         <WholeRow role="radiogroup" gap={14} inset={16} align="center" style={styles.row}>
           {looks.map((l, i) => (
@@ -149,6 +166,7 @@ function Stage({
   at,
   x,
   covering,
+  style,
   onStep,
   onWidth,
 }: {
@@ -158,13 +176,15 @@ function Stage({
   /** How far the finger or the switch moved them. */
   x: Animated.Value;
   covering: number | null;
+  style?: StyleProp<ViewStyle>;
   onStep: (to: number) => void;
   onWidth: (width: number) => void;
 }) {
   const [box, setBox] = useState({ width: 0, height: 0 });
   const { width: cw, height: ch } = project.canvas;
+  const inset = 2 * Number(StyleSheet.flatten(style)?.paddingVertical ?? 0);
   const room = looks.length > 1 ? box.width - 2 * EDGE : box.width - 32;
-  const k = Math.max(0, Math.min(room / cw, box.height / ch));
+  const k = Math.max(0, Math.min(room / cw, (box.height - inset) / ch));
   const width = Math.round(cw * k);
   const height = Math.round(ch * k);
   const now = useRef({ at, count: looks.length, onStep });
@@ -198,7 +218,7 @@ function Stage({
 
   const frame = { width, height };
   return (
-    <View style={styles.stage} onLayout={(e) => setBox(e.nativeEvent.layout)} {...responder.panHandlers}>
+    <View style={[styles.stage, style]} onLayout={(e) => setBox(e.nativeEvent.layout)} {...responder.panHandlers}>
       {width > 0 && (
         <Animated.View style={[frame, { transform: [{ translateX: x }] }]}>
           <Preview style={StyleSheet.absoluteFill} />
@@ -234,12 +254,12 @@ function Picture({ version }: { version: number }) {
   );
 }
 
-function Transport({ left, right }: { left: number; right: number }) {
+function Transport({ left, right, style }: { left: number; right: number; style?: StyleProp<ViewStyle> }) {
   const { tUs, playing } = useEngine((s) => s.transport);
   const durationUs = useVersions((s) => s.durationUs);
   const Icon = playing ? Pause : Play;
   return (
-    <View style={[styles.transport, { paddingLeft: left + 8, paddingRight: right + 20 }]}>
+    <View style={[styles.transport, { paddingLeft: left + 8, paddingRight: right + 20 }, style]}>
       <Pressable accessibilityRole="button" accessibilityLabel={playing ? 'Pause' : 'Play'} onPress={() => togglePlay()} style={styles.play}>
         <Icon size={24} color={color.fg} fill={color.fg} />
       </Pressable>
@@ -258,6 +278,11 @@ function Transport({ left, right }: { left: number; right: number }) {
 
 const styles = StyleSheet.create({
   screen: { ...StyleSheet.absoluteFill, backgroundColor: '#000' },
+  flex: { flex: 1 },
+  // The version is placed on the left page from the screen's own corner.
+  stageBeside: { position: 'absolute', flex: 0, marginTop: 0, paddingVertical: 20 },
+  transportBeside: { marginTop: 'auto' },
+  transportUnder: { marginTop: 40 },
   top: { minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: 8 },
   side: { width: 92, alignItems: 'flex-start' },
   sideEnd: { alignItems: 'flex-end' },

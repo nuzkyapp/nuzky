@@ -1,9 +1,22 @@
 import { useRef, useState } from 'react';
-import { KeyboardAvoidingView, Modal, PanResponder, Platform, Pressable, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
+import {
+  KeyboardAvoidingView,
+  Modal,
+  PanResponder,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+  useWindowDimensions,
+  type ModalProps,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { create } from 'zustand';
 
 import { readHex, toHex, toHsv, type Hsv } from './colors';
+import { useLayout, useSides } from './layout';
 import { MessageHost } from './Messages';
 import { setSettings, useSettings } from './settings';
 import { color, field, font } from './theme';
@@ -19,6 +32,8 @@ type Ask = {
 };
 
 const RECENT = 8;
+/** Without these a modal turns a window that lies down upright. */
+const TURNED: ModalProps['supportedOrientations'] = ['portrait', 'landscape'];
 const EDITOR_PANEL_WIDTH = 320;
 const HUES = 'linear-gradient(to right, #ff0000, #ffff00, #00ff00, #00ffff, #0000ff, #ff00ff, #ff0000)';
 
@@ -38,8 +53,10 @@ const clamp = (v: number) => Math.min(1, Math.max(0, v));
 
 function Picker({ ask }: { ask: Ask }) {
   const insets = useSafeAreaInsets();
+  const { left, right } = useSides();
+  const layout = useLayout();
   const { width, height } = useWindowDimensions();
-  const sideways = width > height;
+  const sideways = layout === 'phone' && width > height;
   const [openedSideways] = useState(sideways);
   const recent = useSettings((s) => s.recentColors);
   const [hsv, setHsv] = useState(() => toHsv(ask.value));
@@ -72,7 +89,7 @@ function Picker({ ask }: { ask: Ask }) {
       transparent
       statusBarTranslucent
       navigationBarTranslucent
-      supportedOrientations={openedSideways ? ['portrait', 'landscape'] : ['portrait']}
+      supportedOrientations={layout !== 'phone' || openedSideways ? TURNED : ['portrait']}
       animationType="slide"
       onRequestClose={close}>
       <Pressable accessibilityLabel="Close" style={StyleSheet.absoluteFill} onPress={close} />
@@ -80,7 +97,7 @@ function Picker({ ask }: { ask: Ask }) {
         <View
           style={[
             styles.sheet,
-            { paddingBottom: insets.bottom + 12 },
+            { marginLeft: left, marginRight: right, paddingBottom: insets.bottom + 12 },
             sideways && [styles.beside, { width: EDITOR_PANEL_WIDTH + insets.right, paddingRight: insets.right }],
           ]}>
           <SheetHeader title={ask.title} onClose={close} closeLabel="Done" />

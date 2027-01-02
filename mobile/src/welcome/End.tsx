@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
-import { Animated, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useAccount } from '../account';
 import { NAMES } from '../ai';
+import { useRoom } from '../layout';
 import { useSettings } from '../settings';
 import { useTelemetry } from '../telemetry';
 import { FIXED_TEXT, font } from '../theme';
@@ -35,7 +36,7 @@ export function End({
   onPick: () => void;
 }) {
   const insets = useSafeAreaInsets();
-  const { height } = useWindowDimensions();
+  const { height } = useRoom();
   const signedIn = useAccount((s) => s.status?.state === 'signedIn');
   const editor = useEditor();
   const tried = useSettings((s) => s.gesturesTried);
@@ -52,7 +53,7 @@ export function End({
         <Label key={i} shown={shut > i} top={i === 0 ? Math.max(insets.top + 8, y(PLACES[0])) : y(PLACES[i])} label={answer} onPress={() => onBack(i + 1)} />
       ))}
       {turned && (
-        <Rise order={0} style={[styles.actions, { top: Math.min(y(774), height - insets.bottom - 48 - 8) }]}>
+        <Rise order={0} style={[styles.actions, { left: 16 + insets.left, right: 16 + insets.right, top: Math.min(y(774), height - insets.bottom - 48 - 8) }]}>
           <Quiet strong label="Look around first" onPress={onLater} style={styles.later} />
           <Button label="Pick a video" height={48} onPress={onPick} style={styles.pick} />
         </Rise>
@@ -82,7 +83,7 @@ const styles = StyleSheet.create({
   label: { position: 'absolute', left: 12, transformOrigin: 'left center' },
   plate: { paddingVertical: 5, paddingHorizontal: 9, borderRadius: 7, backgroundColor: '#000000b3' },
   answer: { color: '#fff', fontFamily: font.semibold, fontSize: 12, lineHeight: 15 },
-  actions: { position: 'absolute', left: 16, right: 16, flexDirection: 'row', gap: 10 },
+  actions: { position: 'absolute', flexDirection: 'row', gap: 10 },
   later: { flex: 1, backgroundColor: '#0a1d45', borderRadius: 24 },
   pick: { flex: 1, boxShadow: [] },
 });

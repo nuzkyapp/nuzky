@@ -1,20 +1,21 @@
 import { Image } from 'expo-image';
 import { Search, X } from 'lucide-react-native';
 import { useEffect, useMemo, useState } from 'react';
-import { Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
+import { Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { create } from 'zustand';
 
 import { TONES, toned, type SkinTone } from '../../../../src/lib/emoji';
 import type { StickerCatalog, StickerItem } from '../../../../src/lib/types';
 import { acceptLate, call, edit, fail, playhead, sessionEpoch, useEngine } from '../../engine';
+import { useRoom } from '../../layout';
 import { useKeyboardHeight } from '../../phone';
 import { setSettings, useSettings } from '../../settings';
 import { choice, color, field, font, timecode } from '../../theme';
 import type { Project, Snapshot } from '../../types';
 import { selectMade } from '../clipActions';
 import { KeyboardRoom, LockNote, PanelFrame, PanelHead, PanelTabs, SideRow } from '../parts';
-import { TEXT_EDIT, openPanel, select } from '../state';
+import { TEXT_EDIT, openPanel, select, usePanelSlot } from '../state';
 import { passEntry } from '../steps';
 import { canvasUnit, scaleStyle, useLock, usePresets, useSamples, type TextPreset } from '../styles';
 import { ShapeGrid } from './Shape';
@@ -315,12 +316,16 @@ const EMOJI_TILE = 40;
 const EMOJI_LIST = 176;
 /** The editor's top bar and the panel around the list of emoji, which stay on the screen over the keyboard. */
 const EMOJI_AROUND = 262;
+/** What stands over the list in a panel that fills its slot. */
+const EMOJI_HEAD = 168;
 
 /** How tall the list of emoji is: a low phone with the keyboard up has less room for it. */
 function useEmojiList() {
-  const { width, height } = useWindowDimensions();
+  const { width, height } = useRoom();
   const insets = useSafeAreaInsets();
   const keyboard = useKeyboardHeight();
+  const slot = usePanelSlot();
+  if (slot) return Math.max(EMOJI_TILE, slot.height - EMOJI_HEAD);
   if (!keyboard || width > height) return EMOJI_LIST;
   return Math.max(EMOJI_TILE, Math.min(EMOJI_LIST, height - keyboard - insets.top - EMOJI_AROUND));
 }

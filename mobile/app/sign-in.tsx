@@ -5,6 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { SignInButtons } from '../src/components/SignIn';
 import { useEngine } from '../src/engine';
+import { EdgeButtons } from '../src/Screen';
 import { LARGE_TEXT, color, font } from '../src/theme';
 import { GlassButton } from '../src/ui';
 import { useBack } from '../src/useBack';
@@ -26,7 +27,9 @@ export default function SignIn() {
       <ScrollView
         alwaysBounceVertical={false}
         contentContainerStyle={[styles.content, { paddingTop: insets.top + 8, paddingBottom: Math.max(insets.bottom, 20) + 8 }]}>
-        <GlassButton Icon={X} label="Not now" onPress={leave} style={styles.close} />
+        <EdgeButtons>
+          <GlassButton Icon={X} label="Not now" onPress={leave} style={styles.close} />
+        </EdgeButtons>
         <View style={styles.middle}>
           <Devices />
           <Text accessibilityRole="header" maxFontSizeMultiplier={LARGE_TEXT} style={styles.title}>

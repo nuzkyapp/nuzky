@@ -49,7 +49,10 @@ export default function AddMedia() {
   const asOverlay = as === 'overlay';
   const asReplace = as === 'replace';
   const insets = useSafeAreaInsets();
-  const { width } = useWindowDimensions();
+  const window = useWindowDimensions();
+  /** A sheet can be narrower than the window. */
+  const [room, setRoom] = useState(0);
+  const width = room || window.width;
   const project = useEngine((s) => s.snapshot?.project);
   const selection = useEditor((s) => s.selection);
   const lock = useLock();
@@ -170,7 +173,7 @@ export default function AddMedia() {
   const moreForLost = (asset: Asset) => more([asset], { label: `Find ${lostKind(asset)}`, act: () => findLost(asset) });
 
   return (
-    <View collapsable={false} style={[styles.sheet, { paddingBottom: insets.bottom + 16 }]}>
+    <View collapsable={false} onLayout={(e) => setRoom(e.nativeEvent.layout.width)} style={[styles.sheet, { paddingBottom: insets.bottom + 16 }]}>
       <View style={styles.header}>
         <SheetHeader title={asReplace && canReplace ? 'Replace clip' : 'Add media'} grabber={false} onClose={() => router.back()} />
       </View>

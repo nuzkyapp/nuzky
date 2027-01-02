@@ -11,6 +11,7 @@ import { ProgressRow } from '../src/components/ProgressRow';
 import { findLost, lostAssets, lostKind } from '../src/editor/missing';
 import { Note } from '../src/editor/parts';
 import { call, latestJob, loadProjects, message, sameProject, stopWork, useEngine } from '../src/engine';
+import { hasRail, useLayout } from '../src/layout';
 import { say } from '../src/Messages';
 import {
   findMoments,
@@ -27,6 +28,7 @@ import {
   useReelsLock,
   type Reel,
 } from '../src/reels';
+import { EdgeButtons } from '../src/Screen';
 import { useSettings } from '../src/settings';
 import { choice, color, font, time } from '../src/theme';
 import { useTranscript } from '../src/transcript';
@@ -43,6 +45,7 @@ const tell = (error: string) => useEngine.setState({ error });
 export default function ReelsMoments() {
   const router = useRouter();
   const navigation = useNavigation();
+  const rail = hasRail(useLayout());
   const insets = useSafeAreaInsets();
   const source = useReels((s) => s.source);
   const { reelFinish: finish, reelFraming: framing } = useSettings();
@@ -175,13 +178,17 @@ export default function ReelsMoments() {
 
   return (
     <SafeAreaView edges={['top']} style={styles.screen}>
-      <View style={styles.nav}>
-        <GlassButton Icon={ChevronLeft} label="Back" onPress={() => router.back()} />
-        <GlassButton
-          Icon={ArrowDownWideNarrow}
-          label={sort === 'time' ? 'Sort moments, now by time' : 'Sort moments, now by score'}
-          onPress={chooseSort}
-        />
+      <View style={[styles.nav, rail && styles.navAlone]}>
+        <EdgeButtons>
+          <GlassButton Icon={ChevronLeft} label="Back" onPress={() => router.back()} />
+        </EdgeButtons>
+        <EdgeButtons order={1}>
+          <GlassButton
+            Icon={ArrowDownWideNarrow}
+            label={sort === 'time' ? 'Sort moments, now by time' : 'Sort moments, now by score'}
+            onPress={chooseSort}
+          />
+        </EdgeButtons>
       </View>
       <View style={styles.header}>
         <View style={styles.titleRow}>
@@ -425,6 +432,7 @@ const tabular = { fontVariant: ['tabular-nums' as const] };
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
   flex: { flex: 1 },
+  navAlone: { height: 16 },
   nav: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingTop: 4, paddingHorizontal: 16 },
   header: { gap: 2, paddingTop: 4, paddingHorizontal: 20, paddingBottom: 16 },
   titleRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },

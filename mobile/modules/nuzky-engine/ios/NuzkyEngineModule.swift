@@ -66,6 +66,8 @@ public class NuzkyEngineModule: Module {
 
     Function("stopImport") { (token: String) in MediaImport.shared.stop(token) }
 
+    AsyncFunction("watchHinge") { MainActor.assumeIsolated { Hinge.shared.watch() } }.runOnQueue(.main)
+
     View(PreviewView.self) {
       Prop("ambient") { (view: PreviewView, ambient: Bool) in view.setAmbient(ambient) }
     }

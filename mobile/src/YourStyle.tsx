@@ -33,8 +33,9 @@ import { projectTeam, useTeams } from './teams';
 import { hourCycle } from './phone';
 import { changeStyle, learningRuns, loadStyle, openLearning, useStyle } from './style';
 import { useTemplate } from './template';
+import { EdgeButtons } from './Screen';
 import { color, font, type } from './theme';
-import { Button, GlassButton, Group, Progress, Row, ScreenTitle } from './ui';
+import { Button, GlassButton, Group, Progress, Row, TitleRow } from './ui';
 
 const ICONS: Record<string, LucideIcon> = {
   Pauses: Scissors,
@@ -77,9 +78,12 @@ export function YourStyle({ bottom, onTalk, onBack }: { bottom: number; onTalk?:
     <SafeAreaView edges={['top']} style={styles.screen}>
       <ScrollView ref={list} contentContainerStyle={[styles.content, { paddingBottom: bottom }]}>
         <View style={styles.header}>
-          {onBack && <GlassButton Icon={ChevronLeft} label="Back" onPress={onBack} style={styles.back} />}
-          <View style={styles.titleRow}>
-            <ScreenTitle>Your style</ScreenTitle>
+          {onBack && (
+            <EdgeButtons>
+              <GlassButton Icon={ChevronLeft} label="Back" onPress={onBack} style={styles.back} />
+            </EdgeButtons>
+          )}
+          <TitleRow title="Your style">
             {view && (
               <GlassButton
                 Icon={History}
@@ -88,7 +92,7 @@ export function YourStyle({ bottom, onTalk, onBack }: { bottom: number; onTalk?:
                 onPress={() => router.push({ pathname: '/sync-history', params: { kind: 'style' } })}
               />
             )}
-          </View>
+          </TitleRow>
           {!empty && <Text style={styles.intro}>The AI follows your rules every time it edits.</Text>}
         </View>
         {view ? (
@@ -473,7 +477,6 @@ const styles = StyleSheet.create({
   content: { gap: 16, paddingTop: 4, paddingHorizontal: 20 },
   header: { gap: 4 },
   back: { alignSelf: 'flex-start', marginBottom: 8 },
-  titleRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
   intro: { color: color.muted, fontFamily: font.regular, fontSize: 15, lineHeight: 21 },
   failed: { gap: 16, paddingTop: 16 },
   section: { gap: 8 },

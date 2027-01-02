@@ -28,7 +28,6 @@ import {
   StyleSheet,
   Text,
   View,
-  useWindowDimensions,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -40,8 +39,10 @@ import { BrandIcon } from '../components/BrandIcons';
 import { copyCredits } from '../credits';
 import { call, fileUri, message, runJob, sessionEpoch, useEngine } from '../engine';
 import { fill, saveFile, saveToFolder } from '../files';
+import { leftPageOf, rightPage, useRoom, useWhole } from '../layout';
 import { say } from '../Messages';
 import { getVision } from '../models';
+import { Screen } from '../Screen';
 import { onCellular, useSettings } from '../settings';
 import { FIXED_TEXT, color, font, gallery, time } from '../theme';
 import { useChapterList } from '../transcript';
@@ -168,10 +169,29 @@ export function saveToFiles({ path, beside }: Pick<Made, 'path' | 'beside'>): Pr
   return saveToFolder(file, typeOf(path), write, endings);
 }
 
-export function ExportDone({ result, title, cover, back = 'Back to export settings', onBack, onKeepEditing }: Props) {
-  const window = useWindowDimensions();
+export function ExportDone(props: Props) {
+  return (
+    <View accessibilityViewIsModal style={[StyleSheet.absoluteFill, styles.screen]}>
+      <Screen uses="pages">
+        <Done {...props} />
+      </Screen>
+    </View>
+  );
+}
+
+function Done({ result, title, cover, back = 'Back to export settings', onBack, onKeepEditing }: Props) {
+  const room = useRoom();
+  const whole = useWhole();
   const insets = useSafeAreaInsets();
-  const sideways = window.width > window.height;
+  /** The video's page; the rest then has the right one. */
+  const page = leftPageOf(whole);
+  const stacked = whole.layout === 'stacked';
+  const sideways = !page && room.width > room.height;
+  /** A page lying down, whose picture stands where the export's settings had it, under the whole bar. */
+  const lying = whole.layout === 'sideways';
+  const side = Math.min(SIDE, room.width * 0.6);
+  const beside = page ?? (lying ? { left: 0, top: 0, width: room.width - side, height: room.height } : null);
+  const large = !!page || stacked;
   const [tab, setTab] = useState<Tab>('video');
   const [made, setMade] = useState<Partial<Record<Tab, Making>>>({ video: { state: 'done', ...result } });
   const [adding, setAdding] = useState<{ tab: Tab; error?: string } | null>(
@@ -258,21 +278,22 @@ export function ExportDone({ result, title, cover, back = 'Back to export settin
       accessibilityLabel={label === 'Save to Files' ? label : `Post to ${label}`}
       disabled={!done}
       onPress={() => done && onPress(done)}
-      style={[styles.target, !done && styles.dim]}>
-      <View style={[styles.tile, { backgroundColor: fill }]}>{icon}</View>
+      style={[styles.target, large && styles.targetBeside, !done && styles.dim]}>
+      <View style={[styles.tile, large && styles.tileBeside, { backgroundColor: fill }]}>{icon}</View>
       <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.targetLabel}>
         {label}
       </Text>
     </Pressable>
   );
 
-  const below = sideways ? Math.max(insets.bottom, 16) : 0;
+  const below = sideways ? Math.max(insets.bottom, 16) + (lying ? NAMED : 0) : stacked ? 20 : 0;
   const still = !!done && typeOf(done.path).startsWith('image/');
   // A sound and a YouTube thumbnail are nothing to post to the apps for short videos.
   const plain = sound || (still && done.aspect > 1);
-  const card = box && fit(done?.aspect ?? result.aspect, Math.min(box.width - 40, 358), Math.min(box.height - 4 - below, 398));
+  const most = page ? { width: page.width - 56, height: page.height - 40 } : box && (lying ? { width: box.width - 32, height: Math.min(box.height - 20 - below, 356) } : { width: Math.min(box.width - 40, 358), height: Math.min(box.height - 4 - below, 398) });
+  const card = most && fit(done?.aspect ?? result.aspect, most.width, most.height);
   const hero = (
-    <View style={[styles.hero, { paddingBottom: below }]} onLayout={(e) => setBox(e.nativeEvent.layout)}>
+    <View style={[styles.hero, { paddingBottom: below }, beside && [styles.heroBeside, beside], lying && styles.heroLying]} onLayout={(e) => setBox(e.nativeEvent.layout)}>
       {card && still && (
         <View style={[styles.card, card]}>
           <Image resizeMode="cover" source={{ uri: fileUri(done.path) }} style={styles.cardInside} />
@@ -299,11 +320,11 @@ export function ExportDone({ result, title, cover, back = 'Back to export settin
 
   const failedAdding = adding?.tab === tab ? adding.error : undefined;
   const saved = (
-    <View style={styles.saved}>
+    <View style={[styles.saved, page && styles.savedBeside]}>
       {sound ? null : done?.photo ? (
         <View style={styles.savedLine}>
-          <CircleCheck size={20} color={color.ok} />
-          <Text style={styles.savedTitle}>Saved to {gallery}</Text>
+          <CircleCheck size={page ? 26 : 20} color={color.ok} />
+          <Text style={[styles.savedTitle, page && styles.savedTitleLarge]}>Saved to {gallery}</Text>
         </View>
       ) : (
         <Pressable
@@ -318,7 +339,12 @@ export function ExportDone({ result, title, cover, back = 'Back to export settin
           )}
         </Pressable>
       )}
-      <Text numberOfLines={2} style={[styles.facts, !!failedAdding && styles.factsError]}>
+      {page && (
+        <Text numberOfLines={2} style={styles.project}>
+          {title}
+        </Text>
+      )}
+      <Text numberOfLines={2} style={[styles.facts, page && styles.factsBeside, !!failedAdding && styles.factsError]}>
         {failedAdding ?? done?.meta ?? ''}
       </Text>
     </View>
@@ -326,7 +352,7 @@ export function ExportDone({ result, title, cover, back = 'Back to export settin
 
   const lacking = tab === 'video' && result.without && withoutText(result.without, 'the video was exported');
   const body = (
-    <View style={[styles.body, { paddingBottom: Math.max(insets.bottom, 20) }, sideways && styles.sideBody]}>
+    <View style={[styles.body, { paddingBottom: Math.max(insets.bottom, 20) }, sideways && styles.sideBody, page && styles.bodyBeside, stacked && styles.bodyUnder]}>
       {saved}
       {!!lacking && <Note text={lacking} />}
       {plain && done ? (
@@ -335,7 +361,7 @@ export function ExportDone({ result, title, cover, back = 'Back to export settin
           <Button label="Share" kind="raised" Icon={ShareIcon} onPress={() => post('more', done).catch(() => {})} style={styles.half} />
         </View>
       ) : (
-        <View style={styles.targets}>
+        <View style={[styles.targets, page && styles.targetsBeside, stacked && styles.targetsUnder]}>
           {target('tiktok', 'TikTok', BRAND.tiktok, <BrandIcon name="tiktok" />, (f) => post('tiktok', f).catch(() => {}))}
           {target('instagram', 'Instagram', BRAND.instagram, <BrandIcon name="instagram" />, (f) => post('instagram', f).catch(() => {}))}
           {tab === 'video' &&
@@ -375,25 +401,24 @@ export function ExportDone({ result, title, cover, back = 'Back to export settin
           )}
         </View>
       )}
-      <Button label="Back to editing" kind="raised" Icon={Scissors} onPress={onKeepEditing} />
+      <Button label="Back to editing" kind="raised" Icon={Scissors} height={page ? 56 : 52} onPress={onKeepEditing} style={stacked && styles.last} />
     </View>
   );
 
   return (
-    <View
-      accessibilityViewIsModal
-      style={[StyleSheet.absoluteFill, styles.screen, { paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right }]}>
+    <View style={[styles.flex, { paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right }, page && rightPage(whole), lying && { paddingLeft: room.width - side }]}>
       <NavBar
         left={<GlassButton Icon={ChevronLeft} label={back} onPress={onBack} />}
-        title={title}
+        title={page ? undefined : title}
         right={
           !plain && (
             <GlassButton Icon={ShareIcon} label="Share" disabled={!done} onPress={() => done && post('more', done).catch(() => {})} />
           )
         }
+        style={page && styles.barBeside}
       />
       {tabs.length > 1 && (
-        <View style={styles.tabs}>
+        <View style={[styles.tabs, page && styles.tabsBeside]}>
           <Segmented
             label="File"
             fill
@@ -403,17 +428,15 @@ export function ExportDone({ result, title, cover, back = 'Back to export settin
           />
         </View>
       )}
-      {sideways ? (
-        <View style={styles.row}>
-          {hero}
-          <ScrollView style={styles.side}>{body}</ScrollView>
-        </View>
-      ) : (
-        <>
-          {hero}
+      <View style={[styles.flex, sideways && !lying && styles.row, beside && styles.parts]}>
+        {hero}
+        <ScrollView
+          alwaysBounceVertical={false}
+          style={beside ? styles.flex : sideways ? [styles.side, { maxWidth: room.width * 0.6 }] : stacked ? { flexGrow: 0, height: whole.height / 2 } : styles.under}
+          contentContainerStyle={page ? styles.end : stacked && styles.whole}>
           {body}
-        </>
-      )}
+        </ScrollView>
+      </View>
     </View>
   );
 }
@@ -495,11 +518,37 @@ function Player({
   );
 }
 
+/** The width of what stands beside the picture on a screen lying down. */
+const SIDE = 390;
+/** What the export's settings have under their picture, its name and facts. */
+const NAMED = 49;
+
 const styles = StyleSheet.create({
   screen: { backgroundColor: color.bg },
+  flex: { flex: 1 },
+  // The video is placed on the left page from the screen's own corner.
+  parts: { position: 'static' },
+  heroBeside: { position: 'absolute', flex: 0, paddingTop: 0 },
+  heroLying: { paddingTop: 20 },
+  under: { flexGrow: 0, flexShrink: 0 },
+  whole: { flexGrow: 1 },
+  end: { flexGrow: 1, justifyContent: 'flex-end' },
+  barBeside: { minHeight: 0 },
+  tabsBeside: { paddingTop: 10, paddingHorizontal: 0 },
+  bodyBeside: { paddingHorizontal: 0, paddingBottom: 53, gap: 32 },
+  bodyUnder: { flexGrow: 1 },
+  last: { marginTop: 'auto' },
+  savedBeside: { alignItems: 'flex-start', gap: 8 },
+  savedTitleLarge: { fontSize: 26, letterSpacing: -0.5 },
+  project: { color: color.fg, fontFamily: font.regular, fontSize: 15 },
+  factsBeside: { fontSize: 14, textAlign: 'left' },
+  targetsBeside: { justifyContent: 'flex-start', gap: 10, paddingVertical: 12 },
+  targetsUnder: { justifyContent: 'center', gap: 10 },
+  targetBeside: { width: 84 },
+  tileBeside: { width: 84, height: 84, borderRadius: 22 },
   tabs: { paddingHorizontal: 16, paddingBottom: 8 },
   row: { flex: 1, flexDirection: 'row' },
-  side: { width: 390, flexGrow: 0 },
+  side: { width: SIDE, flexGrow: 0 },
   hero: { flex: 1, paddingTop: 4, gap: 16, alignItems: 'center', justifyContent: 'center' },
   card: { borderRadius: 26, backgroundColor: color.raised, boxShadow: '0px 16px 40px #00000099' },
   cardInside: { ...StyleSheet.absoluteFill, borderRadius: 26, overflow: 'hidden' },

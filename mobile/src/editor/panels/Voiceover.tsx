@@ -1,14 +1,15 @@
 import { Mic, Plus, Square, TriangleAlert } from 'lucide-react-native';
-import { useEffect, useRef, useState } from 'react';
-import { Keyboard, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
+import { createContext, useContext, useEffect, useRef, useState } from 'react';
+import { Keyboard, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { MIC_ADVICE } from '../../../../src/lib/soundPlace';
 import { edit, message, useEngine, useMic } from '../../engine';
+import { useRoom, useWhole } from '../../layout';
 import { color, field, font, timecode } from '../../theme';
 import type { Project } from '../../types';
 import { Button } from '../../ui';
 import { KeyboardRoom } from '../parts';
-import { openPanel, useEditor, useLock } from '../state';
+import { openPanel, useEditor, useLock, usePanelSlot } from '../state';
 import { ToolPanel } from '../ToolPanel';
 import { cancelCountdown, recordReason, reopenVoiceover, startCountdown, stopVoiceover, useVoiceover } from '../voiceover';
 
@@ -44,6 +45,12 @@ function Meter() {
   );
 }
 
+/** How tall the script is: in a slot it takes what the rest of the panel leaves. */
+function useWordsHeight() {
+  const slot = usePanelSlot();
+  return slot ? Math.max(LEAST_WORDS, slot.height - AROUND_WORDS) : WORDS;
+}
+
 let focuses = 0;
 
 /** The project's script. While it is typed in, the field shows what was typed, not the confirmed project, which arrives a
@@ -52,6 +59,7 @@ function Script({ script, locked, onTyping }: { script: string; locked: boolean;
   const [draft, setDraft] = useState<string | null>(null);
   const pending = useRef<{ text: string; key: string; timer: ReturnType<typeof setTimeout> } | null>(null);
   const key = useRef('');
+  const height = useWordsHeight();
   const flush = () => {
     if (!pending.current) return;
     const { text, key, timer } = pending.current;
@@ -86,8 +94,22 @@ function Script({ script, locked, onTyping }: { script: string; locked: boolean;
         onTyping(false);
       }}
       selectionColor={color.accent}
-      style={[styles.words, styles.field, locked && styles.off]}
+      style={[{ height }, styles.field, locked && styles.off]}
     />
+  );
+}
+
+const NO_SCRIPT = 'No script. Say what you like while the video plays.';
+
+/** The script stands beside the video while the take runs, and not in the panel. */
+export const ScriptBeside = createContext(false);
+
+/** The script large beside the video, to read from a phone that stands on a table. */
+export function ScriptToRead({ script }: { script: string }) {
+  return (
+    <ScrollView style={styles.beside} contentContainerStyle={styles.besideInside} accessibilityLabel="Script">
+      <Text style={[styles.large, !script && styles.empty]}>{script || NO_SCRIPT}</Text>
+    </ScrollView>
   );
 }
 
@@ -105,6 +127,8 @@ export function VoiceoverTool({ project }: { project: Project }) {
   const reading = recording || phase === 'countdown';
   const stopping = phase === 'stopping';
   const script = project.script ?? '';
+  const beside = useContext(ScriptBeside);
+  const height = useWordsHeight();
 
   const detail = recording ? timecode(recordedUs) : phase === 'countdown' ? timecode(startUs) : (microphone ?? undefined);
   const footer =
@@ -159,9 +183,9 @@ export function VoiceoverTool({ project }: { project: Project }) {
         ) : (
           <Meter />
         ))}
-      {reading ? (
-        <ScrollView style={styles.words} contentContainerStyle={styles.readInside} accessibilityLabel="Script">
-          <Text style={[styles.read, !script && styles.empty]}>{script || 'No script. Say what you like while the video plays.'}</Text>
+      {reading && beside ? null : reading ? (
+        <ScrollView style={[styles.words, { height }]} contentContainerStyle={styles.readInside} accessibilityLabel="Script">
+          <Text style={[styles.read, !script && styles.empty]}>{script || NO_SCRIPT}</Text>
         </ScrollView>
       ) : (
         <Script script={script} locked={!!lock} onTyping={(on) => useVoiceover.setState({ typing: on })} />
@@ -175,12 +199,12 @@ export function VoiceoverTool({ project }: { project: Project }) {
 /** While the countdown and the take run nothing but the voiceover's panel can be touched, as a moved playhead or clip
  * would put the voice out of time; it shows 3, 2, 1 over the video, or with `quiet` only guards. While the script is
  * typed, a tap beside the panel closes the keyboard, which covers Record. */
-export function VoiceoverGuard({ quiet }: { quiet?: boolean }) {
+export function VoiceoverGuard({ quiet, over }: { quiet?: boolean; /** It lies over the video alone. */ over?: boolean }) {
   const phase = useVoiceover((s) => s.phase);
   const count = useVoiceover((s) => s.count);
-  const window = useWindowDimensions();
+  const window = useRoom();
   const panel = useEditor((s) => s.covered);
-  const covered = window.width > window.height ? SIDE_LANES : panel;
+  const covered = over ? 0 : window.width > window.height ? SIDE_LANES : panel;
   const typing = useVoiceover((s) => s.typing);
   if (typing) return <Pressable accessibilityLabel="Close the keyboard" onPress={Keyboard.dismiss} style={styles.guard} />;
   if (phase !== 'countdown' && phase !== 'recording' && phase !== 'stopping') return null;
@@ -200,19 +224,25 @@ export function VoiceoverGuard({ quiet }: { quiet?: boolean }) {
 }
 
 /** The take growing up to the playhead, over the lanes of the timeline, `pxPerSecond` wide per second. */
-export function RecordingClip({ playhead, bottom, pxPerSecond }: { playhead: number; bottom: number; pxPerSecond: number }) {
+export function RecordingClip({ playhead, bottom, pxPerSecond, strip }: { playhead: number; bottom: number; pxPerSecond: number; strip: boolean }) {
+  const { layout, insets } = useWhole();
+  /** Beside the edge with the controls and in a tall window the lanes reach the bottom, where the home indicator is. */
+  const clear = layout === 'phone' || strip ? bottom : Math.max(bottom, insets.bottom - 8);
   const on = useVoiceover((s) => s.phase === 'recording' || s.phase === 'stopping');
   const recordedUs = useMic((s) => s.level?.recordedUs ?? 0);
   if (!on) return null;
   const width = Math.max(4, Math.min(playhead, (recordedUs / 1e6) * pxPerSecond));
   return (
-    <View pointerEvents="none" style={[styles.take, { left: playhead - width, bottom: bottom + 8, width }]}>
+    <View pointerEvents="none" style={[styles.take, { left: playhead - width, bottom: clear + 8, width }]}>
       {width > 60 && <Text style={styles.takeLabel}>Voiceover</Text>}
     </View>
   );
 }
 
 const WORDS = 116;
+const LEAST_WORDS = 44;
+/** The head, the meter and Record around the script. */
+const AROUND_WORDS = 166;
 /** The lanes and the row with Play under the video with the phone held sideways, where the panel stands beside it. */
 const SIDE_LANES = 172;
 
@@ -224,7 +254,7 @@ const styles = StyleSheet.create({
   advice: { height: 18, flexDirection: 'row', alignItems: 'center', gap: 6 },
   adviceText: { flexShrink: 1, color: color.fg, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
   error: { minHeight: 30, flexDirection: 'row', alignItems: 'center', gap: 6 },
-  words: { height: WORDS, flexGrow: 0 },
+  words: { flexGrow: 0 },
   field: {
     ...field.box,
     paddingHorizontal: 12,
@@ -237,6 +267,9 @@ const styles = StyleSheet.create({
   },
   readInside: { paddingBottom: 24 },
   read: { color: color.fg, fontFamily: font.regular, fontSize: 19, lineHeight: 30 },
+  beside: { flex: 1 },
+  besideInside: { paddingVertical: 16 },
+  large: { color: color.fg, fontFamily: font.semibold, fontSize: 28, lineHeight: 36 },
   empty: { color: color.muted },
   note: { color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
   buttons: { flexDirection: 'row', gap: 8 },

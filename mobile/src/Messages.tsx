@@ -1,11 +1,12 @@
 import { usePathname } from 'expo-router';
 import { CircleAlert, Info, X } from 'lucide-react-native';
-import { useEffect } from 'react';
-import { Platform, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { useEffect, type ReactNode } from 'react';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { FullWindowOverlay } from 'react-native-screens';
 
 import { useEngine, type Offer } from './engine';
+import { OwnWindow, useSides, useWhole } from './layout';
 import { useKeyboardHeight } from './phone';
 import { color, font } from './theme';
 import type { Snapshot } from './types';
@@ -78,9 +79,6 @@ function useBottom(teamShown: boolean): number | null {
 
 /** The app's messages, over every screen and sheet: they go by themselves unless they tell of a state that lasts. */
 export function MessageHost({ teamShown = false }: { /** Home shows a team, whose screen then stands in the place of Style. */ teamShown?: boolean }) {
-  const insets = useSafeAreaInsets();
-  const { width } = useWindowDimensions();
-  const bottom = useBottom(teamShown);
   const error = useEngine((s) => s.error);
   const info = useEngine((s) => s.info);
   const offer = useEngine((s) => s.offer);
@@ -97,21 +95,38 @@ export function MessageHost({ teamShown = false }: { /** Home shows a team, whos
     return () => clearTimeout(timer);
   }, [info, offer, stays]);
   if (!error && !info) return null;
-  // Yoga measures a centred row by its own limit alone, so the limit is the room there is.
-  const maxWidth = Math.min(WIDEST, width - insets.left - insets.right - 2 * SIDE);
   const messages = (
-    <View pointerEvents="box-none" style={[styles.host, { ...(bottom === null ? { top: insets.top + 50 } : { bottom }), left: insets.left + SIDE, right: insets.right + SIDE }]}>
-      {error && <Message key={error} text={error} maxWidth={maxWidth} failed onClose={() => useEngine.setState({ error: null })} />}
-      {info && <Message key={info} text={info} maxWidth={maxWidth} offer={offer} onClose={forget} />}
-    </View>
+    <Messages teamShown={teamShown}>
+      {(maxWidth) => (
+        <>
+          {error && <Message key={error} text={error} maxWidth={maxWidth} failed onClose={() => useEngine.setState({ error: null })} />}
+          {info && <Message key={info} text={info} maxWidth={maxWidth} offer={offer} onClose={forget} />}
+        </>
+      )}
+    </Messages>
   );
   if (Platform.OS !== 'ios') return messages;
   return (
     <FullWindowOverlay unstable_accessibilityContainerViewIsModal={false}>
-      <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>
-        {messages}
-      </View>
+      <OwnWindow>{messages}</OwnWindow>
     </FullWindowOverlay>
+  );
+}
+
+/** Where messages stand in the window, and how wide one may be. */
+function Messages({ teamShown, children }: { teamShown: boolean; children: (maxWidth: number) => ReactNode }) {
+  const insets = useSafeAreaInsets();
+  const { width } = useWhole();
+  const sides = useSides();
+  const left = Math.max(insets.left, sides.left) + SIDE;
+  const right = Math.max(insets.right, sides.right) + SIDE;
+  const bottom = useBottom(teamShown);
+  // Yoga measures a centred row by its own limit alone, so the limit is the room there is.
+  const maxWidth = Math.min(WIDEST, width - left - right);
+  return (
+    <View pointerEvents="box-none" style={[styles.host, { ...(bottom === null ? { top: insets.top + 50 } : { bottom }), left, right }]}>
+      {children(maxWidth)}
+    </View>
   );
 }
 

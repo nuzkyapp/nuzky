@@ -93,6 +93,9 @@ type Tool = {
 
 const usePicked = (project: Project) => itemsOf(project, useEditor((s) => s.picked) ?? []);
 
+/** Whether `id` is a panel of the picked clips. */
+export const hasPickPanel = (id: string | null) => !!id && id in PANELS;
+
 /** The open panel of the picked clips. */
 export function PickPanel({ project, id }: { project: Project; id: string | null }) {
   const items = usePicked(project);
@@ -100,18 +103,10 @@ export function PickPanel({ project, id }: { project: Project; id: string | null
   return Open && items.length > 0 ? <Open project={project} items={items} /> : null;
 }
 
-/**
- * The clips picked with Select clips: how many and how long, and what can be done with all of them at once, in the clip
- * toolbar's order with Delete at its end. A setting shows when every picked clip has it, an action when any of them does.
- */
-export function PickToolbar({ project, active }: { project: Project; active: string | null }) {
+/** The picked clips, how long they are together, and what can be done with all of them at once. */
+export function usePickTools(project: Project, active: string | null) {
   const lock = useLock();
   const picked = useEditor((s) => s.picked);
-  const scroll = useRef<ScrollViewInstance>(null);
-  const view = useRef({ x: 0, tools: new Map<string, { x: number; width: number }>() });
-  const [room, setRoom] = useState(0);
-  const [labels, setLabels] = useState<Record<string, number>>({});
-  const more = useMore();
   useEditor((s) => s.clipboard);
   const items = usePicked(project);
   const ids = items.map((i) => i.clip.id);
@@ -152,19 +147,6 @@ export function PickToolbar({ project, active }: { project: Project; active: str
     { id: 'all', label: 'All on track', Icon: ListChecks, always: true, run: () => pickTracks(project, ids) },
   ];
   const shown = tools.filter((tool) => !!tool);
-  const natural = (id: string) => (labels[id] === undefined ? undefined : Math.max(TOOL, labels[id] + 2 * TOOL_PAD));
-  const fill = fillToolbar(
-    shown.map((tool) => natural(tool.id)),
-    room,
-  );
-  const reveal = () => {
-    const { x, tools } = view.current;
-    const at = active ? tools.get(active) : undefined;
-    if (!at || !room) return;
-    if (at.x < x - 1 || at.x + at.width > x + room + 1)
-      scroll.current?.scrollTo({ x: Math.floor((at.x + 1) / room) * room, animated: true });
-  };
-  useEffect(reveal, [active, room]);
   /** Opens a panel with one of the pictures it changes in the preview. */
   const openPicked = (id: string) => {
     showClips(items.filter(({ kind }) => kind !== 'audio').map(({ clip }) => clip));
@@ -186,18 +168,50 @@ export function PickToolbar({ project, active }: { project: Project; active: str
     Icon: Trash2,
     run: () => edit([{ type: 'deleteClips', clipIds: ids }]).then(() => useEditor.setState({ picked: [], panel: null })),
   };
-  const button = (tool: Tool, size = natural(tool.id)) => {
-    const { id, label, Icon, run, always } = tool;
-    const why = run ? (!always && lock) || tool.why || null : null;
-    const open = active === id;
-    const tint = tool === remove ? color.danger : open ? color.accent : color.fg;
+  const toolbar = [...shown, remove].map((tool) => ({
+    ...tool,
+    danger: tool === remove,
+    open: active === tool.id,
+    why: tool.run ? (!tool.always && lock) || tool.why || null : null,
+    press: () => press(tool),
+  }));
+  return { count, length, tools: toolbar.slice(0, -1), remove: toolbar[toolbar.length - 1] };
+}
+
+/**
+ * The clips picked with Select clips: how many and how long, and what can be done with all of them at once, in the clip
+ * toolbar's order with Delete at its end. A setting shows when every picked clip has it, an action when any of them does.
+ */
+export function PickToolbar({ project, active }: { project: Project; active: string | null }) {
+  const scroll = useRef<ScrollViewInstance>(null);
+  const view = useRef({ x: 0, tools: new Map<string, { x: number; width: number }>() });
+  const [room, setRoom] = useState(0);
+  const [labels, setLabels] = useState<Record<string, number>>({});
+  const more = useMore();
+  const { count, length, tools: shown, remove } = usePickTools(project, active);
+  const natural = (id: string) => (labels[id] === undefined ? undefined : Math.max(TOOL, labels[id] + 2 * TOOL_PAD));
+  const fill = fillToolbar(
+    shown.map((tool) => natural(tool.id)),
+    room,
+  );
+  const reveal = () => {
+    const { x, tools } = view.current;
+    const at = active ? tools.get(active) : undefined;
+    if (!at || !room) return;
+    if (at.x < x - 1 || at.x + at.width > x + room + 1)
+      scroll.current?.scrollTo({ x: Math.floor((at.x + 1) / room) * room, animated: true });
+  };
+  useEffect(reveal, [active, room]);
+  const button = (tool: (typeof shown)[number], size = natural(tool.id)) => {
+    const { id, label, Icon, why, open, danger } = tool;
+    const tint = danger ? color.danger : open ? color.accent : color.fg;
     return (
       <Pressable
         key={id}
         accessibilityRole="button"
         accessibilityState={{ selected: open, disabled: !!why }}
         accessibilityHint={why ?? undefined}
-        onPress={() => press(tool)}
+        onPress={tool.press}
         onLayout={(e) => {
           view.current.tools.set(id, e.nativeEvent.layout);
           if (open) reveal();

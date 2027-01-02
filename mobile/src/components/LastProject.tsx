@@ -1,15 +1,15 @@
 import { File } from 'expo-file-system';
 import { useFocusEffect } from 'expo-router';
 import { Ellipsis, FileX } from 'lucide-react-native';
-import { useCallback, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Animated, Image, PixelRatio, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { flipCrop, flipsOf } from '../../../src/lib/flip';
 import { transformAtPlayhead } from '../../../src/lib/keyframes';
 import { NO_CROP } from '../../../src/lib/presets';
 import { posterTime } from '../../../src/lib/time';
 import { call, startJob, waitJob } from '../engine';
+import { RAIL, contentOf, hasRail, leftPageOf, useWhole, type Whole } from '../layout';
 import { projectMenu } from '../library';
 import { FIXED_TEXT, LARGE_TEXT, color, font, time } from '../theme';
 import type { HomeProject, Project } from '../types';
@@ -65,13 +65,42 @@ function covering(area: Area, ratio: number, box: Box) {
   };
 }
 
+/** Beside the controls the picture also lies behind what stands under the name, whose place these shares of the height tell. */
+const BESIDE = { picture: 0.693, name: 0.566 };
+/** Half of a tall window is under the fold, which no button may lie on. */
+const OVER_FOLD = 24;
+/** Under what stands at the foot of a left page, between it and the name, and how tall it is in the system's usual text. */
+const FOOT = 41;
+const OVER_FOOT = 14;
+const FOOT_ROW = 60;
+
+/** How the last project lies on the window: the room of its picture, whether that is a page of its own, and how far the
+ * words stand from its sides. */
+function spaceOf(whole: Whole) {
+  const { width, height, insets, layout } = whole;
+  const page = leftPageOf(whole);
+  const { left } = contentOf(whole);
+  if (page) return { width: left + page.width, height, tallest: height, top: 0, page: true, left: left + 28, right: 28 };
+  const tallest = layout === 'stacked' ? height / 2 - OVER_FOLD - BELOW : height * (hasRail(layout) ? BESIDE.picture : TALLEST);
+  return { width, height, tallest, top: insets.top, page: false, ...(hasRail(layout) ? contentPad(whole) : { left: EDGE, right: EDGE }) };
+}
+
+/** How far Home's content stands from the window's sides where its controls have an edge. */
+export function contentPad({ side, insets }: Whole) {
+  const rail = Math.max(RAIL, insets[side]);
+  return side === 'left' ? { left: rail + 16, right: EDGE } : { left: EDGE, right: rail + 16 };
+}
+
+type Space = ReturnType<typeof spaceOf>;
+
 /** The box a picture fills across the screen: as tall as its shape asks, between a wide one's least and a tall one's most.
  * A wide one starts lower, so the camera's cutout does not cover a face. */
-function boxOf(area: Area, ratio: number, window: Box, top: number): Box & { top: number } {
-  const natural = (window.width * area.height) / (area.width * ratio);
-  const bottom = Math.round(Math.max(top + SHORTEST, Math.min(window.height * TALLEST, natural)));
+function boxOf(area: Area, ratio: number, { width, tallest, top, page }: Space): Box & { top: number } {
+  if (page) return { width, height: tallest, top: 0 };
+  const natural = (width * area.height) / (area.width * ratio);
+  const bottom = Math.round(Math.max(top + SHORTEST, Math.min(tallest, natural)));
   const start = Math.round(Math.max(0, Math.min(top - 16, bottom - natural)));
-  return { width: window.width, height: bottom - start, top: start };
+  return { width, height: bottom - start, top: start };
 }
 
 /** The `cover` it shows, or null for a frame, and what of the project it was drawn for. Without a `uri` only the part its
@@ -82,12 +111,12 @@ type Picture = { cover: HomeProject['cover'] | null; area: Area; drawnFor?: stri
 const pictures = new Map<string, Picture>();
 
 function usePicture(project: HomeProject) {
-  const window = useWindowDimensions();
-  const insets = useSafeAreaInsets();
+  const whole = useWhole();
+  const space = useMemo(() => spaceOf(whole), [whole]);
   const { path, width: pw, height: ph, durationUs } = project;
   const cover = project.cover ?? null;
   const ratio = cover ? (cover === 'cover_9x16' ? 9 / 16 : 16 / 9) : pw / ph;
-  const key = `${project.modifiedMs}:${window.width}x${window.height}`;
+  const key = `${project.modifiedMs}:${space.width}x${space.height}`;
   /** The picture of its card, when a file is gone and the frame itself could be black. */
   const still = project.missing && !cover ? project.poster : null;
   const wanted = durationUs > 0 && (!project.missing || !!project.poster);
@@ -104,7 +133,7 @@ function usePicture(project: HomeProject) {
         pictures.set(path, picture);
         redraw((n) => n + 1);
       };
-      const pixels = (area: Area) => covering(area, ratio, boxOf(area, ratio, window, insets.top)).width * PixelRatio.get();
+      const pixels = (area: Area) => covering(area, ratio, boxOf(area, ratio, space)).width * PixelRatio.get();
       const drawCover = async () => {
         job = await startJob('projectCover', { path, width: Math.round(pixels(WHOLE)) }).catch(() => undefined);
         if (!live) return stop();
@@ -138,7 +167,7 @@ function usePicture(project: HomeProject) {
         live = false;
         stop();
       };
-    }, [key, wanted, still, cover, ratio, path, pw, ph, durationUs, window, insets.top]),
+    }, [key, wanted, still, cover, ratio, path, pw, ph, durationUs, space]),
   );
   // The file is gone once the cache was cleared: the poster shows until it is drawn again.
   const onError = () => {
@@ -150,10 +179,11 @@ function usePicture(project: HomeProject) {
   const last = still ? undefined : pictures.get(path);
   const known = last?.cover === cover ? last : undefined;
   const area = known?.area ?? WHOLE;
-  const box = boxOf(area, ratio, window, insets.top);
+  const box = boxOf(area, ratio, space);
   const file = (uri: string | null | undefined) => (uri ? `file://${uri}` : undefined);
   return {
     wanted,
+    space,
     box,
     /** Under the picture until it has faded in. */
     poster: known || cover ? file(project.poster) : undefined,
@@ -164,7 +194,15 @@ function usePicture(project: HomeProject) {
 }
 
 /** How tall the last project's picture is until the projects are known. */
-export const useTallest = () => Math.round(useWindowDimensions().height * TALLEST) + BELOW;
+export function useTallest() {
+  const whole = useWhole();
+  const { tallest } = spaceOf(whole);
+  return hasRail(whole.layout) ? nameEnd(Math.round(tallest), whole) : Math.round(tallest) + BELOW;
+}
+
+/** How far down the name ends, under a picture `h` tall. */
+const nameEnd = (h: number, { layout, height }: Whole) =>
+  hasRail(layout) ? Math.max(h - Math.round(height * (BESIDE.picture - BESIDE.name)), Math.min(h + BELOW, Math.round(height * BESIDE.name))) : h + BELOW;
 
 /** The project opened or edited last, across the top of the screen from under the status bar, fading into the page. */
 export function LastProject({
@@ -173,6 +211,8 @@ export function LastProject({
   working,
   scrollY,
   switcher,
+  foot,
+  off,
   onNameTop,
   onOpen,
   onMore,
@@ -183,12 +223,18 @@ export function LastProject({
   scrollY: Animated.Value;
   /** What stands at the top left, over the picture. */
   switcher?: ReactNode;
+  /** What stands under the name where the project has a page of its own. */
+  foot?: ReactNode;
+  /** It waits while other projects are chosen. */
+  off?: boolean;
   onNameTop: (y: number) => void;
   onOpen: () => void;
-  onMore: () => void;
+  /** Opens the menu of Home, where that has no other place. */
+  onMore?: () => void;
 }) {
-  const insets = useSafeAreaInsets();
-  const { wanted, box, poster, uri, style, onError } = usePicture(project);
+  const whole = useWhole();
+  const { insets, layout, side } = whole;
+  const { wanted, space, box, poster, uri, style, onError } = usePicture(project);
   const large = useWindowDimensions().fontScale >= LARGE_TEXT;
   const stacked = large && !working;
   const grows = large ? LARGE_TEXT : FIXED_TEXT;
@@ -200,14 +246,33 @@ export function LastProject({
     Animated.timing(seen, { toValue: 1, duration: 250, useNativeDriver: true }).start();
   };
   const h = box.top + box.height;
+  const { page } = space;
+  /** On a page of its own it stays while the projects beside it scroll. */
+  const [stays] = useState(() => new Animated.Value(page ? 1 : 0));
+  useLayoutEffect(() => {
+    const hold = () => stays.setValue(page ? 1 : 0);
+    hold();
+    // The same commit writes the style it knew before the list was scrolled over the native one.
+    const again = requestAnimationFrame(hold);
+    return () => cancelAnimationFrame(again);
+  }, [stays, page, whole]);
+  const [held] = useState(() => Animated.multiply(scrollY, stays));
+  const total = page ? space.height : wanted ? nameEnd(h, whole) : insets.top + (stacked ? 250 : 140);
+  const [footRow, setFootRow] = useState(FOOT_ROW);
+  const nameOver = page ? FOOT + (foot ? footRow + OVER_FOOT : 0) : 0;
+  /** How far the picture's end lies under the name's. */
+  const under = page ? 0 : total - h;
   const pulled = [
-    { translateY: scrollY.interpolate({ inputRange: [-h, 0], outputRange: [-h / 2, 0], extrapolate: 'clamp' }) },
-    { scale: scrollY.interpolate({ inputRange: [-h, 0], outputRange: [2, 1], extrapolate: 'clamp' }) },
+    { translateY: scrollY.interpolate({ inputRange: [-h, 0], outputRange: [page ? 0 : -h / 2, 0], extrapolate: 'clamp' }) },
+    { scale: scrollY.interpolate({ inputRange: [-h, 0], outputRange: [page ? 1 : 2, 1], extrapolate: 'clamp' }) },
   ];
-  const atScreenTop = scrollY.interpolate({ inputRange: [-h, 0], outputRange: [-h, 0], extrapolate: 'clamp' });
+  const atScreenTop = scrollY.interpolate({ inputRange: [-h, 0], outputRange: [page ? 0 : -h, 0], extrapolate: 'clamp' });
   const length = project.durationUs > 0 ? time(project.durationUs) : 'Empty';
   return (
-    <View style={styles.whole}>
+    <Animated.View
+      pointerEvents={off ? 'none' : 'box-none'}
+      accessibilityElementsHidden={off}
+      style={[styles.whole, page ? [styles.page, { width: space.width }] : { marginLeft: -space.left, marginRight: -space.right }, layout === 'stacked' && styles.overFold, off && styles.off, { transform: [{ translateY: held }] }]}>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={`Continue ${project.name}`}
@@ -216,7 +281,7 @@ export function LastProject({
         onAccessibilityAction={() => projectMenu(project)}
         onPress={onOpen}
         onLongPress={() => projectMenu(project)}
-        style={{ height: wanted ? h + BELOW : insets.top + (stacked ? 250 : 140) }}>
+        style={{ height: total }}>
         {({ pressed }) => (
           <>
             {wanted && (
@@ -229,8 +294,14 @@ export function LastProject({
               </Animated.View>
             )}
             {wanted && <Animated.View pointerEvents="none" style={[styles.top, { height: insets.top + 48, transform: [{ translateY: atScreenTop }] }]} />}
-            {wanted && <View pointerEvents="none" style={[styles.fade, { top: h - (stacked ? 220 : 130), bottom: BELOW }]} />}
-            <View onLayout={(e) => onNameTop(e.nativeEvent.layout.y)} style={[styles.info, stacked && styles.stacked]}>
+            {wanted && hasRail(layout) && !page && <View pointerEvents="none" style={[styles.shade, side === 'left' ? styles.shadeLeft : styles.shadeRight, { height: h }]} />}
+            {wanted && (
+              <View
+                pointerEvents="none"
+                style={[styles.fade, { top: h - (page ? h / 2 : under < 0 ? h * 0.6 : stacked ? 220 : 130), bottom: under }]}
+              />
+            )}
+            <View onLayout={(e) => onNameTop(e.nativeEvent.layout.y)} style={[styles.info, { left: space.left, right: space.right, bottom: nameOver }, stacked && styles.stacked]}>
               <View style={!stacked && styles.text}>
                 <Text numberOfLines={2} maxFontSizeMultiplier={grows} style={styles.name}>
                   {project.name}
@@ -259,15 +330,33 @@ export function LastProject({
           </>
         )}
       </Pressable>
-      {working && <StopWork />}
-      {switcher && <View pointerEvents="box-none" style={[styles.switcher, { top: insets.top + 4 }]}>{switcher}</View>}
-      <GlassButton Icon={Ellipsis} label="More" onPress={onMore} style={[styles.more, { top: insets.top + 4 }]} />
-    </View>
+      {working && (
+        <View pointerEvents="box-none" style={[styles.stop, { right: space.right - EDGE, bottom: nameOver }]}>
+          <StopWork />
+        </View>
+      )}
+      {switcher && (
+        <View pointerEvents="box-none" style={[styles.switcher, { left: space.left, right: space.right + 56, top: insets.top + (hasRail(layout) ? 20 : 4) }]}>
+          {switcher}
+        </View>
+      )}
+      {foot && page && <View onLayout={(e) => setFootRow(e.nativeEvent.layout.height)} style={[styles.foot, { left: space.left, right: space.right }]}>{foot}</View>}
+      {onMore && <GlassButton Icon={Ellipsis} label="More" onPress={onMore} style={[styles.more, { right: space.right, top: insets.top + (hasRail(layout) ? 20 : 4) }]} />}
+    </Animated.View>
   );
 }
 
 const styles = StyleSheet.create({
-  whole: { marginHorizontal: -EDGE, marginBottom: 8 },
+  whole: { marginBottom: 8 },
+  page: { position: 'absolute', left: 0, top: 0, marginBottom: 0 },
+  /** What stands under the name starts under the fold. */
+  overFold: { marginBottom: 28 },
+  off: { opacity: 0.4 },
+  stop: { position: 'absolute', width: 44 + EDGE, height: 44 },
+  foot: { position: 'absolute', bottom: FOOT },
+  shade: { position: 'absolute', top: 0, width: RAIL + 52 },
+  shadeLeft: { left: 0, backgroundImage: 'linear-gradient(90deg, #00000080 0%, #00000000 100%)' },
+  shadeRight: { right: 0, backgroundImage: 'linear-gradient(270deg, #00000080 0%, #00000000 100%)' },
   picture: { position: 'absolute', top: 0, left: 0, right: 0 },
   frame: { position: 'absolute', left: 0, overflow: 'hidden' },
   image: { position: 'absolute' },
@@ -286,7 +375,7 @@ const styles = StyleSheet.create({
     right: 0,
     backgroundImage: `linear-gradient(180deg, ${color.bg}00 0%, ${color.bg}b0 55%, ${color.bg} 100%)`,
   },
-  info: { position: 'absolute', left: EDGE, right: EDGE, bottom: 0, flexDirection: 'row', alignItems: 'flex-end', gap: 16 },
+  info: { position: 'absolute', flexDirection: 'row', alignItems: 'flex-end', gap: 16 },
   stacked: { flexDirection: 'column', alignItems: 'stretch', gap: 12 },
   text: { flex: 1 },
   name: { color: color.fg, fontFamily: font.bold, fontSize: 28, lineHeight: 32, letterSpacing: -0.7 },
@@ -296,6 +385,6 @@ const styles = StyleSheet.create({
   continueLabel: { color: '#000', fontFamily: font.semibold, fontSize: 16 },
   pressed: { opacity: 0.7 },
   stopRoom: { width: 44 },
-  more: { position: 'absolute', right: EDGE },
-  switcher: { position: 'absolute', left: EDGE, right: EDGE + 56, flexDirection: 'row' },
+  more: { position: 'absolute' },
+  switcher: { position: 'absolute', flexDirection: 'row' },
 });

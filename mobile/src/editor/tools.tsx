@@ -333,6 +333,29 @@ const ORDER = [
 ];
 const rank = (tool: ItemTool) => ORDER.indexOf(tool.id);
 
+/** The tools a selected item has, in the toolbar's order, and Delete apart. */
+export function toolsOf(item: Item, project: Project) {
+  const fits = ITEM_TOOLS.filter((tool) => (tool.kinds?.includes(item.kind) ?? true) && (tool.when?.(item, project) ?? true));
+  return {
+    tools: fits.filter((t) => t.id !== 'delete').sort((a, b) => rank(a) - rank(b)),
+    remove: fits.find((t) => t.id === 'delete'),
+  };
+}
+
+/** Opens the tool's panel or closes it, or has it act, or says why it cannot. */
+export function pressTool(tool: ItemTool, item: Item, project: Project, active: string | null, why: string | null) {
+  if (tool.Panel) return openPanel(active === tool.id ? null : tool.id);
+  if (why) return sayWhy(why);
+  tool.run?.(item, project).catch((e) => useEngine.setState({ error: message(e) }));
+}
+
+/** Whether what the tool switches is on, and why it cannot act now. */
+export function useToolState(tool: ItemTool, item: Item, project: Project, lock: string | null) {
+  const on = tool.useOn?.(item, project) ?? false;
+  const blocked = tool.useWhy?.(item, project) ?? null;
+  return { on, why: (!tool.Panel && !tool.always && lock) || blocked };
+}
+
 /** How wide each tool of a toolbar is, so that a page of whole ones fills it, where the pages start and the room after the
  * last tool, which never has a page for itself. Null while all fit. */
 export function fillToolbar(widths: (number | undefined)[], room: number) {
@@ -360,9 +383,7 @@ export function ItemToolbar({ item, project, active }: { item: Item; project: Pr
   const [room, setRoom] = useState(0);
   const [labels, setLabels] = useState<Record<string, number>>({});
   const more = useMore();
-  const fits = ITEM_TOOLS.filter((tool) => (tool.kinds?.includes(item.kind) ?? true) && (tool.when?.(item, project) ?? true));
-  const tools = fits.filter((t) => t.id !== 'delete').sort((a, b) => rank(a) - rank(b));
-  const remove = fits.find((t) => t.id === 'delete');
+  const { tools, remove } = toolsOf(item, project);
   const toolWidth = Math.max(52, (width - 2 * EDGE - BACK - 2) / 6);
   const natural = (id: string) => (labels[id] === undefined ? undefined : Math.max(toolWidth, labels[id] + 2 * TOOL_PAD));
   const fill = fillToolbar(
@@ -381,11 +402,6 @@ export function ItemToolbar({ item, project, active }: { item: Item; project: Pr
       scroll.current?.scrollTo({ x: Math.floor((at.x + 1) / width) * width, animated: true });
   };
   useEffect(reveal, [active]);
-  const press = (tool: ItemTool, why: string | null) => {
-    if (tool.Panel) return openPanel(active === tool.id ? null : tool.id);
-    if (why) return sayWhy(why);
-    tool.run?.(item, project).catch((e) => useEngine.setState({ error: message(e) }));
-  };
   const button = (tool: ItemTool, size?: number) => (
     <ToolButton
       tool={tool}
@@ -396,7 +412,7 @@ export function ItemToolbar({ item, project, active }: { item: Item; project: Pr
       width={toolWidth}
       size={size}
       onMeasure={measure(tool.id)}
-      onPress={(why) => press(tool, why)}
+      onPress={(why) => pressTool(tool, item, project, active, why)}
     />
   );
   return (
@@ -466,9 +482,7 @@ function ToolButton({
   onMeasure: (contentWidth: number) => void;
   onPress: (why: string | null) => void;
 }) {
-  const on = tool.useOn?.(item, project) ?? false;
-  const blocked = tool.useWhy?.(item, project) ?? null;
-  const why = (!tool.Panel && !tool.always && lock) || blocked;
+  const { on, why } = useToolState(tool, item, project, lock);
   const tint = tool.danger ? color.danger : open ? color.accent : color.fg;
   return (
     <Pressable

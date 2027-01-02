@@ -18,7 +18,6 @@ import {
   StyleSheet,
   Text,
   View,
-  useWindowDimensions,
   type LayoutChangeEvent,
   type StyleProp,
   type ViewStyle,
@@ -30,13 +29,14 @@ import { promptNumber } from '../ActionSheet';
 import { pickColor } from '../ColorPicker';
 import { toHex } from '../colors';
 import { useEngine } from '../engine';
+import { useRoom } from '../layout';
 import { sayWhy } from '../Messages';
 import { Glass } from '../Glass';
 import { useKeyboardHeight } from '../phone';
 import { FIXED_TEXT, choice, color, field, font, liquidGlass, timecode } from '../theme';
 import { WholeRow } from '../WholeRow';
 import { Slider } from './panels/Slider';
-import { coverBottom, openPanel, useEditorWidth } from './state';
+import { coverBottom, openPanel, useEditorWidth, usePanelSlot } from './state';
 
 /** The playhead's time, which changes every frame, on its own so the screen around it does not redraw. */
 export function Timecode() {
@@ -63,12 +63,29 @@ export const usePanelEdge = () => useContext(PanelEdge);
 
 /** A tool's panel: floating glass on iOS 26, a solid sheet elsewhere. It takes the dock's place, or with `above` sits
  * over the selected item's toolbar. With the phone held sideways it stands beside the preview, and what is under its head
- * scrolls where that is taller than the screen. */
+ * scrolls where that is taller than the screen, as it does in a slot, which the panel fills. */
 export function PanelFrame({ children, above, gap = above ? 8 : 10 }: { children: ReactNode; gap?: number; above?: boolean }) {
   const insets = useSafeAreaInsets();
   const width = useEditorWidth();
-  const window = useWindowDimensions();
+  const window = useRoom();
+  const slot = usePanelSlot();
   const [head, ...rest] = Children.toArray(children);
+  if (slot)
+    return (
+      <PanelEdge value={DOCK_EDGE}>
+        <PanelGlass>
+          <View style={styles.slotHead}>{head}</View>
+          <ScrollView
+            alwaysBounceVertical={false}
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}
+            style={styles.slotBody}
+            contentContainerStyle={[styles.slotContent, { gap }]}>
+            {rest}
+          </ScrollView>
+        </PanelGlass>
+      </PanelEdge>
+    );
   const low = !above && window.width > window.height;
   const inside = (
     <View style={[above ? styles.content : styles.dockContent, { gap }, liquidGlass && { width: width - 24 }]}>
@@ -110,6 +127,16 @@ export function PanelFrame({ children, above, gap = above ? 8 : 10 }: { children
     <View style={[styles.solid, !above && { paddingBottom: insets.bottom }]} onLayout={above ? undefined : coverBottom(0)}>
       {content}
     </View>
+  );
+}
+
+/** The glass of a panel that fills its slot. */
+export function PanelGlass({ tint = PANEL_TINT, children }: { tint?: string; children: ReactNode }) {
+  const slot = usePanelSlot();
+  return (
+    <Glass radius={28} tint={tint} shadow={PANEL_SHADOW} fill style={styles.above}>
+      <View style={[slot, styles.slot]}>{children}</View>
+    </Glass>
   );
 }
 
@@ -178,7 +205,7 @@ export function PanelTabs<T extends string>({
   style?: StyleProp<ViewStyle>;
 }) {
   const [width, setWidth] = useState(0);
-  const { fontScale } = useWindowDimensions();
+  const { fontScale } = useRoom();
   const scale = LETTER * Math.min(fontScale, FIXED_TEXT);
   const letters = tabs.map((tab) => tab.label.length * scale);
   const room = width - 2 * TAB_GAP - (tabs.length - 1) * TAB_GAP - tabs.length * 2 * TAB_PAD;
@@ -646,8 +673,9 @@ export function SliderChoice({ sliders }: { sliders: ComponentProps<typeof Slide
 /** What a panel shows under its tabs. It scrolls on a screen where `rest`, the height of the preview and of the panel's
  * other parts, leaves too little room for it. */
 export function PanelBody({ rest, children }: { rest: number; children: ReactNode }) {
-  const { height } = useWindowDimensions();
+  const { height } = useRoom();
   const edge = usePanelEdge();
+  if (usePanelSlot()) return <View style={styles.panelBodyContent}>{children}</View>;
   return (
     <ScrollView
       bounces={false}
@@ -665,8 +693,10 @@ export function PanelBody({ rest, children }: { rest: number; children: ReactNod
  * sits right on it.
  */
 export function KeyboardRoom() {
-  const { height } = useWindowDimensions();
-  const keyboard = useKeyboardHeight();
+  const { height } = useRoom();
+  const slot = usePanelSlot();
+  const shown = useKeyboardHeight();
+  const keyboard = slot ? 0 : shown;
   const ref = useRef<ComponentRef<typeof View>>(null);
   const [below, setBelow] = useState<number | null>(null);
   useEffect(() => {
@@ -696,6 +726,10 @@ const styles = StyleSheet.create({
   hundredths: { color: color.muted },
   floating: { position: 'absolute', left: 12, right: 12 },
   above: { width: '100%' },
+  slot: { borderRadius: 28, overflow: 'hidden' },
+  slotHead: { paddingTop: 12, paddingHorizontal: DOCK_EDGE, paddingBottom: 8 },
+  slotBody: { flex: 1 },
+  slotContent: { paddingTop: 2, paddingHorizontal: DOCK_EDGE, paddingBottom: 14 },
   low: { flexGrow: 0, marginHorizontal: -DOCK_EDGE },
   lowContent: { paddingHorizontal: DOCK_EDGE },
   solid: { backgroundColor: color.panel, borderTopColor: color.hairline, borderTopWidth: 1 },

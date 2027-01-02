@@ -23,7 +23,7 @@ import type { Project } from '../../types';
 import { Toggle } from '../../ui';
 import { PanelFrame, PanelHead } from '../parts';
 import { changeSong, heardSongs, useMissingSongs } from '../songs';
-import { openPanel, openTranscript, projectDuration, select, useEditorWidth, useLock } from '../state';
+import { openPanel, openTranscript, projectDuration, select, useEditor, useEditorWidth, useLock } from '../state';
 
 type Action = { label: string; name: string; main?: boolean; why?: string | null; run: () => void };
 
@@ -32,6 +32,12 @@ const SPEECH = {
   transcribe: { label: 'Transcribe', name: 'Transcribe the timeline', main: true },
   cleanUp: { label: 'Clean up', name: 'Clean up speech', main: true },
 };
+
+/** Opens a panel of the whole video, also from beside a selected clip, whose own tools would stand in its way. */
+function openTool(panel: string) {
+  select(null);
+  openPanel(panel);
+}
 
 /**
  * The steps of a finished video, each as the project is now, with one button that opens the place it is done in. They only
@@ -50,12 +56,14 @@ export function StatusTool({ project }: { project: Project }) {
   const [silent] = useMemo(() => heardSongs(project, songs), [project, songs]);
   const covers = coversOf(project);
   const drawNextMove = useDrawsNext();
+  /** It also stands where a panel would be while none is open, and then there is nothing to close. */
+  const stands = useEditor((s) => s.panel !== 'project');
   const durationUs = projectDuration(project);
   /** Beside the video with the phone held sideways a second button would leave a song's name no room. */
   const narrow = useEditorWidth() < 340;
   return (
     <PanelFrame gap={6}>
-      <PanelHead title="Project" detail={`${time(durationUs)} · ${project.canvas.fps} fps`} />
+      <PanelHead done={!stands} title="Project" detail={`${time(durationUs)} · ${project.canvas.fps} fps`} />
       {waiting.length > 0 && (
         <Step
           Icon={Clapperboard}
@@ -79,8 +87,8 @@ export function StatusTool({ project }: { project: Project }) {
         detail={captions.count ? [counted(captions.count, 'caption'), captions.style].filter(Boolean).join(' · ') : 'None'}
         actions={[
           captions.count
-            ? { label: 'Edit', name: 'Edit captions', run: () => openPanel('captions') }
-            : { label: 'Add', name: 'Add captions', run: () => openPanel('captions') },
+            ? { label: 'Edit', name: 'Edit captions', run: () => openTool('captions') }
+            : { label: 'Add', name: 'Add captions', run: () => openTool('captions') },
         ]}
       />
       <Step
@@ -96,7 +104,7 @@ export function StatusTool({ project }: { project: Project }) {
                   label: 'Suggest',
                   name: 'Suggest zooms',
                   why: transcribed(view) ? null : 'Transcribe the timeline first.',
-                  run: () => openPanel('zoom'),
+                  run: () => openTool('zoom'),
                 },
               ]
         }
