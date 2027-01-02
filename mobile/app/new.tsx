@@ -11,7 +11,7 @@ import { probe } from '../src/editor/panels/Media';
 import { createProject, leaveWork, message, useEngine } from '../src/engine';
 import { inShownTeam } from '../src/teams';
 import { Import, Stopped, type Progress } from '../src/importMedia';
-import { Region, leftPageOf, rightPage, useRoom, useWhole } from '../src/layout';
+import { Region, libraryOf, useRoom, useWhole } from '../src/layout';
 import { discardProject, joinShownCollection } from '../src/library';
 import { LARGE_TEXT, color, font, time } from '../src/theme';
 import { Button, GlassButton, NavBar, Segmented } from '../src/ui';
@@ -42,7 +42,9 @@ export default function NewProject() {
   const { width } = useRoom();
   /** The library's page; what is picked from it then fills the right one. */
   const whole = useWhole();
-  const page = leftPageOf(whole);
+  const beside = libraryOf(whole);
+  const page = beside?.page ?? null;
+  const lying = whole.layout === 'sideways';
   const [filter, setFilter] = useState<(typeof FILTERS)[number]>('All');
   const [chosen, setChosen] = useState<Pick[]>([]);
   const [format, setFormat] = useState<string>('9:16');
@@ -145,7 +147,7 @@ export default function NewProject() {
   const length = time(lengthOf(chosen));
   const count = chosen.length === 1 ? '1 clip' : `${chosen.length} clips`;
   return (
-    <View style={[styles.screen, { paddingTop: insets.top }, page && rightPage(whole)]}>
+    <View style={[styles.screen, { paddingTop: insets.top }, beside?.rest]}>
       <NavBar
         left={<GlassButton Icon={X} label="Close" onPress={() => router.back()} />}
         title="New project"
@@ -158,7 +160,7 @@ export default function NewProject() {
             </>
           ) : undefined
         }
-        style={page && styles.barBeside}
+        style={page && [styles.barBeside, lying && styles.barLying]}
       />
       {chosen.length === 0 && (
         <Pressable accessibilityRole="button" disabled={busy} onPress={() => router.replace('/templates')} style={[styles.template, page && styles.templateBeside]}>
@@ -168,7 +170,7 @@ export default function NewProject() {
       )}
       <Region frame={page}>
         {sees && (
-          <View style={[styles.filterWrap, page && styles.filterBeside]}>
+          <View style={[styles.filterWrap, page && styles.filterBeside, lying && styles.filterLying]}>
             <Segmented
               label="Show"
               fill
@@ -190,7 +192,7 @@ export default function NewProject() {
           alone={!!page}
         />
       </Region>
-      <View style={[styles.panel, { paddingBottom: Math.max(insets.bottom, 20) }, page && styles.panelBeside]}>
+      <View style={[styles.panel, { paddingBottom: Math.max(insets.bottom, 20) }, page && styles.panelBeside, lying && { paddingBottom: insets.bottom }]}>
         {page && chosen.length > 0 && (
           <View style={styles.summary}>
             <Text style={styles.order}>{chosen.length === 1 ? count : `${count} in this order`}</Text>
@@ -253,7 +255,7 @@ export default function NewProject() {
           </View>
         )}
         {page && chosen.length === 0 && <View style={styles.flex} />}
-        <View style={[styles.formatRow, page && styles.formatBeside]}>
+        <View style={[styles.formatRow, page && styles.formatBeside, lying && styles.formatLying]}>
           <Text style={styles.formatLabel}>Format</Text>
           <Segmented
             label="Format"
@@ -277,7 +279,7 @@ export default function NewProject() {
         {progress ? (
           <ImportProgress progress={progress} onCancel={() => files.running?.stop()} />
         ) : (
-          <Button height={page ? 56 : 52} label={creating ? 'Creating…' : picking ? 'Getting them…' : 'Create project'} disabled={busy} onPress={create} />
+          <Button height={page && !lying ? 56 : 52} label={creating ? 'Creating…' : picking ? 'Getting them…' : 'Create project'} disabled={busy} onPress={create} />
         )}
       </View>
     </View>
@@ -317,8 +319,10 @@ const styles = StyleSheet.create({
     gap: 16,
   },
   barBeside: { minHeight: 44, marginTop: 4, paddingHorizontal: 0 },
+  barLying: { minHeight: 52, marginTop: 0 },
   templateBeside: { marginHorizontal: 0, marginTop: 8, marginBottom: 0 },
   filterBeside: { paddingTop: 22, paddingHorizontal: 28, paddingBottom: 18 },
+  filterLying: { paddingTop: 12, paddingHorizontal: 8, paddingBottom: 12 },
   panelBeside: { flex: 1, backgroundColor: 'transparent', borderTopWidth: 0, paddingTop: 1, paddingHorizontal: 0, paddingBottom: 41 },
   summary: { flexDirection: 'row', justifyContent: 'space-between', gap: 12, paddingHorizontal: 6, marginBottom: -4 },
   order: { flexShrink: 1, color: color.muted, fontFamily: font.regular, fontSize: 14, lineHeight: 20, ...tabular },
@@ -354,6 +358,7 @@ const styles = StyleSheet.create({
   totalCount: { color: color.muted, fontFamily: font.medium, fontSize: 12, ...tabular },
   formatRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   formatBeside: { paddingLeft: 6 },
+  formatLying: { flexDirection: 'column', alignItems: 'stretch', paddingLeft: 0 },
   formatLabel: { color: color.fg, fontFamily: font.medium, fontSize: 15 },
   formats: { borderRadius: 16 },
   formatSegment: { borderRadius: 13 },

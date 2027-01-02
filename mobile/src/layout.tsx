@@ -143,6 +143,20 @@ export function rightPage(whole: Whole) {
   return { paddingTop: 14, paddingLeft: Math.round(whole.width / 2) + 17, paddingRight: whole.width - left - width + 8 };
 }
 
+/** How much of a page lying down the library has, and the room between it and what is picked. */
+const LIBRARY = 0.458;
+const PICKED_FROM = 16;
+
+/** Where the library stands while what is picked from it has the rest of the screen, and the sides of that rest: on the left
+ * page of two, or at the left of one lying down. Null where they stand under one another. */
+export function libraryOf(whole: Whole) {
+  const page = leftPageOf(whole);
+  if (page) return { page, rest: rightPage(whole) };
+  if (whole.layout !== 'sideways') return null;
+  const width = Math.round(contentOf(whole).width * LIBRARY);
+  return { page: { left: 0, top: 0, width, height: whole.height }, rest: { paddingLeft: width + PICKED_FROM, paddingRight: 14 } };
+}
+
 /** How far the window reaches past the `Region` around, for what covers the whole screen from inside it. */
 export function useSpill() {
   const whole = useWhole();

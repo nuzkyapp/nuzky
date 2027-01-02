@@ -14,7 +14,7 @@ import { changeSong, heardSongs, useMissingSongs } from '../src/editor/songs';
 import { select, useLock } from '../src/editor/state';
 import { edit, fail, leaveWork, result, seek, useEngine } from '../src/engine';
 import { Import, Stopped, type Progress } from '../src/importMedia';
-import { Region, leftPageOf, rightPage, useRoom, useWhole } from '../src/layout';
+import { Region, libraryOf, useRoom, useWhole } from '../src/layout';
 import { discardProject, joinShownCollection } from '../src/library';
 import { say, sayWhy } from '../src/Messages';
 import { teams } from '../src/teams';
@@ -43,9 +43,11 @@ export default function FillShots() {
   const router = useRouter();
   /** The library's page; the shots then have the right one. */
   const whole = useWhole();
-  const page = leftPageOf(whole);
+  const split = libraryOf(whole);
+  const page = split?.page ?? null;
+  const lying = whole.layout === 'sideways';
   const room = useRoom().width;
-  const width = page ? room - page.left - page.width - insets.right + 15 : room;
+  const width = split ? room - split.rest.paddingLeft - split.rest.paddingRight + 40 : room;
   const params = useLocalSearchParams<{ template?: string; team?: string; clip?: string }>();
   const project = useEngine((s) => s.snapshot?.project);
   const lock = useLock();
@@ -265,10 +267,10 @@ export default function FillShots() {
   const reason = !params.template && lock ? lock : null;
   const nothing = filled === 0 ? 'Choose a video or photo first.' : null;
   const [song] = songs;
-  const beside = width >= 360;
+  const beside = lying || width >= 360;
   const tile = Math.floor((width - 40 - (ACROSS - 1) * GAP) / (!page && shots && shots.length > ACROSS ? ACROSS + 0.35 : ACROSS));
   return (
-    <View style={[styles.screen, { paddingTop: insets.top }, page && rightPage(whole)]}>
+    <View style={[styles.screen, { paddingTop: insets.top }, split?.rest]}>
       <NavBar
         left={<GlassButton Icon={X} label="Close" onPress={() => router.back()} />}
         title={title}
@@ -281,7 +283,7 @@ export default function FillShots() {
             </>
           ) : undefined
         }
-        style={[styles.bar, page && styles.barBeside]}
+        style={[styles.bar, page && styles.barBeside, lying && styles.barLying]}
       />
       <Region frame={page}>
       <LibraryGrid
@@ -295,7 +297,7 @@ export default function FillShots() {
         alone={!!page}
       />
       </Region>
-      <View style={[styles.panel, { paddingBottom: Math.max(insets.bottom, 20) }, page && styles.panelBeside]}>
+      <View style={[styles.panel, { paddingBottom: Math.max(insets.bottom, 20) }, page && styles.panelBeside, lying && { paddingBottom: insets.bottom }]}>
         {!shots ? (
           <ActivityIndicator accessibilityLabel="Opening the template" color={color.muted} style={styles.opening} />
         ) : shots.length === 0 ? (
@@ -403,6 +405,7 @@ const styles = StyleSheet.create({
     gap: 16,
   },
   barBeside: { minHeight: 44, paddingHorizontal: 0 },
+  barLying: { minHeight: 52, paddingBottom: 0 },
   panelBeside: { flex: 1, justifyContent: 'space-between', backgroundColor: 'transparent', borderTopWidth: 0, paddingTop: 6, paddingHorizontal: 0, paddingBottom: 41 },
   flex: { flex: 1 },
   shotsBeside: { flexDirection: 'row', flexWrap: 'wrap', paddingHorizontal: 0, rowGap: 14 },
