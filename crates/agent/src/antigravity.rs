@@ -408,6 +408,7 @@ mod tests {
             effort: None,
             prompt: Message::default(),
             cwd: "/run/user/1000/nuzky-agent".into(),
+            chats: Default::default(),
             mcp: McpServer {
                 command: "/opt/Nuzky app".into(),
                 args: vec!["mcp".into(), "--project".into(), "/home/u/a: \"b\".nuzky".into()],
