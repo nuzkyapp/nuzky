@@ -12,7 +12,7 @@ import { createProject, leaveWork, message, useEngine } from '../src/engine';
 import { inShownTeam } from '../src/teams';
 import { Import, Stopped, type Progress } from '../src/importMedia';
 import { discardProject, joinShownCollection } from '../src/library';
-import { color, font, time } from '../src/theme';
+import { FIXED_TEXT, color, font, time } from '../src/theme';
 import { Button, GlassButton, NavBar, Segmented } from '../src/ui';
 
 const FORMATS = [
@@ -35,7 +35,7 @@ const NO_FILES = () => ({ running: null as Import | null, waiting: [] as Import[
 export default function NewProject() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const { width } = useWindowDimensions();
+  const { width, fontScale } = useWindowDimensions();
   const [filter, setFilter] = useState<(typeof FILTERS)[number]>('All');
   const [chosen, setChosen] = useState<Pick[]>([]);
   const [format, setFormat] = useState<string>('9:16');
@@ -48,7 +48,7 @@ export default function NewProject() {
   const files = useRef(NO_FILES()).current;
   const strip = useRef<ComponentRef<typeof ScrollView>>(null);
   const stripWidth = useRef(0);
-  const narrow = width < 390;
+  const narrow = width < 390 || fontScale > 1;
   const busy = creating || picking || progress !== null;
 
   useEffect(() => {
@@ -209,7 +209,7 @@ export default function NewProject() {
           </View>
         )}
         <View style={styles.formatRow}>
-          <Text style={styles.formatLabel}>Format</Text>
+          <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.formatLabel}>Format</Text>
           <Segmented
             label="Format"
             value={format}
