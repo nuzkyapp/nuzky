@@ -290,9 +290,10 @@ export default function Home() {
           </View>
         ))}
       </Animated.ScrollView>
-      <Animated.View key={led ? 'fading' : 'solid'} pointerEvents="none" style={[styles.statusBar, { height: insets.top, opacity: underBar }]} />
+      <Animated.View key={led ? 'fading' : 'solid'} pointerEvents="none" style={[styles.statusBar, { height: insets.top, left: leftPage ? leftPage.left + leftPage.width : 0, opacity: underBar }]} />
       {selecting ? (
-        <View style={[styles.actions, { left: pad.left, right: pad.right, bottom: floats }]}>
+        // Android keeps the size a label was fitted to while the window changed, so the buttons start anew in another layout.
+        <View key={layout} style={[styles.actions, { left: pad.left, right: pad.right, bottom: floats }]}>
           <Act Icon={FolderInput} label="Move" projects={chosen} run={moveToCollection} />
           <Act Icon={Trash2} label="Move to Trash" projects={chosen} run={trashProjects} />
         </View>
