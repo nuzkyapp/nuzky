@@ -590,8 +590,8 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
     const [top, space] = [scrolled.current, room()];
     const [from, to] = span(row);
     if (from >= top && to <= top + space) return;
-    // A lane taller than the room, as over the tools with the phone sideways, shows from its top.
-    let y = from < top || to - from > space ? from : to - space;
+    const framedOverTools = compact && to - from > space;
+    let y = framedOverTools ? row.top + TOP_PAD / 2 : from < top || to - from > space ? from : to - space;
     if (main && main !== row) {
       const [lo, hi] = [Math.min(from, span(main)[0]), Math.max(to, span(main)[1])];
       if (hi - lo <= space) y = Math.min(lo, Math.max(hi - space, top));
@@ -666,7 +666,7 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
           scrollEnabled={still}
           showsHorizontalScrollIndicator={false}
           scrollEventThrottle={16}
-          contentContainerStyle={{ width: contentWidth }}
+          contentContainerStyle={[{ width: contentWidth }, compact && styles.compactLanes]}
           onScrollBeginDrag={() => {
             dragging.current = true;
             onScrubbing(true);
@@ -842,7 +842,7 @@ function Ruler({
  * hides while the dock or a panel covers part of it. */
 function TrackFlag({ track, row, compact }: { track: Track; row: Row; compact?: boolean }) {
   const lock = useLock();
-  const top = row.top + (row.height - FLAG) / 2;
+  const top = (compact ? TOP_PAD : 0) + row.top + (row.height - FLAG) / 2;
   const clear = useLanesShown((s) => compact || top + FLAG <= s.bottom);
   const flags = [
     track.hidden && { Icon: EyeOff, label: `Show ${track.name}`, change: { hidden: false } },
@@ -1033,7 +1033,8 @@ const COVER = COVER_SIDE + 24;
 
 const styles = StyleSheet.create({
   timeline: { flex: 1, backgroundColor: color.well, borderTopWidth: 1, borderTopColor: color.hairline },
-  compact: { flex: 0, height: 128, paddingTop: TOP_PAD, borderTopWidth: 0 },
+  compact: { flex: 0, height: 128, borderTopWidth: 0 },
+  compactLanes: { paddingTop: TOP_PAD },
   lanes: { flexGrow: 1 },
   content: { flex: 1 },
   rulerPlace: { position: 'absolute', top: 0, left: 0, right: 0, height: RULER, backgroundColor: color.well },

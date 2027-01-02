@@ -18,7 +18,7 @@ import { choiceLabel, chooseLanguage, noMemory, useModels } from '../../models';
 import { useOnlineLook } from '../../onlineSpeech';
 import { useOnline, useSettings } from '../../settings';
 import { askAgain, openModels, speechMessage, startSpeech, useWaitingSpeech, type CaptionRequest } from '../../speech';
-import { color, font } from '../../theme';
+import { FIXED_TEXT, color, font } from '../../theme';
 import type { Clip, Project, Track } from '../../types';
 import { Button } from '../../ui';
 import {
@@ -398,7 +398,9 @@ function Languages({ project, track, language }: { project: Project; track: Trac
                 onPress={() => translate(() => chooseTranslation(project, language))}
                 style={[styles.translate, !!aiWhy && styles.off]}>
                 <Plus size={14} color={color.muted} />
-                <Text style={styles.translateLabel}>Translate</Text>
+                <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.translateLabel}>
+                  Translate
+                </Text>
               </Pressable>
             </>
           )}
