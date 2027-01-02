@@ -11,7 +11,7 @@
           "errors": ["INVALID_ARGUMENTS"],
           "arguments": {"topics": ["cut"]},
           "result": {
-            "text": "## Cut slips and pauses, then caption\n\nTo cut a talking video, do steps 1 to 4, then `rough_cut` does the rest in one call: pass what you decided to cut, `format` when the canvas has another shape (`\"9:16\"` for Reels, TikTok, Shorts, `\"16:9\"` for YouTube), `corrections`, `project_name`, `captions: false` when the user wants none, and, only when they want a file, a new `path` with the platform's `preset` (`reels` for Instagram Reels and TikTok, `shorts`, `youtube_1080p`, `instagram_feed`, `square`; each needs its canvas ratio). Then step 5. Images, graphics or zooms, in a reel too, come after i…"
+            "text": "## Cut slips and pauses, then caption\n\nTo cut a talking video, do steps 1 to 4, then `rough_cut` does the rest in one call: pass what you decided to cut, `format` if canvas or footage needs reshaping (`\"9:16\"` for Reels, TikTok, Shorts, `\"16:9\"` for YouTube), `corrections`, `project_name`, `captions: false` when they want none, `style_preset: \"karaoke\"` for the spoken word in yellow (read nothing more), other looks: captions topic, and, only when they want a file, a new `path` with the platform's `preset` (`reels`, also for TikTok, `shorts`, `youtube_1080p`, `instagram_feed`, `square`; each needs its canvas ratio). Then step 5. Titles, images, graphics or zooms, in a reel too, come after i…"
           }
         },
         {

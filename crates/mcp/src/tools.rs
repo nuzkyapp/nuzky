@@ -2031,13 +2031,7 @@ impl Backend {
 
     fn reframe(&self, args: Reframe, state: &SessionState) -> Result<Value> {
         owns_run(state, &args.run_id)?;
-        let short = state.project.canvas.width.min(state.project.canvas.height);
-        let (width, height) = match args.format.as_str() {
-            "9:16" => (short, 2 * (short as f64 * 16.0 / 9.0 / 2.0).round() as u32),
-            "4:5" => (short, 2 * (short as f64 * 5.0 / 4.0 / 2.0).round() as u32),
-            "1:1" => (short, short),
-            _ => anyhow::bail!("INVALID_ARGUMENTS: format is \"9:16\", \"4:5\" or \"1:1\""),
-        };
+        let (width, height) = narrow(&state.project.canvas, &args.format)?;
         let layout = match args.layout {
             ReframeLayout::Fill => None,
             ReframeLayout::Fade => Some(Layout::Fade),
@@ -3443,6 +3437,9 @@ impl Backend {
             nuzky_engine::audio::ensure_pcm(&self.host.cache_dir, asset, |_| self.going())?;
         }
         self.going()?;
+        if args.asks_for_a_look() {
+            self.check_look(&args, &state.project)?;
+        }
         if args.jumps != Some(Jumps::Keep) && (args.jumps.is_some() || self.punch(&state.project).is_some()) {
             self.get_face_models(state)?;
         }
@@ -3471,6 +3468,25 @@ impl Backend {
             }
         }
         Ok(answer)
+    }
+
+    /// Refuses a caption look that cannot be made before anything is cut, by planning the captions of the words as they are
+    /// now on the canvas the cut will have.
+    fn check_look(&self, args: &RoughCut, project: &Project) -> Result<()> {
+        ensure!(args.captions != Some(false), "INVALID_ARGUMENTS: captions false leaves no captions to give a look");
+        let mut project = project.clone();
+        let canvas = &project.canvas;
+        (project.canvas.width, project.canvas.height) = match args.format.as_deref() {
+            None => (canvas.width, canvas.height),
+            Some(WIDE) => wide(canvas),
+            Some(format) => narrow(canvas, format)?,
+        };
+        let media = self.media_project(&project);
+        let stores = (&self.host.transcripts, &*self.host.cache_dir);
+        let stopped = || self.closed.load(Ordering::Acquire);
+        let (edit, _) = caption_plan(&args.captions_in(""), &project, &media, stores, &stopped)?;
+        project.apply(edit).map_err(|e| anyhow!("EDIT_REJECTED: {e:#}"))?;
+        nuzky_session::validate(&project)
     }
 
     /// Fails once this client went away, as the panel's Stop closes it, so a long call writes nothing after.
@@ -3564,11 +3580,7 @@ impl Backend {
         };
         self.going()?;
         let captions = if args.captions.unwrap_or(true) {
-            let mut captions = json!({"run_id": run});
-            if let Some(name) = &args.project_name {
-                captions["project_name"] = json!(name);
-            }
-            self.captions(parse(captions)?, &self.host.session.state()?)?
+            self.captions(args.captions_in(run), &self.host.session.state()?)?
         } else {
             Value::Null
         };
@@ -4886,6 +4898,17 @@ const WIDE: &str = "16:9";
 fn wide(canvas: &Canvas) -> (u32, u32) {
     let height = canvas.width.min(canvas.height);
     (2 * (height as f64 * 16.0 / 9.0 / 2.0).round() as u32, height)
+}
+
+/// The width and height reframing to `format` gives a canvas with the short side `canvas` has.
+fn narrow(canvas: &Canvas, format: &str) -> Result<(u32, u32)> {
+    let short = canvas.width.min(canvas.height);
+    Ok(match format {
+        "9:16" => (short, 2 * (short as f64 * 16.0 / 9.0 / 2.0).round() as u32),
+        "4:5" => (short, 2 * (short as f64 * 5.0 / 4.0 / 2.0).round() as u32),
+        "1:1" => (short, short),
+        _ => anyhow::bail!("INVALID_ARGUMENTS: format is \"9:16\", \"4:5\" or \"1:1\""),
+    })
 }
 
 /// Refuses to widen a canvas whose footage was cropped or doubled to fill the shape it has: it would stay so on the wide

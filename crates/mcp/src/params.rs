@@ -896,7 +896,7 @@ pub struct Job {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RoughCut {
-    /// get_transcript's transcript_key; read the transcript and both analyses before deciding what goes.
+    /// get_transcript's transcript_key.
     pub transcript_key: String,
     /// INCLUSIVE word ranges to cut: the analysis's suggested_delete you kept and your own slips. Empty shortens the
     /// pauses only.
@@ -915,15 +915,41 @@ pub struct RoughCut {
     /// wide, for footage not framed for another shape before. Left out, the canvas stays and footage fills preset's
     /// shape.
     pub format: Option<String>,
-    /// Captions over the speech as build_captions makes them without arguments. Default true.
+    /// Captions over the speech. Default true.
     pub captions: Option<bool>,
-    /// A short title of the video in its language, at most 80 characters, as build_captions takes it.
+    /// For a look the user asks for, with style, transform and max_words, as build_captions takes them.
+    pub style_preset: Option<String>,
+    #[schemars(with = "Option<serde_json::Map<String, serde_json::Value>>")]
+    pub style: Option<TextStylePatch>,
+    #[schemars(with = "Option<serde_json::Map<String, serde_json::Value>>")]
+    pub transform: Option<TransformPatch>,
+    pub max_words: Option<usize>,
+    /// A short title of the video in its language, at most 80 characters.
     pub project_name: Option<String>,
     /// Mixes the sound too, as mix_sound does, only when the user asked for it: "voice" for the voice alone, or the music.
     pub sound: Option<String>,
-    /// A NEW file to export to once the run is kept, with preset; a relative path as in export_video.
+    /// A NEW file to export to, with preset; a relative path as in export_video.
     pub path: Option<String>,
     pub preset: Option<Delivery>,
+}
+
+impl RoughCut {
+    pub fn asks_for_a_look(&self) -> bool {
+        self.style_preset.is_some() || self.style.is_some() || self.transform.is_some() || self.max_words.is_some()
+    }
+
+    /// What build_captions is asked for in `run_id`.
+    pub fn captions_in(&self, run_id: &str) -> Captions {
+        Captions {
+            run_id: run_id.to_owned(),
+            style: self.style.clone(),
+            style_preset: self.style_preset.clone(),
+            max_words: self.max_words,
+            transform: self.transform,
+            project_name: self.project_name.clone(),
+            ..Captions::default()
+        }
+    }
 }
 
 #[derive(Default, Deserialize, JsonSchema)]
