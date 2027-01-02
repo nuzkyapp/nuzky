@@ -1546,7 +1546,11 @@ fn the_guide_is_read_by_topic_and_every_description_fits_a_client() {
         let schema = tool["inputSchema"].to_string();
         assert!(!schema.contains("\"$schema\"") && !schema.contains("\"format\":\"int64\""), "{schema}");
         assert!(tool["inputSchema"].get("title").is_none() && tool["inputSchema"]["type"] == "object");
+        // Some providers on OpenRouter otherwise leave arguments out of the calls they pass on.
+        assert_eq!(tool["inputSchema"]["additionalProperties"], true, "{}", tool["name"]);
     }
+    let edits = tools.iter().find(|tool| tool["name"] == "apply_edits").unwrap();
+    assert_eq!(edits["inputSchema"]["properties"]["edits"]["items"]["additionalProperties"], true);
     c.finish();
 }
 

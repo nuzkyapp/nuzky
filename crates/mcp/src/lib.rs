@@ -240,6 +240,12 @@ pub(crate) fn edit_types(names: &[String]) -> Result<String> {
     schema_text::full(&schema, "edits", names).map_err(|error| anyhow::anyhow!("INVALID_ARGUMENTS: {error}"))
 }
 
+/// Some providers on OpenRouter otherwise lose optional arguments of a call, listed ones too. `parse` still refuses one
+/// the server does not know.
+fn allow_more_fields(schema: &mut serde_json::Map<String, Value>) {
+    schema.insert("additionalProperties".into(), Value::Bool(true));
+}
+
 /// The argument `tools::look_at_timeline` takes before the tool reads its own.
 const TIMELINE_ARGUMENT: &str = "Another timeline than the open one, by id or name.";
 
@@ -257,6 +263,7 @@ fn tool<T: JsonSchema>(name: &'static str, description: &'static str) -> Result<
         let properties = object.entry("properties").or_insert_with(|| serde_json::json!({}));
         properties["timeline"] = serde_json::json!({"type": ["string", "null"], "description": TIMELINE_ARGUMENT});
     }
+    allow_more_fields(&mut object);
     let rules = rules::find(name).with_context(|| format!("Tool {name} has no access rules"))?;
     let annotations = ToolAnnotations::new()
         .read_only(matches!(rules.reads, rules::Reads::Always))
