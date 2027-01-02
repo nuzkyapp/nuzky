@@ -226,9 +226,12 @@ export async function runJob(method: string, args: object = {}): Promise<Job> {
   return waitJob(await startJob(method, args));
 }
 
-/** Runs a job and resolves with its result; throws why it failed. Nothing else follows it, so the store forgets it. */
-export async function result<T = void>(method: string, args: object = {}): Promise<T> {
-  const { id, error, result } = await runJob(method, args);
+/** Runs a job and resolves with its result; throws why it failed. Nothing else follows it, so the store forgets it.
+ * `started` gets its id, for a caller that may stop it. */
+export async function result<T = void>(method: string, args: object = {}, started?: (id: string) => void): Promise<T> {
+  const job = await startJob(method, args);
+  started?.(job);
+  const { id, error, result } = await waitJob(job);
   set((s) => ({ jobs: Object.fromEntries(Object.entries(s.jobs).filter(([other]) => other !== id)) }));
   if (error) throw new Error(error);
   return result;

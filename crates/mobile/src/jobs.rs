@@ -155,8 +155,10 @@ pub fn run(
     // These are many and short: the account's calls, the library's searches that come with every few letters typed,
     // tiles drawn as they scroll into view, a cover drawn while a finger moves over it, and the size each setting of an
     // export asks for.
-    let level = if matches!(kind, "library" | "tiles" | "account" | "cover" | "exportFacts" | "moment" | "projectCover")
-    {
+    let level = if matches!(
+        kind,
+        "library" | "objectLook" | "tiles" | "account" | "cover" | "exportFacts" | "moment" | "projectCover"
+    ) {
         log::Level::Debug
     } else {
         log::Level::Info
@@ -274,8 +276,9 @@ const APP_JOBS: [&str; 19] = [
 ];
 
 /// The short calls Nuzky makes of itself, which say nothing of what the person used.
-const UNTOLD: [&str; 10] = [
+const UNTOLD: [&str; 11] = [
     "library",
+    "objectLook",
     "account",
     "posters",
     "moment",
@@ -302,7 +305,11 @@ pub fn cancel(id: &str) -> Result<Value> {
         crate::with_open(|open, _| open.host.jobs.get(job, true).map(drop)).transpose()?;
         return Ok(Value::Null);
     }
-    let slot = SLOTS.lock().unwrap().get(id).cloned();
-    JOBS.cancel(slot.as_deref().unwrap_or(id));
+    let slot = SLOTS.lock().unwrap().get(id).cloned().unwrap_or_else(|| id.to_owned());
+    // An object the user stopped following is followed again when they say so.
+    if let Some(path) = slot.strip_prefix("object:") {
+        crate::with_open(|open, _| open.shared.skipped.stop_following(path));
+    }
+    JOBS.cancel(&slot);
     Ok(Value::Null)
 }

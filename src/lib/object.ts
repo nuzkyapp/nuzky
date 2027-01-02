@@ -6,12 +6,12 @@ import { stopPicking, useFollow } from "./follow";
 import { usePreview } from "./preview";
 import { useReframe } from "./reframe";
 import { aiLocked, currentEpoch, editClips, findClip, useEditor, whenIdle, whenPaused, showError as fail } from "./store";
-import { cutoutOf, reversed, strokePoints, withStroke, type Pt } from "./cutout";
+import { cutoutOf, markedCutout, reversed, strokePoints, whyNotDone, withStroke, type Pt } from "./cutout";
 import type { Clip, Cutout, CutoutMark, Following } from "./types";
 import { useSettled } from "./settled";
 import { sameTimeline } from "./timelineViews";
 
-export { cutoutOf } from "./cutout";
+export { cutoutOf, whyNotDone } from "./cutout";
 
 /** What the brush selects in the frame at the playhead: the outline's alpha over the whole upright picture. */
 export interface Selected {
@@ -148,19 +148,6 @@ export function undoStroke() {
 
 export const setTaking = (taking: boolean) => change({ taking });
 
-/** Why Done does nothing yet, or null when it saves. */
-export function whyNotDone(marking: Marking, clip: Clip | undefined): string | null {
-  if (Object.keys(marking.changed).length === 0) return "Paint over the object first";
-  const marks = clip ? merged(clip, marking.changed) : [];
-  return marks.some((m) => m.add.length > 0) ? null : "Select the object in one frame at least";
-}
-
-function merged(clip: Clip, changed: Record<number, CutoutMark>): CutoutMark[] {
-  const now = cutoutOf(clip);
-  const kept = now ? now.marks.filter((m) => !(m.atUs in changed)) : [];
-  return [...kept, ...Object.values(changed)].filter((m) => m.add.length + (m.remove?.length ?? 0) > 0).sort((a, b) => a.atUs - b.atUs);
-}
-
 /** Cuts the object out as it is marked, as one undo step, and starts following it. */
 export async function finishMarking() {
   const { marking } = useObject.getState();
@@ -169,7 +156,7 @@ export async function finishMarking() {
   if (!marking || !found || marking.busy || whyNotDone(marking, found) || aiLocked()) return;
   const { clipId, changed } = marking;
   stopMarking();
-  await setCutout(clipId, (now, clip) => ({ type: "object", marks: merged(clip, changed), ...(now?.remove && { remove: true }) }));
+  await setCutout(clipId, (_, clip) => markedCutout(clip, changed));
   document.querySelector<HTMLElement>("[data-mark-object]")?.focus();
   followAgain(clipId);
 }

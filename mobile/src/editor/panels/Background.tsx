@@ -16,17 +16,19 @@ import type { Clip, Project, VisionSet } from '../../types';
 import { megabytes } from '../../ui';
 import { changeClips, showChange, type Change } from '../clipActions';
 import { Dimmed, HeadButton, Slide, Switch } from '../controls';
+import { useObject } from '../ObjectBrush';
 import { ColorRow, Note, PanelTabs, SideRow } from '../parts';
 import { endEdits } from '../previewEdits';
 import { useLock, type Item } from '../state';
 import { ToolPanel } from '../ToolPanel';
+import { CutOutRows, MarkObject } from './CutOut';
 import { loadThumb, newAssets, pickPicture, useThumbs, type Asset } from './Media';
 
 type Props = { project: Project; items: Item[] };
 type Kind = Background['type'];
 
 const NONE: Background = { type: 'none' };
-/** A chroma key or an object marked on the computer says itself what stays, so the background needs no person. */
+/** A chroma key or an object cut out says itself what stays, so the background needs no person. */
 const cutsItself = (clip: Clip) => isKeyed(clip) || !!cutoutOf(clip);
 /** The blur and the colour the desktop's Background starts with. */
 const BLUR = 0.5;
@@ -187,11 +189,17 @@ function useAfterModels(ids: string[], finding: ReturnType<typeof useFinding>) {
   };
 }
 
+/** What is behind the person, or while an object is marked only what the brush needs, which leaves the preview room. */
+export function BackgroundPanel(props: Props) {
+  const marking = useObject((s) => s.marking !== null);
+  return marking && props.items.length === 1 ? <MarkObject clip={props.items[0].clip} /> : <Behind {...props} />;
+}
+
 /**
  * Blurs what is behind the person in videos and pictures or puts a colour or a picture there. The person is found once
- * per file in the background; until then the clips show as recorded.
+ * per file in the background; until then the clips show as recorded. In one clip any object can be cut out instead.
  */
-export function BackgroundPanel({ project, items }: Props) {
+function Behind({ project, items }: Props) {
   const lock = useLock();
   const clips = items.map((i) => i.clip);
   const ids = clips.map((c) => c.id);
@@ -313,6 +321,7 @@ export function BackgroundPanel({ project, items }: Props) {
         <Note text="Chroma key already takes out what Blur would blur. Choose Color or Image." />
       )}
       <FindingNote finding={finding} off="choose None" />
+      {items.length === 1 && <CutOutRows project={project} item={items[0]} />}
     </ToolPanel>
   );
 }
