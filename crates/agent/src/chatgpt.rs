@@ -44,9 +44,12 @@ const NO_PLAN: &str = "ChatGPT hasn't allowed Nuzky to use your plan yet. Open C
 const TOO_LONG: &str = "ChatGPT can read only so much of one chat, and this one is past it. Start a new chat with your message; this one stays here to read, and your edits stay in the project.";
 /// How much of a problem in an unknown shape the panel and the log show.
 const MAX_SENT_CHARS: usize = 500;
-/// What a call answers that the user's Stop or the end of the app cut off, as ChatGPT needs an answer to every call.
-pub(crate) const STOPPED: &str = "RUN_STOPPED: you were stopped before this call answered, so its edit may be in the \
-project already. Read get_state before changing anything.";
+/// What a call the turn stopped before it finished answers, as ChatGPT needs an answer to every call.
+pub(crate) const STOPPED: &str =
+    "RUN_STOPPED: the user stopped you before this call finished. Read get_state before changing anything.";
+/// What a call answers in the copy saved before it runs, which is read only when the app ended meanwhile.
+pub(crate) const CUT_OFF: &str = "CUT_OFF: Nuzky closed before this call answered, so its edit may be in the project \
+already. Read get_state before changing anything.";
 
 /// Nuzky's tools as the turn runs them, in the app.
 pub trait Tools: Send + Sync + 'static {
@@ -117,7 +120,7 @@ fn run(req: &ChatGptRequest, stop: &Arc<AtomicBool>, inbox: &Waiting, emit: &mut
     // A message ChatGPT never answered leaves the conversation when it failed, as the panel gives it back
     // to the field; a stopped one stays, as the panel still shows it.
     let kept = if answered {
-        answer_missing(&mut items);
+        answer_missing(&mut items, STOPPED);
         items
     } else if matches!(end, AgentEvent::Done { .. }) {
         items
@@ -138,7 +141,7 @@ fn keep(req: &ChatGptRequest, items: &[Value], stop: &AtomicBool, emit: &mut dyn
         return;
     }
     let mut kept = items.to_vec();
-    answer_missing(&mut kept);
+    answer_missing(&mut kept, CUT_OFF);
     *req.history.lock().unwrap() = kept;
     emit(AgentEvent::Step);
 }
@@ -594,7 +597,7 @@ fn as_input(mut item: Value) -> Option<Value> {
 }
 
 /// Every call needs an output before the next request; the calls a stop or a failure left get one.
-fn answer_missing(items: &mut Vec<Value>) {
+fn answer_missing(items: &mut Vec<Value>, why: &str) {
     let answered: HashSet<String> = items
         .iter()
         .filter(|item| item["type"] == "function_call_output")
@@ -605,7 +608,7 @@ fn answer_missing(items: &mut Vec<Value>) {
         .filter(|item| {
             item["type"] == "function_call" && !item["call_id"].as_str().is_some_and(|id| answered.contains(id))
         })
-        .map(|item| json!({"type": "function_call_output", "call_id": item["call_id"], "output": STOPPED}))
+        .map(|item| json!({"type": "function_call_output", "call_id": item["call_id"], "output": why}))
         .collect();
     items.extend(missing);
 }

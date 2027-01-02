@@ -35,6 +35,8 @@ struct Chat {
     project: PathBuf,
     /// The title and what the panel showed as it last saved the chat; None until it did.
     shown: Option<(String, Value)>,
+    /// An answer has begun and neither ended nor was stopped.
+    unfinished: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -50,6 +52,8 @@ struct SavedChat {
     model: Option<String>,
     #[serde(default)]
     history: Vec<Value>,
+    #[serde(default)]
+    unfinished: bool,
     #[serde(default)]
     title: String,
     #[serde(default)]
@@ -138,14 +142,12 @@ fn strip_images(value: &mut Value) {
 fn say_cut_off(history: &mut Vec<Value>) {
     const CUT_OFF: &str = "[Nuzky] Nuzky closed before you finished, and your last edits may be gone from the project. Read get_state before changing anything.";
     let Some(last) = history.last_mut() else { return };
-    let waits = last["role"] == "user" || last["type"] == "function_call_output";
-    // Claude's messages have no type of their own, and ChatGPT's items each stay as they were sent.
-    let claudes = last.get("type").is_none();
-    let parts = last.get_mut("content").and_then(Value::as_array_mut);
-    if !waits || parts.as_ref().is_some_and(|parts| parts.iter().any(|part| part["text"] == CUT_OFF)) {
+    if last["role"] != "user" && last["type"] != "function_call_output" {
         return;
     }
-    match parts.filter(|_| claudes) {
+    // Claude's messages have no type of their own, and ChatGPT's items each stay as they were sent.
+    let claudes = last.get("type").is_none();
+    match last.get_mut("content").and_then(Value::as_array_mut).filter(|_| claudes) {
         Some(parts) => parts.push(json!({"type": "text", "text": CUT_OFF})),
         None => history
             .push(json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": CUT_OFF}]})),
@@ -518,6 +520,7 @@ impl AgentPanel {
             guide: None,
             project: path.to_owned(),
             shown: None,
+            unfinished: false,
         });
         if in_app && chat.model.as_deref() != model {
             let mut history = chat.history.lock().unwrap();
@@ -553,6 +556,11 @@ impl AgentPanel {
     /// Notes what the event of a turn in `chat` says about its conversation; false for an event only the panel
     /// keeps, which the shell does not pass on.
     pub fn on_event(&self, chat: &str, event: &AgentEvent) -> bool {
+        if let AgentEvent::Step | AgentEvent::Done { .. } | AgentEvent::Error { .. } = event
+            && let Some(chat) = self.chats.lock().unwrap().get_mut(chat)
+        {
+            chat.unfinished = *event == AgentEvent::Step;
+        }
         match event {
             AgentEvent::Session { id } => {
                 if let Some(chat) = self.chats.lock().unwrap().get_mut(chat) {
@@ -681,7 +689,9 @@ impl AgentPanel {
             }
         })?;
         let mut saved: SavedChat = serde_json::from_reader(std::io::BufReader::new(file)).map_err(err)?;
-        say_cut_off(&mut saved.history);
+        if saved.unfinished {
+            say_cut_off(&mut saved.history);
+        }
         // Its file may predate a turn another project's opening cut short.
         let mut chats = self.chats.lock().unwrap();
         let live = chats.entry(chat.clone()).or_insert_with(|| Chat {
@@ -693,6 +703,7 @@ impl AgentPanel {
             guide: None,
             project,
             shown: None,
+            unfinished: false,
         });
         let remembered = live.resumable || !live.history.lock().unwrap().is_empty();
         Ok(OpenedChat { id: chat, agent: live.agent, items: saved.items, remembered })
@@ -730,6 +741,7 @@ impl AgentPanel {
                     resumable: chat.resumable,
                     model: chat.model.clone(),
                     history: chat.history.lock().unwrap().clone(),
+                    unfinished: chat.unfinished,
                     title,
                     updated_ms: SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_err(err)?.as_millis()
                         as u64,

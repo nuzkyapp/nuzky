@@ -4,7 +4,7 @@
 //! API for the models of many companies (https://openrouter.ai/docs/api/api-reference/anthropic-messages/create-a-message).
 
 use crate::AgentId;
-use crate::chatgpt::{IDLE, MAX_ERROR_BYTES, MAX_ROUNDS, POLL, STOPPED, Tools, call_tool, pause, tool_error};
+use crate::chatgpt::{CUT_OFF, IDLE, MAX_ERROR_BYTES, MAX_ROUNDS, POLL, STOPPED, Tools, call_tool, pause, tool_error};
 use crate::event::{AgentEvent, ErrorCode, ToolStatus};
 use crate::offer::{MORE, WEB, always, given, more, needed, searches};
 use crate::turn::{IN_ORDER, Message, SYSTEM, Turn};
@@ -165,7 +165,7 @@ fn run(req: &ClaudeRequest, stop: &Arc<AtomicBool>, inbox: &Waiting, emit: &mut 
         );
     }
     let kept = if answered {
-        answer_missing(&mut messages);
+        answer_missing(&mut messages, STOPPED);
         messages
     } else if matches!(end, AgentEvent::Done { .. }) {
         messages
@@ -196,7 +196,7 @@ fn keep(
     if !results.is_empty() {
         kept.push(json!({"role": "user", "content": results}));
     }
-    answer_missing(&mut kept);
+    answer_missing(&mut kept, CUT_OFF);
     *req.history.lock().unwrap() = kept;
     emit(AgentEvent::Step);
 }
@@ -727,7 +727,7 @@ fn functions(tools: &[Value]) -> Vec<Value> {
 }
 
 /// Every tool_use needs a tool_result in the next message; the calls a stop or a failure left get one.
-fn answer_missing(messages: &mut Vec<Value>) {
+fn answer_missing(messages: &mut Vec<Value>, why: &str) {
     let Some(at) = messages.iter().rposition(|message| message["role"] == "assistant") else { return };
     let blocks = |message: &Value| message["content"].as_array().cloned().unwrap_or_default();
     let results = messages.get(at + 1).map(blocks).unwrap_or_default();
@@ -735,7 +735,7 @@ fn answer_missing(messages: &mut Vec<Value>) {
         .iter()
         .filter(|block| block["type"] == "tool_use")
         .filter(|block| !results.iter().any(|result| result["tool_use_id"] == block["id"]))
-        .map(|block| json!({"type": "tool_result", "tool_use_id": block["id"], "content": STOPPED, "is_error": true}))
+        .map(|block| json!({"type": "tool_result", "tool_use_id": block["id"], "content": why, "is_error": true}))
         .collect();
     if missing.is_empty() {
         return;
@@ -859,7 +859,7 @@ mod tests {
             ]}),
             json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "state"}]}),
         ];
-        answer_missing(&mut messages);
+        answer_missing(&mut messages, STOPPED);
         let results = messages[2]["content"].as_array().unwrap();
         assert_eq!((messages.len(), results.len()), (3, 2));
         assert_eq!((&results[0]["content"], &results[1]["tool_use_id"]), (&json!("state"), &json!("t2")));
