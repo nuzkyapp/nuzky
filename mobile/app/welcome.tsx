@@ -19,7 +19,7 @@ import { checkAccount, loadOptions } from '../src/account';
 import { loadStatus } from '../src/ai';
 import { greetLater } from '../src/greet';
 import { startIntro } from '../src/intro';
-import { Region, contentOf, hasRail, leftPageOf, useRoom, useWhole } from '../src/layout';
+import { Region, contentOf, hasRail, leftPageOf, useLayout, useRoom, useWhole } from '../src/layout';
 import { useReducedMotion } from '../src/phone';
 import { WELCOME_STEPS, setSettings, useSettings } from '../src/settings';
 import { LARGE_TEXT, color, font } from '../src/theme';
@@ -37,8 +37,9 @@ import { Take } from '../src/welcome/Take';
 
 const CUT = 0;
 const END = WELCOME_STEPS.length - 1;
-/** Where the snow under the riders starts, in the take's units. */
-const SNOW = 690;
+/** Where the board of the last rider starts, in the take's units, and the words' plate over it. */
+const BOARD = 757;
+const PLATE = 38;
 /** The gap of each question in the design, on a screen 844 pt tall. */
 const TOPS = [190, 190, 170, 190];
 const BOTTOM = 64;
@@ -282,7 +283,8 @@ function Setup() {
 
   /** What stands on screen, coming or on its way out. */
   const stands = [shown, leaving].filter((step) => step !== null);
-  const wordsTop = Math.min(film.y(782), height - insets.bottom - 26);
+  const plated = useLayout() !== 'phone';
+  const wordsTop = Math.min(plated ? film.y(BOARD) - PLATE : film.y(782), height - insets.bottom - 26);
   const question = stands.find((step) => step > CUT && step < END);
   const next = () => go((shown ?? CUT) + 1);
   return (
@@ -305,7 +307,7 @@ function Setup() {
                   numberOfLines={1}
                   adjustsFontSizeToFit
                   pointerEvents="none"
-                  style={[styles.swipe, wordsTop < film.y(SNOW) && styles.onSky]}>
+                  style={[styles.swipe, plated && styles.plate]}>
                   {cutting || shown !== CUT ? 'Keep going, to the edge' : 'Swipe across to make your first cut'}
                 </Text>
               )}
@@ -376,7 +378,7 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
   instruction: { position: 'absolute', alignItems: 'center' },
   swipe: { color: '#0a1d45', fontFamily: font.bold, fontSize: 18, lineHeight: 22, letterSpacing: -0.5 },
-  onSky: { color: color.fg, backgroundColor: '#0b0b0dcc', borderRadius: 19, overflow: 'hidden', marginTop: -8, paddingVertical: 8, paddingHorizontal: 16 },
+  plate: { color: color.fg, backgroundColor: '#0b0b0dcc', borderRadius: 19, overflow: 'hidden', marginTop: -8, paddingVertical: 8, paddingHorizontal: 16 },
   cut: { minWidth: 240, marginTop: -14 },
   gap: { position: 'absolute' },
   question: { flexGrow: 1, paddingTop: 24, paddingHorizontal: 20, paddingBottom: 20 },
