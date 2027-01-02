@@ -109,10 +109,12 @@ import { useSpeechAfterDownload } from '../src/speech';
 import { FIXED_TEXT, color, font, liquidGlass, time, type } from '../src/theme';
 import { Button, GlassButton, megabytes } from '../src/ui';
 import { useBack } from '../src/useBack';
-import { Region, pageOf, useHalfFolded, useRoom, useWhole } from '../src/layout';
+import { Region, pageOf, useHalfFolded, useRoom, useSides, useWhole } from '../src/layout';
 import { RailButton } from '../src/Rail';
 
 const DOCK = 62;
+/** The least room over the top bar, which a window beside another app gets no safe area for. */
+const LEAST_TOP = 10;
 const DOCK_ROOM = 90;
 const TIMELINE_ROOM = 160;
 const PANEL_TIMELINE = 388;
@@ -150,7 +152,8 @@ export default function EditorScreen() {
 }
 
 function Editor({ paged }: { paged: boolean }) {
-  const insets = useSafeAreaInsets();
+  const safe = useSafeAreaInsets();
+  const insets = { ...safe, top: Math.max(safe.top, LEAST_TOP) };
   const router = useRouter();
   const snapshot = useEngine((s) => s.snapshot);
   const playing = useEngine((s) => s.transport.playing);
@@ -169,7 +172,10 @@ function Editor({ paged }: { paged: boolean }) {
   const [middle, setMiddle] = useState(0);
   const window = useRoom();
   const whole = useWhole();
+  /** The intro fits such a window also turned. */
+  const roomy = whole.layout === 'pages' || whole.layout === 'stacked';
   const halfFolded = useHalfFolded();
+  const sides = useSides();
   const sideways = !paged && window.width > window.height;
   const roomOverAi = useRoomOverAi();
   const project = snapshot?.project ?? null;
@@ -477,6 +483,7 @@ function Editor({ paged }: { paged: boolean }) {
   );
   /** Beside a panel the row under the preview has room for the time without the video's length. */
   const tight = sideways && middle > 0 && middle < TIGHT;
+  const narrow = !!places?.transport && places.transport.width < PLAY_ROW;
   const frameButton = (dir: 1 | -1) => {
     const Icon = dir > 0 ? StepForward : StepBack;
     return (
@@ -488,7 +495,7 @@ function Editor({ paged }: { paged: boolean }) {
         disabled={empty}
         onPress={() => stepPlayhead(dir)}
         onLongPress={() => goToEdge(dir)}
-        style={[styles.frameStep, tight && styles.frameStepTight, empty && styles.dimmed]}>
+        style={[styles.frameStep, tight && styles.frameStepTight, narrow && styles.frameStepNarrow, empty && styles.dimmed]}>
         <Icon size={18} color={color.fg} />
       </Pressable>
     );
@@ -497,7 +504,7 @@ function Editor({ paged }: { paged: boolean }) {
     <>
       <GoToEnds disabled={empty}>
         <Glass radius={18}>
-          <View style={styles.pill}>
+          <View style={[styles.pill, narrow && styles.pillNarrow]}>
             <Text maxFontSizeMultiplier={FIXED_TEXT} style={type.timecode}>
               <Timecode />
             </Text>
@@ -510,7 +517,7 @@ function Editor({ paged }: { paged: boolean }) {
         {frameButton(1)}
       </View>
       <Glass radius={18} style={lock ? styles.dimmed : undefined}>
-        <View style={[styles.pill, styles.undoPill]}>{undoRedo}</View>
+        <View style={[styles.pill, styles.undoPill, narrow && styles.undoPillNarrow]}>{undoRedo}</View>
       </Glass>
     </>
   );
@@ -717,7 +724,7 @@ function Editor({ paged }: { paged: boolean }) {
   const covering = fullScreen || !!versions || exports || !!made || lostNotice;
   return (
     <View style={styles.screen}>
-      <Stack.Screen options={{ orientation: running && step !== 'whole' ? 'portrait' : 'default' }} />
+      <Stack.Screen options={{ orientation: running && step !== 'whole' && !roomy ? 'portrait' : 'default' }} />
       <IntroWork project={project} step={step} />
       <View
         style={styles.under}
@@ -983,7 +990,7 @@ function Editor({ paged }: { paged: boolean }) {
           </>
         )}
         {paged && toast && (
-          <View pointerEvents="box-none" style={[styles.pagedToast, { left: insets.left, right: insets.right }]}>
+          <View pointerEvents="box-none" style={[styles.pagedToast, sides]}>
             <SkippedToast kept={(view?.shorterUs ?? 0) > 0} bottom={places?.dock ? window.height - places.dock.top + 12 : insets.bottom + 8} />
           </View>
         )}
@@ -1263,6 +1270,8 @@ function Bar({ floating, tint = BAR_TINT, children }: { floating: boolean; tint?
 
 /** The narrowest preview held sideways whose row has room for the video's length too. */
 const TIGHT = 410;
+/** The narrowest row with Play, the time and Undo in their full size. */
+const PLAY_ROW = 310;
 const DOCK_EDGE = 6;
 /** The least width of a dock's tool, whose longest label then fits whole. */
 const DOCK_TOOL = 56;
@@ -1382,7 +1391,9 @@ const styles = StyleSheet.create({
   pagedFaces: { marginHorizontal: -AROUND_PANEL / 2 },
   pagedToast: { position: 'absolute', top: 0, bottom: 0 },
   pill: { height: 36, paddingHorizontal: 12, gap: 4, flexDirection: 'row', alignItems: 'center' },
+  pillNarrow: { paddingHorizontal: 8 },
   undoPill: { paddingHorizontal: 14, gap: 18 },
+  undoPillNarrow: { paddingHorizontal: 11, gap: 14 },
   playSlot: {
     position: 'absolute',
     left: 0,
@@ -1396,6 +1407,7 @@ const styles = StyleSheet.create({
   },
   frameStep: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   frameStepTight: { width: 36 },
+  frameStepNarrow: { width: 30 },
   play: { backgroundColor: '#ffffff', alignItems: 'center', justifyContent: 'center', boxShadow: '0px 4px 14px #00000080' },
   playGlyph: { marginLeft: 2 },
   floatingPanel: { position: 'absolute', left: 12, right: 12, gap: 8 },

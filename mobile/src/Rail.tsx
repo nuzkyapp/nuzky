@@ -11,7 +11,7 @@ import { FIXED_TEXT, color, font } from './theme';
 const WIDE = 48;
 const GAP = 8;
 /** The room between the edge's buttons and the capsule under them. */
-const APART = 10;
+const APART = 9;
 /** The height of a tool, and the capsule's own edges. */
 export const TOOL = 50;
 const CAPSULE_EDGES = 12;

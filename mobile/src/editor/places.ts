@@ -33,8 +33,12 @@ const STRIP = 38;
 /** The buttons of the preview are 44 pt to press and 34 pt to see. */
 const TARGET = 44;
 const SEEN = (TARGET - 34) / 2;
+/** What the buttons beside the video take at each side of it. */
+const BESIDE = 64;
 /** What the words of a text and its tabs need over the keyboard. */
 const TYPING = 124;
+/** The least a panel needs between the fold and the keyboard: the words of a text and its tabs. */
+const LEAST_TYPED = 90;
 /** The panel of a voiceover that is being recorded, without its script. */
 const RECORDING = 164;
 /** The least the video keeps over a panel with the keyboard under it. */
@@ -139,14 +143,14 @@ function page({ whole: { height }, aspect, open, keyboard, words }: Given, width
 function sideways({ whole: { height }, aspect, open, keyboard, words }: Given, width: number): Places {
   if (isWide(aspect)) {
     if (open === 'nothing') {
-      const tall = 221;
-      const across = Math.min(width - 180, tall * aspect);
+      const across = Math.min(width - 180, 221 * aspect);
+      const tall = across / aspect;
       const left = (width - across) / 2;
       const room = Math.max(across, 340);
       return {
         ...NONE,
         title: { left: 90, top: 4, width: width - 180, height: 18, middle: true },
-        video: { left, top: 26, width: across, height: tall },
+        video: { left: left - BESIDE, top: 26 + (221 - tall) / 2, width: across + 2 * BESIDE, height: tall },
         buttons: { kind: 'beside' },
         transport: { left: (width - room) / 2, top: 256, width: room, height: TRANSPORT },
         timeline: { left: 0, top: 308, width, height: height - 308, strip: false },
@@ -220,7 +224,7 @@ function pages({ whole, aspect, open, keyboard }: Given, width: number): Places 
   const shown = keyboard ? height - keyboard - 28 : height - 40;
 
   if (open === 'words') {
-    const room = { left: 16, top: 20, width: middle - 33, height: Math.min(shown, height - 169) };
+    const room = { left: 64, top: 20, width: middle - 128, height: Math.min(shown, height - 169) };
     return {
       ...NONE,
       title,
@@ -276,13 +280,20 @@ function pages({ whole, aspect, open, keyboard }: Given, width: number): Places 
   };
 }
 
-function stacked({ whole: { width, height }, aspect, open, keyboard, reading }: Given): Places {
+function stacked({ whole: { width, height }, aspect, open, keyboard, words, reading }: Given): Places {
   const fold = height / 2;
   const title = { left: 84, top: 22, width: 320, height: 48, middle: false };
   const video = { left: 18, top: 84, width: width - 36, height: fold - 35 - 84 };
   const from = fold + 28;
-  if (keyboard && open !== 'nothing')
-    return { ...NONE, title, video, panel: { left: 12, top: fold + 20, width: width - 24, height: height - keyboard - 8 - fold - 20 } };
+  if (keyboard && open !== 'nothing') {
+    const end = height - keyboard - 8;
+    const room = end - fold - 20;
+    const panel = { left: 12, width: width - 24 };
+    if (room >= LEAST_TYPED) return { ...NONE, title, video, panel: { ...panel, top: fold + 20, height: room } };
+    // Half-folded, the keyboard takes the whole lower half.
+    const from = Math.max(video.top + LEAST_VIDEO + 8, end - (words ? TYPING : 200));
+    return { ...NONE, title, video: { ...video, height: from - 8 - video.top }, panel: { ...panel, top: from, height: end - from } };
+  }
   if (reading) {
     const beside = !isWide(aspect);
     const across = Math.min(300, video.height * aspect);

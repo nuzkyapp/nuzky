@@ -147,7 +147,7 @@ export function PagedEditor(props: Props) {
 const at = ({ left, top, width, height }: Rect) => ({ position: 'absolute' as const, left, top, width, height });
 
 /** The room of the system's status bar at the right of a tall window's top. */
-const STATUS = 129;
+const STATUS = 140;
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
@@ -161,5 +161,5 @@ const styles = StyleSheet.create({
   timeline: { overflow: 'hidden' },
   bar: { position: 'absolute', top: 24, left: 20, right: 0, flexDirection: 'row', alignItems: 'center' },
   words: { borderRadius: 28, overflow: 'hidden', backgroundColor: color.panel, borderWidth: 1, borderColor: color.rim },
-  wordsPage: { paddingTop: 40 },
+  wordsPage: { paddingTop: 40, paddingLeft: 3 },
 });

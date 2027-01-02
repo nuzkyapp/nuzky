@@ -229,11 +229,11 @@ iPhone Duo keeps its status bar and its controls at one side. `layoutOf` in `src
 
 | Layout | When | On iPhone Duo |
 |---|---|---|
-| `page` | upright, with a safe area at one side only | closed, or at the right of another app |
+| `page` | upright, with a safe area at one side only | closed, or at the right beside another app |
 | `sideways` | wider than tall, with a safe area at one side only | closed and turned |
 | `pages` | at least 840 × 600 | open |
 | `stacked` | at least 600 wide and taller than wide | open and upright, also on a table |
-| `phone` | everything else, also a phone held sideways, which has a safe area at both sides | at the left of another app, where the system keeps nothing at the side |
+| `phone` | everything else, also a phone held sideways, which has a safe area at both sides | at the left beside another app, where the system keeps nothing at the side |
 
 - The edge (`Rail`) is 84 wide, at the side where the system keeps its status bar: round 48 pt buttons under the status bar and a glass capsule at its lower end, each tool 44 × 50 with a 20 pt icon over a 9.5 pt label. What does not fit is behind More. A selected clip swaps the capsule for its own tools, with Delete as a round button under it.
 - A screen gets its place from `Screen` (`src/Screen.tsx`), which both navigators put around each: beside the edge with the controls, and on two pages on the right one. Sheets are the system's and have no frame; a tall one starts under a status bar at the side, and on a window lying down it takes nearly all the height (`_layout.tsx`). The content measures itself by `useRoom`, not by the window, and its safe areas are those of its place.
@@ -250,7 +250,7 @@ The editor lays itself out. `src/editor/places.ts` has the place of every part:
 - `pages`: the video has the left page, and the panel, Play and the timeline the right one. With nothing open Project stands in the panel's place. A wide video spans both pages over a timeline of the full width until a panel opens or the phone is half-folded. The Transcript has the whole right page.
 - `stacked`: the video is over the fold and everything to press under it, except Back and Export; the tools lie along the bottom. While a voiceover is recorded its script stands in 28 pt beside a vertical video.
 - `PagedEditor` draws all four as one tree whose parts only change their frames, so no change of the layout mounts a panel anew. Keep it so: a part that moves to another parent loses its tab, its typed words or its take. A panel measures its `PanelSlot` and a screen its `useRoom()`, never the window.
-- While the keyboard is up the panel stands right over it and Play and the timeline are away, except on two pages.
+- While the keyboard is up the panel stands right over it and Play and the timeline are away, except on two pages. Half-folded on a table the keyboard takes the whole lower half, so the panel moves over the fold.
 - The hinge comes from `UIHingeInteraction` (iOS 27.1) as the engine's event `hinge` (`ios/Hinge.swift`), so the app builds with Xcode 27.1 or later.
 - The intro is drawn for a phone: its steps have the right page, or the page beside the edge.
 

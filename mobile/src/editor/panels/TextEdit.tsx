@@ -105,6 +105,8 @@ let sessions = 0;
 /** iOS puts the cursor where the finger was right after the field takes it, and selects the text only when it is focused
  * by code, so the selection follows a moment later. */
 const SELECT_MS = 50;
+/** How tall the field grows before its words scroll. */
+const FIELD = 76;
 
 /**
  * A panel over the item toolbar that starts with the words of a text, several lines of them, and the check that closes
@@ -117,6 +119,7 @@ export function WordsField({ clip, lock, sample, children }: { clip: Clip; lock:
   const slot = usePanelSlot();
   const text = clip.content.type === 'text' ? clip.content.text : '';
   const [words, setWords] = useState(text);
+  const [overflows, setOverflows] = useState(false);
   const typing = useRef<{ timer: ReturnType<typeof setTimeout>; words: string } | null>(null);
   const saving = useRef(0);
   const field = useRef<ComponentRef<typeof TextInput>>(null);
@@ -163,6 +166,9 @@ export function WordsField({ clip, lock, sample, children }: { clip: Clip; lock:
         onChangeText={type}
         editable={!lock}
         multiline
+        // Words that fit would stay scrolled after the phone turned or folded.
+        scrollEnabled={!slot || overflows}
+        onContentSizeChange={(e) => setOverflows(e.nativeEvent.contentSize.height > FIELD - 18)}
         selectTextOnFocus={sample}
         onFocus={() => sample && setTimeout(() => field.current?.setSelection(0, words.length), SELECT_MS)}
         keyboardAppearance="dark"
@@ -266,7 +272,7 @@ const styles = StyleSheet.create({
     ...field.box,
     flex: 1,
     minHeight: 38,
-    maxHeight: 76,
+    maxHeight: FIELD,
     paddingHorizontal: 12,
     paddingTop: 9,
     paddingBottom: 9,
