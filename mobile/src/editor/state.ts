@@ -27,6 +27,8 @@ export function useEditorWidth() {
  * as tall as what it shows. */
 export const PanelSlot = createContext<{ width: number; height: number } | null>(null);
 export const usePanelSlot = () => useContext(PanelSlot);
+/** Whether a panel's slot is so wide that a row holds eight tools instead of four. */
+export const useWideSlot = () => (usePanelSlot()?.width ?? 0) > 560;
 /** How much wider than its panel the phone is that a panel in a slot is laid out for. */
 export const AROUND_PANEL = 24;
 

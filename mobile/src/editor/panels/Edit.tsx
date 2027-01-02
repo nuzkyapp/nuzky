@@ -32,7 +32,7 @@ import { readTranscript, removePauses } from '../../transcript';
 import type { Clip, Project } from '../../types';
 import { NOTHING_COPIED, deleteSides, pasteClips } from '../clipActions';
 import { PanelBody, PanelTabs } from '../parts';
-import { mainClips, openPanel, openTranscript, useEditor, useLock } from '../state';
+import { mainClips, openPanel, openTranscript, useEditor, useLock, useWideSlot } from '../state';
 import { ToolPanel } from '../ToolPanel';
 
 /** The preview with Play, the panel's head and what is under the panel. */
@@ -122,6 +122,7 @@ async function pauses() {
 
 export function EditTool({ project }: { project: Project }) {
   const lock = useLock();
+  const wide = useWideSlot();
   const speed = useSettings((s) => s.pauseSpeed);
   const [busy, setBusy] = useState<string | null>(null);
   const [said, setSaid] = useState<string | null>(null);
@@ -260,7 +261,7 @@ export function EditTool({ project }: { project: Project }) {
             { id: 'timeline', label: 'Timeline' },
           ]}
         />
-        <View style={styles.actions}>
+        <View style={[styles.actions, wide && styles.actionsWide]}>
           {actions.map(({ id, label, Icon, why: blocked, on, always, onPress }) => (
             <Pressable
               key={id}
@@ -269,7 +270,7 @@ export function EditTool({ project }: { project: Project }) {
               accessibilityHint={blocked ?? undefined}
               disabled={!!busy}
               onPress={onPress}
-              style={[styles.action, ((lock && !always) || blocked) && styles.off]}>
+              style={[styles.action, wide && styles.actionWide, ((lock && !always) || blocked) && styles.off]}>
               <View style={[styles.actionIcon, on && styles.actionOn]}>
                 {busy === id ? <ActivityIndicator color={color.fg} /> : <Icon size={20} color={on ? color.accent : color.fg} />}
               </View>
@@ -349,7 +350,9 @@ const styles = StyleSheet.create({
   entryTitle: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
   entryDetail: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
   actions: { minHeight: ROW * 2 + 14 + 4, flexDirection: 'row', flexWrap: 'wrap', rowGap: 14, paddingBottom: 4 },
+  actionsWide: { minHeight: ROW },
   action: { width: '25%', alignItems: 'center', gap: 6 },
+  actionWide: { width: '12.5%' },
   actionIcon: { width: 48, height: 48, borderRadius: 24, backgroundColor: color.raised, alignItems: 'center', justifyContent: 'center' },
   actionOn: { backgroundColor: color.accentTint },
   actionLabel: { color: color.fg, fontFamily: font.medium, fontSize: 11, textAlign: 'center' },

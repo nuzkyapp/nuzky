@@ -11,7 +11,7 @@ import { color } from '../theme';
 import type { Project } from '../types';
 import { usePickTools } from './panels/Pick';
 import { PanelFrame, PanelHead } from './parts';
-import { AI_EDITING, openPanel, select, useLock, type Item } from './state';
+import { AI_EDITING, openPanel, select, useLock, useWideSlot, type Item } from './state';
 import { DOCK_TOOLS, pressTool, toolsOf, useToolState, type DockTool, type ItemTool } from './tools';
 
 /** The panel with the tools that do not fit at the edge or along the bottom. */
@@ -189,12 +189,13 @@ export function MorePanel(given: Given) {
 
 function Rest({ entries, remove, back }: Tools & { back: boolean }) {
   const { rest } = split(entries, useToolRoom(!!remove));
+  const across = useWideSlot() && styles.eighth;
   return (
     <PanelFrame>
       <PanelHead title="More" />
       <View style={styles.tiles}>
-        {rest.map((entry) => entry.face({ tile: true }))}
-        {back && <ToolFace tile Icon={ChevronLeft} label="All tools" onPress={() => select(null)} />}
+        {rest.map((entry) => entry.face({ tile: true, style: across }))}
+        {back && <ToolFace tile style={across} Icon={ChevronLeft} label="All tools" onPress={() => select(null)} />}
       </View>
     </PanelFrame>
   );
@@ -206,5 +207,6 @@ const styles = StyleSheet.create({
   wide: { width: '100%' },
   row: { height: 62, paddingHorizontal: 8, flexDirection: 'row', alignItems: 'center' },
   tool: { flex: 1 },
+  eighth: { width: '12.5%' },
   tiles: { flexDirection: 'row', flexWrap: 'wrap', rowGap: 14, paddingTop: 2 },
 });

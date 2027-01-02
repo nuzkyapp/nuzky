@@ -316,12 +316,10 @@ function stacked({ whole: { width, height }, aspect, open, keyboard, words, read
     dock,
   };
   if (open === 'nothing') return { ...NONE, ...shared, timeline: { left: 0, top: from + 60, width, height: height - from - 60, strip: false } };
-  const strip = from + TRANSPORT + 6;
-  const panel = strip + STRIP + 8;
+  const panel = from + TRANSPORT + 8;
   return {
     ...NONE,
     ...shared,
-    timeline: { left: 0, top: strip, width, height: STRIP, strip: true },
     panel: { left: 12, top: panel, width: width - 24, height: dock.top - 8 - panel },
   };
 }
