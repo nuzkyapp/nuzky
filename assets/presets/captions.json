@@ -563,5 +563,31 @@
       "kind": "blur",
       "durationUs": 120000
     }
+  },
+  {
+    "name": "Fade in",
+    "style": {
+      "fontFamily": "Lexend",
+      "fontSize": 82,
+      "color": "#ffffff",
+      "bold": true,
+      "fontWeight": 700,
+      "strokeWidth": 0,
+      "strokeColor": "#000000",
+      "background": null,
+      "letterSpacing": -0.02,
+      "shadow": {
+        "color": "#000000",
+        "opacity": 0.55,
+        "blur": 24,
+        "distance": 2,
+        "angle": -90
+      },
+      "wordFade": true
+    },
+    "animOut": {
+      "kind": "fade",
+      "durationUs": 150000
+    }
   }
 ]

@@ -484,6 +484,7 @@ fn style(size: f32, color: &str, bold: bool, stroke: f32) -> TextStyle {
         even_lines: false,
         language: None,
         arrive_from: None,
+        word_fade: false,
     }
 }
 

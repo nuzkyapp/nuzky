@@ -218,6 +218,7 @@ pub fn draw(
             even_lines: false,
             language: None,
             arrive_from: None,
+            word_fade: false,
         };
         let image = fonts.render(span.text.trim(), &style, 1.0, 10_000.0).image;
         rows[row] = x0 + f64::from(image.width) + 2.0;

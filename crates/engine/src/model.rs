@@ -10,7 +10,7 @@ use crate::timelines::Timeline;
 
 /// The newest project format this Nuzky reads and writes. A project's file says the oldest format that holds it
 /// (`Project::format`), so Nuzky 0.1.15, which reads format 1 only, still opens every project that needs nothing newer.
-pub const PROJECT_VERSION: u32 = 19;
+pub const PROJECT_VERSION: u32 = 20;
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 
@@ -1136,6 +1136,14 @@ impl Clip {
                 matches!(background, Background::Blur { dim, tint, .. } if *dim != 0.0 || tint.is_some())
             }
             ClipContent::Text { style, .. } => style.needs_format_18(),
+            _ => false,
+        }
+    }
+
+    /// Whether it uses what only format 20 keeps.
+    fn needs_format_20(&self) -> bool {
+        match &self.content {
+            ClipContent::Text { style, .. } => style.needs_format_20(),
             _ => false,
         }
     }
@@ -2484,6 +2492,9 @@ pub struct TextStyle {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub arrive_from: Option<String>,
+    /// Words fade in one by one from invisible as each is spoken.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub word_fade: bool,
 }
 
 /// Where the lines of a text line up.
@@ -2657,6 +2668,10 @@ impl TextStyle {
         self.arrive_from.is_some() || self.keywords.as_ref().is_some_and(|k| k.line.is_some())
     }
 
+    pub(crate) fn needs_format_20(&self) -> bool {
+        self.word_fade
+    }
+
     /// The style of a key word on a line of its own.
     pub(crate) fn key_line(&self) -> Option<TextStyle> {
         let line = self.keywords.as_ref()?.line.as_ref()?;
@@ -2764,7 +2779,8 @@ impl Project {
         }
     }
 
-    /// The oldest format that holds the project: 19 while it belongs to a team, else 18 while a clip uses what only that
+    /// The oldest format that holds the project: 20 while a clip or its caption look has words that fade in one by one
+    /// (`Clip::needs_format_20`), else 19 while it belongs to a team, else 18 while a clip uses what only that
     /// keeps (`Clip::needs_format_18`), else 17 while a track is locked or a clip's picture is flipped on any
     /// timeline, else 16 while it keeps a list of timelines, else 15 while a clip has masks older Nuzky cannot draw, else
     /// 14 while an object is cut out of a clip, else 13 while a clip has a voice effect, an equalizer or a room, else 12
@@ -2785,11 +2801,13 @@ impl Project {
         let changed = |c: &Clip| crate::sound_effects::Effects::of(c).is_some();
         let flipped = |c: &Clip| c.flips() != [false; 2];
         let closed = || self.closed().map(|(_, content)| content);
-        let mut looks = self.caption_look.iter().chain(closed().filter_map(|c| c.caption_look.as_ref()));
+        let looks = || self.caption_look.iter().chain(closed().filter_map(|c| c.caption_look.as_ref()));
         let everything = || clips().chain(closed().flat_map(|c| c.clips()));
-        if self.team.is_some() {
+        if everything().any(Clip::needs_format_20) || looks().any(|look| look.style.needs_format_20()) {
+            20
+        } else if self.team.is_some() {
             19
-        } else if everything().any(Clip::needs_format_18) || looks.any(|look| look.style.needs_format_18()) {
+        } else if everything().any(Clip::needs_format_18) || looks().any(|look| look.style.needs_format_18()) {
             18
         } else if self.all_tracks().any(|t| t.locked) || clips().chain(closed().flat_map(|c| c.clips())).any(flipped) {
             17

@@ -21,6 +21,7 @@ import {
   type StylePatch,
 } from '../../../../src/lib/textStyle';
 import type { TextShadow } from '../../../../src/lib/types';
+import { Switch } from '../controls';
 import { color, font } from '../../theme';
 import { useFontOwners } from '../../team/looks';
 import { TeamMark } from '../../team/parts';
@@ -176,6 +177,13 @@ export function StyleRows({ part, ...props }: StyleProps & { part: StylePart }) 
             { on: all((s) => !s.arriveFrom), patch: { arriveFrom: null } },
             [ARRIVE_FROM, ...COLORS],
           )}
+        {!still && (
+          <Switch
+            label="Words fade in"
+            on={texts.map((s) => !!s.wordFade)}
+            onChange={(on) => onChange({ wordFade: on }, 'wordFade')}
+          />
+        )}
       </>
     );
   if (part === 'box') {

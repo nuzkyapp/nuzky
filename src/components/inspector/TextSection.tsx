@@ -551,6 +551,7 @@ export function MoreStyle({ style, styles, setStyle, unit = 1 }: StyleProps) {
       )}
       <Checkbox toggle label="Letters sharpen one by one" {...on((s) => !!s.arriveFrom)} onChange={(v) => setStyle((s) => ({ arriveFrom: v ? (s.arriveFrom ?? ARRIVE_FROM) : null }), "arrive")} />
       {all((s) => !!s.arriveFrom) && <ColorInput label="Out of color" mixed={differ((s) => s.arriveFrom)} value={style.arriveFrom ?? ARRIVE_FROM} onChange={(arriveFrom) => setStyle({ arriveFrom }, "arriveFrom")} />}
+      <Checkbox toggle label="Words fade in" {...on((s) => !!s.wordFade)} onChange={(v) => setStyle({ wordFade: v }, "wordFade")} />
       <Checkbox toggle label="Shadow" {...on((s) => !!s.shadow)} onChange={(v) => setStyle((s) => ({ shadow: v ? (s.shadow ?? SHADOW) : null }), "shadow")} />
       {shadow && (
         <>

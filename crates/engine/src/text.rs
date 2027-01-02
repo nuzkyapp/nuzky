@@ -76,6 +76,15 @@ pub struct TextImage {
     pub scale: f32,
 }
 
+/// How a text is being revealed while it comes in.
+#[derive(Clone, Copy)]
+enum Reveal<'a> {
+    /// Letters sharpen out of a colour and rise (`letter_ages`).
+    Arrive(&'a [f32]),
+    /// Words fade in by opacity only (`word_fade_ages`).
+    WordFade(&'a [f32]),
+}
+
 #[derive(serde::Deserialize)]
 pub struct FontFace {
     pub family: String,
@@ -554,7 +563,23 @@ impl TextRenderer {
         keys: &[Range<usize>],
         ages: &[f32],
     ) -> TextImage {
-        self.draw(text, style, scale, max_width, spoken, keys, Some(ages))
+        self.draw(text, style, scale, max_width, spoken, keys, Some(Reveal::Arrive(ages)))
+    }
+
+    /// Like `render_spoken` while the words fade in: `ages` is how long ago each byte of `text` was said
+    /// (`word_fade_ages`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_fading(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        scale: f32,
+        max_width: f32,
+        spoken: Option<Range<usize>>,
+        keys: &[Range<usize>],
+        ages: &[f32],
+    ) -> TextImage {
+        self.draw(text, style, scale, max_width, spoken, keys, Some(Reveal::WordFade(ages)))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -566,11 +591,14 @@ impl TextRenderer {
         max_width: f32,
         spoken: Option<Range<usize>>,
         keys: &[Range<usize>],
-        ages: Option<&[f32]>,
+        reveal: Option<Reveal<'_>>,
     ) -> TextImage {
         self.refresh();
-        let karaoke =
-            style.highlight.is_some() || style.keywords.is_some() || !keys.is_empty() || style.arrive_from.is_some();
+        let karaoke = style.highlight.is_some()
+            || style.keywords.is_some()
+            || !keys.is_empty()
+            || style.arrive_from.is_some()
+            || style.word_fade;
         // Key words on a line of their own are laid out apart, so which words are key is part of the layout.
         let own_line = style.key_line().filter(|_| !keys.is_empty());
         let spoken = spoken.filter(|range| style.highlight.is_some() && range.start < range.end);
@@ -586,7 +614,7 @@ impl TextRenderer {
         spoken.hash(&mut h);
         keys.hash(&mut h);
         let key = h.finish();
-        if ages.is_none()
+        if reveal.is_none()
             && let Some(img) = self.cache.get(&key)
         {
             return img.clone();
@@ -611,10 +639,15 @@ impl TextRenderer {
             };
             let spoken = spoken.map(|range| self.word_mask(&layout, &[range]));
             let keys = (!keys.is_empty()).then(|| self.word_mask(&layout, keys));
-            if let Some(ages) = ages {
-                return self.paint_arriving(&layout, style, keys.as_deref(), spoken.as_deref(), ages);
+            match reveal {
+                Some(Reveal::Arrive(ages)) => {
+                    return self.paint_arriving(&layout, style, keys.as_deref(), spoken.as_deref(), ages);
+                }
+                Some(Reveal::WordFade(ages)) => {
+                    return self.paint_word_fade(&layout, style, keys.as_deref(), spoken.as_deref(), ages);
+                }
+                None => self.paint(&layout, style, keys.as_deref(), spoken.as_deref()),
             }
-            self.paint(&layout, style, keys.as_deref(), spoken.as_deref())
         } else {
             let layout = self.lay_out(text, style, scale, max_width);
             self.paint(&layout, style, None, None)
@@ -649,7 +682,7 @@ impl TextRenderer {
         let (w, h) = (layout.w, layout.h);
         let mut mask = vec![0u8; w * h];
         for glyph in layout.glyphs.iter().filter(|glyph| ranges.iter().any(|range| range.contains(&glyph.start))) {
-            stamp(&mut self.swash, &mut self.fonts, glyph, &mut mask, None, w, h);
+            stamp(&mut self.swash, &mut self.fonts, glyph, &mut mask, None, w, h, 1.0);
         }
         mask
     }
@@ -930,7 +963,7 @@ impl TextRenderer {
         for Laid { glyph, start, at, size } in laid {
             let physical = glyph.physical((at.0 * scale, at.1 * scale), scale);
             let placed = Placed { start, key: physical.cache_key, x: physical.x, y: physical.y, size: size * scale };
-            stamp(&mut self.swash, &mut self.fonts, &placed, &mut fill, Some(&mut colour), w, h);
+            stamp(&mut self.swash, &mut self.fonts, &placed, &mut fill, Some(&mut colour), w, h, 1.0);
             glyphs.push(placed);
         }
 
@@ -980,17 +1013,17 @@ impl TextRenderer {
             let blurred = left * left * left;
             let fresh = (1.0 - ((age - 0.04) / LETTER_COLOUR_S).clamp(0.0, 1.0)).powi(2);
             if blurred <= 0.0 && fresh <= 0.0 {
-                stamp(&mut self.swash, &mut self.fonts, glyph, &mut fill, Some(&mut colour), w, h);
+                stamp(&mut self.swash, &mut self.fonts, glyph, &mut fill, Some(&mut colour), w, h, 1.0);
                 continue;
             }
             let reach = blurred * 0.16 * glyph.size;
             let Some((x0, y0, side_w, side_h)) = self.glyph_box(glyph, reach.ceil() as i32 + 1) else {
-                stamp(&mut self.swash, &mut self.fonts, glyph, &mut fill, Some(&mut colour), w, h);
+                stamp(&mut self.swash, &mut self.fonts, glyph, &mut fill, Some(&mut colour), w, h, 1.0);
                 continue;
             };
             let mut own = vec![0u8; side_w * side_h];
             let here = Placed { x: glyph.x - x0, y: glyph.y - y0, ..*glyph };
-            stamp(&mut self.swash, &mut self.fonts, &here, &mut own, None, side_w, side_h);
+            stamp(&mut self.swash, &mut self.fonts, &here, &mut own, None, side_w, side_h, 1.0);
             box_blur(&mut own, side_w, side_h, reach);
             let rise = reach.round() as i32;
             for y in 0..side_h {
@@ -1011,19 +1044,41 @@ impl TextRenderer {
                 }
             }
         }
-        let outline = layout.outline.as_ref().map(|_| dilate(&fill, w, h, layout.stroke));
-        let shadow = layout.cast.map(|cast| moving_shadow(outline.as_ref().unwrap_or(&fill), w, h, cast));
         let colour = (!colour.is_empty()).then_some(colour);
-        // The words' masks are shares of the settled letters, so their colours are looked up there.
-        let settled = |mask: Option<&[u8]>| {
-            mask.map(|mask| {
-                let share = |i: usize| f32::from(mask[i]) / f32::from(layout.fill[i].max(1));
-                (0..w * h).map(|i| (share(i).min(1.0) * f32::from(fill[i])).round() as u8).collect::<Vec<u8>>()
-            })
-        };
-        let (keys, spoken) = (settled(keys), settled(spoken));
-        let now = Layout { fill, colour, outline, shadow, glyphs: Vec::new(), ..*layout };
+        let (keys, spoken) = faded_masks(layout, &fill, keys, spoken);
+        let now = revealed_layout(layout, fill, colour);
         self.paint_mixed(&now, style, keys.as_deref(), spoken.as_deref(), Some(&new))
+    }
+
+    /// Paints `layout` while its words fade in from invisible: glyph coverage scales with each byte's age, with no
+    /// blur, rise or colour shift. The outline and shadow fade in with the letters.
+    fn paint_word_fade(
+        &mut self,
+        layout: &Layout,
+        style: &TextStyle,
+        keys: Option<&[u8]>,
+        spoken: Option<&[u8]>,
+        ages: &[f32],
+    ) -> TextImage {
+        let (w, h) = (layout.w, layout.h);
+        let mut fill = vec![0u8; w * h];
+        let mut colour = Vec::new();
+        for glyph in &layout.glyphs {
+            let age = ages.get(glyph.start).copied().unwrap_or(f32::MAX);
+            if age < 0.0 {
+                continue;
+            }
+            let t = (age / WORD_FADE_S).clamp(0.0, 1.0);
+            let alpha = 1.0 - (1.0 - t) * (1.0 - t);
+            if alpha <= 0.0 {
+                continue;
+            }
+            stamp(&mut self.swash, &mut self.fonts, glyph, &mut fill, Some(&mut colour), w, h, alpha);
+        }
+        let colour = (!colour.is_empty()).then_some(colour);
+        let (keys, spoken) = faded_masks(layout, &fill, keys, spoken);
+        let now = revealed_layout(layout, fill, colour);
+        self.paint_mixed(&now, style, keys.as_deref(), spoken.as_deref(), None)
     }
 
     /// The pixels `glyph` covers with `room` around them, as left, top, width and height; `None` for one without any,
@@ -1125,6 +1180,30 @@ impl TextRenderer {
         }
         TextImage { image: Image::new(w as u32, h as u32, Arc::new(out)), scale }
     }
+}
+
+/// `keys` and `spoken` masks scaled to the faded `fill` of `layout`, keeping each word's share of the settled letters.
+fn faded_masks(
+    layout: &Layout,
+    fill: &[u8],
+    keys: Option<&[u8]>,
+    spoken: Option<&[u8]>,
+) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+    let settled = |mask: Option<&[u8]>| {
+        mask.map(|mask| {
+            let share = |i: usize| f32::from(mask[i]) / f32::from(layout.fill[i].max(1));
+            (0..fill.len()).map(|i| (share(i).min(1.0) * f32::from(fill[i])).round() as u8).collect::<Vec<u8>>()
+        })
+    };
+    (settled(keys), settled(spoken))
+}
+
+/// `layout` with `fill` and `colour` faded, its outline and shadow rebuilt from the faded letters.
+fn revealed_layout(layout: &Layout, fill: Vec<u8>, colour: Option<Vec<u8>>) -> Layout {
+    let (w, h) = (layout.w, layout.h);
+    let outline = layout.outline.as_ref().map(|_| dilate(&fill, w, h, layout.stroke));
+    let shadow = layout.cast.map(|cast| moving_shadow(outline.as_ref().unwrap_or(&fill), w, h, cast));
+    Layout { fill, colour, outline, shadow, glyphs: Vec::new(), ..*layout }
 }
 
 /// Text laid out at one output scale: what every colour variant of it shares.
@@ -1447,6 +1526,10 @@ const LETTER_SHARP_S: f32 = 0.3;
 const LETTER_COLOUR_S: f32 = 0.32;
 const LETTER_APART_S: f32 = 0.016;
 
+/// How long a word takes to fade in, and how long after the one before it comes in a text without word times.
+const WORD_FADE_S: f32 = 0.22;
+const WORD_APART_S: f32 = 0.14;
+
 /// How many seconds ago each byte of `text` came in, `t_us` into its clip, negative for one still to come: the letters of
 /// a word one after another from when it is said, those of a text without word times from its start. `None` once all
 /// have settled.
@@ -1463,6 +1546,29 @@ pub fn letter_ages(text: &str, words: &[CaptionWord], t_us: i64) -> Option<Vec<f
         None => from(0..text.len(), 0.0),
     }
     ages.iter().any(|age| *age < LETTER_COLOUR_S + 0.04).then_some(ages)
+}
+
+/// How many seconds ago each byte of `text` was said, `t_us` into its clip, negative for a word still to come: each
+/// word from when it is spoken, those of a text without word times one after another from its start. `None` once
+/// every word has faded in.
+pub fn word_fade_ages(text: &str, words: &[CaptionWord], t_us: i64) -> Option<Vec<f32>> {
+    let now = t_us as f32 / 1e6;
+    let mut ages = vec![f32::MAX; text.len()];
+    let mut assign = |range: Range<usize>, age: f32| ages[range].fill(age);
+    match word_ranges(text, words).filter(|ranges| !ranges.is_empty()) {
+        Some(ranges) => {
+            for (word, range) in words.iter().zip(ranges) {
+                assign(range, now - word.start_us as f32 / 1e6);
+            }
+        }
+        None => {
+            for (i, word) in text.split_whitespace().enumerate() {
+                let start = word.as_ptr() as usize - text.as_ptr() as usize;
+                assign(start..start + word.len(), now - i as f32 * WORD_APART_S);
+            }
+        }
+    }
+    ages.iter().any(|age| *age < WORD_FADE_S).then_some(ages)
 }
 
 /// How many lines at least `text` takes when its key words stand on lines of their own.
@@ -1550,6 +1656,7 @@ pub struct TextStats {
 /// Draws one glyph's coverage into `mask`, keeping the higher value where glyphs overlap. A colour glyph such as an
 /// emoji goes over `colour` instead, RGBA of `w` × `h` made on the first one, so the text's fill, outline, shadow and
 /// highlight never paint over it; without `colour` it is left out.
+#[allow(clippy::too_many_arguments)]
 fn stamp(
     swash: &mut SwashCache,
     fonts: &mut FontSystem,
@@ -1558,6 +1665,7 @@ fn stamp(
     colour: Option<&mut Vec<u8>>,
     w: usize,
     h: usize,
+    alpha: f32,
 ) {
     if swash.image_cache.values().flatten().map(|image| image.data.len()).sum::<usize>() > MAX_GLYPH_CACHE_BYTES {
         swash.image_cache.clear();
@@ -1581,12 +1689,14 @@ fn stamp(
         }
         let i = py as usize * w + px as usize;
         let Some(layer) = layer.as_deref_mut() else {
-            mask[i] = mask[i].max(color.a());
+            mask[i] = mask[i].max((f32::from(color.a()) * alpha).round() as u8);
             return;
         };
         // Straight-alpha "over", so overlapping emoji blend at their edges.
-        let (src, dst) = (color.as_rgba().map(f32::from), &mut layer[i * 4..i * 4 + 4]);
-        let (sa, da) = (src[3] / 255.0, f32::from(dst[3]) / 255.0 * (1.0 - src[3] / 255.0));
+        let src = color.as_rgba().map(f32::from);
+        let sa = (src[3] / 255.0) * alpha;
+        let dst = &mut layer[i * 4..i * 4 + 4];
+        let da = f32::from(dst[3]) / 255.0 * (1.0 - sa);
         let a = sa + da;
         if a > 0.0 {
             for k in 0..3 {
@@ -1672,6 +1782,7 @@ mod tests {
             even_lines: false,
             language: None,
             arrive_from: None,
+            word_fade: false,
         }
     }
 
@@ -1871,6 +1982,70 @@ mod tests {
         assert!(letter_ages(text, &words, 3_000_000).is_none());
         let settled = renderer.render_arriving(text, &look, 1.0, 900.0, None, &keys, &[10.0; 11]).image;
         assert_eq!(settled.data, whole.data, "the last frame of the entry is the caption that stays");
+    }
+
+    #[test]
+    fn words_fade_in_one_by_one_without_moving_to_the_settled_caption() {
+        let mut renderer = bundled_renderer();
+        let mut look = style("Inter");
+        look.word_fade = true;
+        look.max_width = None;
+        let word = |text: &str, start_us: i64| CaptionWord {
+            text: text.into(),
+            start_us,
+            end_us: start_us + 400_000,
+            key: false,
+            marked: None,
+        };
+        let (text, words) = ("First second", [word("First", 0), word("second", 500_000)]);
+        let mut at = |t_us: i64| match word_fade_ages(text, &words, t_us) {
+            Some(ages) => renderer.render_fading(text, &look, 1.0, 900.0, None, &[], &ages).image,
+            None => renderer.render_spoken(text, &look, 1.0, 900.0, None, &[]).image,
+        };
+        let ink = |image: &Image| image.data.iter().skip(3).step_by(4).map(|&a| u64::from(a)).sum::<u64>();
+        let (early, mid, whole) = (at(80_000), at(580_000), at(1_000_000));
+        for t_us in [0, 80_000, 300_000, 580_000, 720_000, 1_000_000] {
+            let frame = at(t_us);
+            assert_eq!((frame.width, frame.height), (whole.width, whole.height), "canvas at {t_us} µs");
+        }
+        assert!(word_fade_ages(text, &words, 1_000_000).is_none(), "settled after the last word fades in");
+        // Word 1 is partway visible at 0.08 s and word 2 is not drawn yet.
+        let first_only = renderer.render_spoken("First", &look, 1.0, 900.0, None, &[]).image;
+        assert!(ink(&early) > 0 && ink(&early) < ink(&first_only), "word 1 is partly faded in");
+        let (w, h) = (whole.width as usize, whole.height as usize);
+        let columns: Vec<usize> = (0..w).filter(|&x| (0..h).any(|y| whole.data[(y * w + x) * 4 + 3] > 0)).collect();
+        let (left, right) = (*columns.first().unwrap(), *columns.last().unwrap());
+        let span = right - left + 1;
+        let right_band = (left + span * 3 / 4)..=right;
+        let band_ink = |image: &Image, band: std::ops::RangeInclusive<usize>| {
+            band.map(|x| (0..h).map(|y| u64::from(image.data[(y * w + x) * 4 + 3])).sum::<u64>()).sum::<u64>()
+        };
+        assert_eq!(band_ink(&early, right_band.clone()), 0, "word 2 is hidden before it is spoken");
+        // At 0.58 s word 1 is full and word 2 is partway visible.
+        let left_band = left..=(left + span / 4);
+        let right_full = right_band.clone();
+        let same = |image: &Image, xs: &std::ops::RangeInclusive<usize>| {
+            xs.clone().all(|x| {
+                (0..h).all(|y| {
+                    let i = (y * w + x) * 4;
+                    image.data[i..i + 4] == whole.data[i..i + 4]
+                })
+            })
+        };
+        assert!(same(&mid, &left_band), "word 1 is fully drawn at 0.58 s");
+        assert!(band_ink(&mid, right_band.clone()) > 0, "word 2 has started to show at 0.58 s");
+        assert!(band_ink(&mid, right_full) < band_ink(&whole, right_band), "word 2 is still fading in at 0.58 s");
+        assert!(ink(&mid) < ink(&whole), "the caption is not all there yet");
+        // Without word times, words still stagger in one after another from the start.
+        assert!(word_fade_ages("one two", &[], 50_000).is_some());
+        assert!(word_fade_ages("one two", &[], 500_000).is_none());
+        // The last frame of the fade, and the settled caption, are the normal caption exactly.
+        let last = renderer.render_fading(text, &look, 1.0, 900.0, None, &[], &[10.0; 12]).image;
+        assert_eq!(last.data, whole.data, "the last frame of the fade is the caption that stays");
+        let mut plain = look.clone();
+        plain.word_fade = false;
+        let normal = renderer.render_spoken(text, &plain, 1.0, 900.0, None, &[]).image;
+        assert_eq!(whole.data, normal.data, "settled caption matches the normal look");
     }
 
     fn bundled_renderer() -> TextRenderer {

@@ -41,8 +41,9 @@ pub const MIGRATIONS: &[Migration] = &[];
 /// shapes, and masks that take away (`Transform::masks`), 16 more than one timeline
 /// (`Project::timelines`), 17 locked tracks (`Track::locked`) and flipped pictures (`Clip::flips`), 18 a dimmed room
 /// (`Background::Blur::dim`), key words on a line of their own (`Keywords::line`) and letters that sharpen out of a colour
-/// (`TextStyle::arrive_from`), 19 the team a video is made for (`Project::team`).
-const ADDS_ONLY: &[u32] = &[2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19];
+/// (`TextStyle::arrive_from`), 19 the team a video is made for (`Project::team`), 20 words that fade in one by one
+/// (`TextStyle::word_fade`).
+const ADDS_ONLY: &[u32] = &[2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20];
 
 /// The formats from `version` on that a step brings a file up from.
 fn steps(version: u32) -> impl Iterator<Item = u32> {
@@ -506,6 +507,30 @@ mod tests {
         assert_eq!(saved["version"], 18);
         let opened = read(&serde_json::to_vec(&saved).unwrap()).unwrap();
         assert!(opened.project.format() == 18 && !opened.migrated() && !opened.newer());
+
+        // Nuzky before format 20 would save such a text without its word fade.
+        let restyle = serde_json::json!({"type": "restyleTrack", "trackId": "t", "style": {"wordFade": true}});
+        project.apply(serde_json::from_value(restyle).unwrap()).unwrap();
+        let saved = serde_json::to_value(Saved::new(&project)).unwrap();
+        assert_eq!(saved["version"], 20);
+        let opened = read(&serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert!(opened.project.format() == 20 && !opened.migrated() && !opened.newer());
+        assert_eq!(opened.project, project);
+    }
+
+    /// The bundled caption style Fade in uses word fade, so a project with it saves in format 20.
+    #[test]
+    fn fade_in_caption_preset_loads_with_word_fade() {
+        let preset = crate::edit::caption_preset("Fade in").expect("Fade in caption style");
+        assert!(preset.style.word_fade);
+        assert_eq!(preset.style.font_family.as_deref(), Some("Lexend"));
+        assert_eq!(preset.style.shadow.as_ref().map(|shadow| shadow.blur), Some(24.0));
+        let out = preset.anim_out.as_ref().expect("Fade in exit animation");
+        assert_eq!((out.kind, out.duration_us), (crate::model::AnimationKind::Fade, 150_000));
+        let mut project = read(OLD.as_bytes()).unwrap().project;
+        let restyle = serde_json::json!({"type": "restyleTrack", "trackId": "t", "style": {"wordFade": true}});
+        project.apply(serde_json::from_value(restyle).unwrap()).unwrap();
+        assert_eq!(project.format(), 20);
     }
 
     #[test]

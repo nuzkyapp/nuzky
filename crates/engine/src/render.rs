@@ -31,7 +31,7 @@ use crate::object::{Objects, Shown};
 use crate::plugin_effects::{self, Loaded, Lookup};
 use crate::retime::NEAR_US;
 use crate::stabilize::{Cameras, Found as Camera};
-use crate::text::{TextRenderer, TextStats, letter_ages};
+use crate::text::{TextRenderer, TextStats, letter_ages, word_fade_ages};
 use crate::worker::{Missed, Patience, STALL, VideoWorker};
 
 const BACKGROUND_SIZE: f32 = 96.0;
@@ -407,13 +407,23 @@ fn placement(
             // Karaoke: the word being said, by its place in the whole text, which a typewriter reveals from the start.
             let spoken = style.highlight.as_ref().and_then(|_| spoken_word(text, words, t_us - clip.start_us));
             let keys = key_words(text, words, style.keywords.as_ref().and_then(|k| k.pick));
-            let mut ages = style.arrive_from.as_ref().and_then(|_| letter_ages(text, words, t_us - clip.start_us));
+            let fading = style.arrive_from.is_none() && style.word_fade;
+            let mut ages = if style.arrive_from.is_some() {
+                letter_ages(text, words, t_us - clip.start_us)
+            } else if style.word_fade {
+                word_fade_ages(text, words, t_us - clip.start_us)
+            } else {
+                None
+            };
             // A typewriter shows more and more of the text as it is laid out whole: key words on a line of their own
             // would change places as the words around them come.
-            if end < text.len() && (style.arrive_from.is_some() || style.key_line().is_some()) {
+            if end < text.len() && (style.arrive_from.is_some() || style.word_fade || style.key_line().is_some()) {
                 ages.get_or_insert_with(|| vec![f32::MAX; text.len()])[end..].fill(-1.0);
             }
             let text = match ages {
+                Some(ages) if fading => {
+                    text_renderer.render_fading(text, &style, scale, wrap * scale, spoken, &keys, &ages)
+                }
                 Some(ages) => text_renderer.render_arriving(text, &style, scale, wrap * scale, spoken, &keys, &ages),
                 None => text_renderer.render_spoken(&text[..end], &style, scale, wrap * scale, spoken, &keys),
             };
@@ -3145,6 +3155,7 @@ mod tests {
             even_lines: false,
             language: None,
             arrive_from: None,
+            word_fade: false,
         };
         for (id, start) in [("out", 0), ("in", 1_000_000)] {
             let mut clip = Clip::new(
@@ -3350,6 +3361,7 @@ mod tests {
             even_lines: false,
             language: None,
             arrive_from: None,
+            word_fade: false,
         };
         // The longest reel caption, 15 characters, is wider than the safe area at 95 px and wraps.
         let segment = CaptionSegment {
@@ -3408,6 +3420,7 @@ mod tests {
             even_lines: false,
             language: None,
             arrive_from: None,
+            word_fade: false,
         };
         let image = text.render("Ahoj světe", &style, 1.0, 972.0).image;
         let clip = Clip::new(
@@ -3485,6 +3498,7 @@ mod tests {
             even_lines: false,
             language: None,
             arrive_from: None,
+            word_fade: false,
         };
         let word = |text: &str, start: i64, end: i64| CaptionWord {
             text: text.into(),
