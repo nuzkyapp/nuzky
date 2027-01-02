@@ -209,7 +209,10 @@ pub(crate) fn stopped_short(words: &[TimelineWord], languages: Spoken) -> Vec<[u
             || last.is_one_of(LINKS) && !last.is_one_of(LISTS) && last.token != "that"
             || last.is_one_of(PRONOUNS) && said[from..k].iter().all(|s| s.is_one_of(JOINS));
         if comma && clause && open && k + 1 - from <= GIVEN_UP_WORDS && last.word.asset_id == next.word.asset_id {
-            found.push([said[from].at, last.at]);
+            // "We went down and we lived there for, I slept…" gives up only what follows the "and".
+            let clause = |&m: &usize| said[m].is_one_of(JOINS) && said[m + 1].is_one_of(PRONOUNS);
+            let start = (from + 1..k.saturating_sub(1)).rev().find(clause).unwrap_or(from);
+            found.push([said[start].at, last.at]);
         }
         if last.has_punctuation() || last.word.asset_id != next.word.asset_id {
             from = k + 1;

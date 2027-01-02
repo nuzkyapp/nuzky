@@ -1,4 +1,4 @@
-//! The pictures of a graphics card's video decoder: a Windows card's, and a Mac's in an export.
+//! The pictures of a hardware video decoder: a Windows graphics card's, and a Mac's or a phone's in an export.
 
 use std::path::{Path, PathBuf};
 
@@ -9,10 +9,11 @@ use ffmpeg_next as ff;
 use crate::media::VideoDecoder;
 
 /// Reads the pictures a Windows graphics card decoded, and compares some with the software decoder's: the first few of
-/// the file, and a few from a keyframe every `CHECK_EVERY_US` on. Windows computers have cards and drivers of many
-/// makers and ages, and one that decodes wrongly reports no error, while the copy made from its pictures stays. A Mac's
-/// ignores where a file crops its pictures on the left or at the top, and changes the colours of one with transparency:
-/// that is wrong from the first picture, so the first few are enough.
+/// the file, and a few again `CHECK_EVERY_US` or more away from the last ones, forwards or back. Windows computers and
+/// Android phones have decoders and drivers of many makers and ages, and one that decodes wrongly reports no error,
+/// while the copy or the export made from its pictures stays. Apple's ignores where a file crops its pictures on the
+/// left or at the top, and changes the colours of one with transparency: that is wrong from the first picture, so the
+/// first few are enough.
 pub(crate) struct Card {
     path: PathBuf,
     /// Copied from the card, in its layout. New memory for every picture of 4K took longer than filling it.
@@ -21,12 +22,13 @@ pub(crate) struct Card {
     pictures: Vec<frame::Video>,
     /// The software decoder and how many more pictures to compare with it.
     software: Option<(VideoDecoder, usize)>,
-    next_us: i64,
+    /// Where the last check started.
+    checked_us: Option<i64>,
 }
 
 /// Enough for the frames between the first two a phone's encoder predicts from.
 const CHECKED_FRAMES: usize = 5;
-const CHECK_EVERY_US: i64 = 10_000_000;
+const CHECK_EVERY_US: u64 = 10_000_000;
 
 impl Card {
     pub fn new(path: &Path) -> Self {
@@ -35,7 +37,7 @@ impl Card {
             copied: frame::Video::empty(),
             pictures: Vec::new(),
             software: None,
-            next_us: i64::MIN,
+            checked_us: None,
         }
     }
 
@@ -76,17 +78,22 @@ impl Card {
     /// Checks that a jump in the file cut short start again where it lands.
     pub fn jumped(&mut self) {
         if self.software.take().is_some() {
-            self.next_us = i64::MIN;
+            self.checked_us = None;
         }
     }
 
     /// Errs when the card's picture at `t` is not the software decoder's.
     pub fn compare(&mut self, t: i64, card: &frame::Video) -> Result<()> {
-        if self.next_us == i64::MIN || card.is_key() && t >= self.next_us {
+        // MediaCodec does not say which pictures are keyframes.
+        let starts = card.is_key() || cfg!(target_os = "android");
+        let due = self
+            .checked_us
+            .is_none_or(|checked| !cfg!(target_vendor = "apple") && starts && t.abs_diff(checked) >= CHECK_EVERY_US);
+        if due {
             let mut software = VideoDecoder::open(&self.path)?;
             software.seek(t)?;
             self.software = Some((software, CHECKED_FRAMES));
-            self.next_us = if cfg!(target_os = "macos") { i64::MAX } else { t.saturating_add(CHECK_EVERY_US) };
+            self.checked_us = Some(t);
         }
         let Some((software, left)) = &mut self.software else { return Ok(()) };
         let mut plain = false;

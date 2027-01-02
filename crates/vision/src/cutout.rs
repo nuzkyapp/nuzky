@@ -20,8 +20,9 @@ const AGAINST_MOST: f32 = 1.5;
 const BESIDE_PERSON: f32 = 0.5;
 /// The share of the outline before that stays where the picture holds still.
 const HELD_STILL: f32 = 0.5;
-/// Until somebody sits, the recogniser looks only every so many times it is given frames, about twice a second.
-const LOOKS_EVERY: usize = 8;
+/// Until somebody sits, the recogniser looks only every so many times it is given frames, about twice a second: a phone
+/// is given twice as many at once (`nuzky_engine::matte`).
+const LOOKS_EVERY: usize = if cfg!(any(target_os = "ios", target_os = "android")) { 4 } else { 8 };
 
 pub struct Cutout {
     matting: Matting,
@@ -53,13 +54,29 @@ impl Cutout {
             (self.given, self.seen, self.last) = (0, None, None);
         }
         let Some(newest) = pictures.last() else { return Ok(Vec::new()) };
-        let looks = self.seen.is_some() || self.given.is_multiple_of(LOOKS_EVERY);
+        let looks = self.given.is_multiple_of(LOOKS_EVERY);
         self.given += 1;
-        let now = if looks { Some(self.people.find(newest, size, cancel)?) } else { None };
-        let now = now.filter(|now| self.seen.is_some() || now.seated);
+        let (matting, people) = (&mut self.matting, &mut self.people);
+        let mut outlines = |sat| -> Result<Vec<Vec<f32>>> {
+            let each = pictures.iter().enumerate();
+            each.map(|(i, picture)| matting.alpha(picture, size, first && i == 0, sat, cancel)).collect()
+        };
+        let (now, outlines) = if self.seen.is_some() {
+            // Both networks look at once: what the recogniser sees no longer decides how the other one looks.
+            let (now, outlines) = std::thread::scope(|scope| {
+                let now = scope.spawn(|| people.find(newest, size, cancel));
+                let outlines = outlines(true);
+                (now.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)), outlines)
+            });
+            (Some(now?), outlines?)
+        } else {
+            let now = if looks { Some(people.find(newest, size, cancel)?) } else { None };
+            let now = now.filter(|now| now.seated);
+            let outlines = outlines(now.is_some())?;
+            (now, outlines)
+        };
         let mut alphas = Vec::with_capacity(pictures.len());
-        for (i, picture) in pictures.iter().enumerate() {
-            let mut alpha = self.matting.alpha(picture, size, first && i == 0, now.is_some(), cancel)?;
+        for (i, (picture, mut alpha)) in pictures.iter().zip(outlines).enumerate() {
             if let Some(now) = &now {
                 let before = self.seen.as_ref().unwrap_or(now);
                 let share = (i + 1) as f32 / pictures.len() as f32;

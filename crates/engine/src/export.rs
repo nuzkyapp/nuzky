@@ -18,7 +18,8 @@ pub use crate::encoder::{EncoderChoice, FormatOffer, Target, VideoCodec, VideoEn
 use crate::loudness::{Limiter, Meter, balance_change, db_to_gain};
 use crate::media::{Scaler, init};
 use crate::model::{AssetKind, CHANNELS, Clip, ClipContent, Project, SAMPLE_RATE, Track, TrackKind};
-use crate::render::{Pending, Renderer, Wait};
+use crate::planes::Layout;
+use crate::render::{Pending, Renderer};
 use crate::replace::{in_use, remove, replace};
 use crate::retime::NEAR_US;
 
@@ -932,6 +933,9 @@ fn encode(
     renderer.use_mattes(cache_dir.to_path_buf(), Pending::Fail);
     renderer.wait_for_effects();
     renderer.draw_an_export();
+    if PHONE {
+        renderer.take_coded(project);
+    }
     let (w, h) = output_size(project, options, renderer.max_texture_dimension())?;
     let first_frame = frame_count(span.start, fps);
     let total_frames = (frame_count(span.end, fps) - first_frame).max(1);
@@ -968,6 +972,7 @@ fn encode(
     };
     let rate = options.bitrate.map_or(Rate::Quality(options.crf), Rate::Bits);
     let mut file = VideoWriter::create(out, &Video { target, codec, rate, speed: &options.preset })?;
+    let planes = file.planes().filter(|layout| PHONE && renderer.give_planes(layout));
     let clear;
     let project = if target.codec.is_transparent() {
         clear = without_background(project);
@@ -984,18 +989,14 @@ fn encode(
     let mut ahead = None;
     let mut render = |i| {
         let mut start = |i| renderer.start(project, frame_time_us(first_frame + i, fps), (w, h), cancel);
-        let t = frame_time_us(first_frame + i, fps);
-        let pixels = if PHONE {
-            // An app in the background may not draw, so a phone's frame is not left with the GPU meanwhile.
-            renderer.render_until(project, t, w, h, Wait::Exact, true, cancel)?
-        } else {
-            let started = match ahead.take() {
-                Some(started) => started,
-                None => start(i)?,
-            };
-            ahead = (i + 1 < total_frames).then(|| start(i + 1)).transpose()?;
-            renderer.finish(started, cancel)?
+        let started = match ahead.take() {
+            Some(started) => started,
+            None => start(i)?,
         };
+        // While drawing is held, the next frame waits until this one is out of the GPU, which the hold waits for.
+        let next = i + 1 < total_frames && !crate::hold::held();
+        ahead = next.then(|| start(i + 1)).transpose()?;
+        let pixels = renderer.finish(started, cancel)?;
         progress(ExportProgress {
             phase: ExportPhase::Rendering,
             frame: i + 1,
@@ -1005,8 +1006,16 @@ fn encode(
         Ok(pixels)
     };
     let write = |i, pixels: Vec<u8>| {
-        watch.frame(i, &pixels, w, h, options.hdr);
-        file.frame(i, &pixels)?;
+        match &planes {
+            Some(layout) => {
+                watch.planes(i, &pixels, layout);
+                file.frame_in_planes(i, &pixels, layout)?;
+            }
+            None => {
+                watch.frame(i, &pixels, w, h, options.hdr);
+                file.frame(i, &pixels)?;
+            }
+        }
         let next = crate::audio::us_to_samples(frame_time_us(first_frame + i + 1, fps)) - first_sample;
         file.sound_until(next.min(total_samples), |pos, mix| {
             sound.fill(project, first_sample + pos, mix);
@@ -1249,12 +1258,24 @@ impl VideoWriter {
         })
     }
 
+    /// The layout the encoder takes its pictures in, where the graphics chip can make it.
+    pub(crate) fn planes(&self) -> Option<Layout> {
+        let Target { hdr, size: (w, h, _), .. } = self.target;
+        let fits = self.venc.pixel == if hdr { Pixel::P010LE } else { Pixel::YUV420P };
+        fits.then(|| Layout::new((w, h), hdr))
+    }
+
+    /// Frame `index` in the encoder's own `layout`.
+    pub(crate) fn frame_in_planes(&mut self, index: u64, planes: &[u8], layout: &Layout) -> Result<()> {
+        self.next_picture(index)?;
+        layout.copy(planes, &mut self.yuv);
+        self.send(index)
+    }
+
     /// Frame `index`: RGBA as the renderer draws it, `w` × `h`, rows without padding; 16-bit little-endian in HLG BT.2020
     /// for HDR.
     pub(crate) fn frame(&mut self, index: u64, pixels: &[u8]) -> Result<()> {
-        if self.breaks_at == Some(index) {
-            return Err(anyhow!("NUZKY_BREAK_HARDWARE_ENCODER").context(VideoEncoderFailed));
-        }
+        self.next_picture(index)?;
         let stride = self.rgba.stride(0);
         let (w, h, _) = self.target.size;
         let row = w as usize * if self.target.hdr { 8 } else { 4 };
@@ -1266,11 +1287,22 @@ impl VideoWriter {
                 crate::graphics::straight_alpha(dst);
             }
         }
-        // An encoder with frames in flight still reads the last one.
+        self.to_yuv.run(&self.rgba, &mut self.yuv).context("Converting the frame to YUV failed")?;
+        self.send(index)
+    }
+
+    /// Makes room for picture `index`: an encoder with frames in flight still reads the last one.
+    fn next_picture(&mut self, index: u64) -> Result<()> {
+        if self.breaks_at == Some(index) {
+            return Err(anyhow!("NUZKY_BREAK_HARDWARE_ENCODER").context(VideoEncoderFailed));
+        }
         if unsafe { ff::ffi::av_frame_is_writable(self.yuv.as_mut_ptr()) } == 0 {
             self.yuv = tagged_frame(self.yuv.format(), &self.target);
         }
-        self.to_yuv.run(&self.rgba, &mut self.yuv).context("Converting the frame to YUV failed")?;
+        Ok(())
+    }
+
+    fn send(&mut self, index: u64) -> Result<()> {
         self.yuv.set_pts(Some(index as i64));
         self.venc.send(&self.yuv).context(VideoEncoderFailed)?;
         self.drain_video()
@@ -1442,6 +1474,19 @@ fn to_yuv(w: u32, h: u32, yuv: Pixel, hdr: bool) -> Result<Scaler> {
         if hdr { (Pixel::RGBA64LE, ff::ffi::SWS_CS_BT2020) } else { (Pixel::RGBA, ff::ffi::SWS_CS_ITU709) };
     let colorspace = [(ff::ffi::SWS_CS_DEFAULT, true), (matrix, false)];
     Scaler::new((rgba, w, h), (yuv, w, h), scaling::Flags::BICUBIC, colorspace)
+}
+
+/// The picture of `size` in `pixels`, as the renderer draws it, in the encoder's format `yuv`.
+#[cfg(test)]
+pub(crate) fn converted(pixels: &[u8], (w, h): (u32, u32), yuv: Pixel, hdr: bool) -> frame::Video {
+    let mut rgba = frame::Video::new(if hdr { Pixel::RGBA64LE } else { Pixel::RGBA }, w, h);
+    let (stride, row) = (rgba.stride(0), pixels.len() / h as usize);
+    for (to, from) in rgba.data_mut(0).chunks_exact_mut(stride).zip(pixels.chunks_exact(row)) {
+        to[..row].copy_from_slice(from);
+    }
+    let mut picture = frame::Video::new(yuv, w, h);
+    to_yuv(w, h, yuv, hdr).unwrap().run(&rgba, &mut picture).unwrap();
+    picture
 }
 
 /// Ceiling in dBTP the limiter holds the levelled mix under. The AAC encoder adds peaks of its

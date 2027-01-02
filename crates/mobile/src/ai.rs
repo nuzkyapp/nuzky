@@ -316,7 +316,8 @@ pub fn send(host: &Arc<Host>, path: &Path, cache: &Path, send: Send) -> Result<V
     let reader = Reader { known: Known::new(host, path, &conversation.owner).ok(), styled: true };
     let mut prompt = message(cache, &send.text, &send.context, &project, &reader).map_err(anyhow::Error::msg)?;
     let run = in_app_tools(host.clone(), path, conversation.owner.clone(), Some(assistant::phone(cache)))?;
-    let using = Using { service, model: send.model.clone(), effort: send.effort, guide, tools };
+    let session = Some(conversation.session.clone());
+    let using = Using { service, model: send.model.clone(), effort: send.effort, guide, tools, session };
     let team = match send.team {
         Some(ask) => {
             anyhow::ensure!(
@@ -381,6 +382,7 @@ struct Using {
     effort: Option<String>,
     guide: String,
     tools: Value,
+    session: Option<String>,
 }
 
 impl Using {
@@ -391,14 +393,14 @@ impl Using {
         run: Arc<dyn Tools>,
         emit: impl FnMut(AgentEvent) + std::marker::Send + 'static,
     ) -> Result<Turn> {
-        let Using { service, model, effort, guide, tools } = self.clone();
+        let Using { service, model, effort, guide, tools, session } = self.clone();
         if let Some(service) = service {
             let key = key(service)?.with_context(|| {
                 format!("NOT_SIGNED_IN: Add your {} API key in Settings, AI for editing.", service.company())
             })?;
             let (api, run) = (reach(service).0, for_claude(run));
             return Turn::claude_api(
-                ClaudeRequest { service, api, key, model, effort, guide, tools, prompt, history, run },
+                ClaudeRequest { service, api, key, model, effort, guide, tools, prompt, session, history, run },
                 emit,
             );
         }

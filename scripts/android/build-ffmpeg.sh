@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Builds LGPL FFmpeg static libraries for Android arm64-v8a, with MediaCodec for hardware video,
-# dav1d for AV1 and LAME for MP3. ffmpeg-p010.patch hands MediaCodec's encoders 10-bit frames, which HDR needs and
-# FFmpeg does not do by itself.
+# dav1d for AV1 and LAME for MP3. ffmpeg-p010.patch hands 10-bit frames to MediaCodec's encoders and takes them
+# from its decoders, which HDR needs and FFmpeg does not do by itself.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 VERSION=8.1.3
 SHA256=7138d28c96d9d3e3af4ee3d8cad72741f8ffb40da90c1112235dea3ecd3178a3
 API=26
-ROOT="$HOME/.cache/nuzky/deps/ffmpeg-android-$VERSION-dav1d-lame-p010"
+ROOT="$HOME/.cache/nuzky/deps/ffmpeg-android-$VERSION-dav1d-lame-p010-both"
 ARCHIVE="$ROOT/ffmpeg-$VERSION.tar.xz"
 PREFIX="$ROOT/arm64-v8a"
 WORK="$ROOT/build/arm64-v8a"

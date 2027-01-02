@@ -693,12 +693,21 @@ pub enum From {
 }
 
 impl Frames {
+    /// To look at single frames.
     pub fn open(asset: &Asset, side: u32) -> Result<Self> {
-        let decoder = VideoDecoder::open(Path::new(&asset.path))?;
+        Ok(Self::of(VideoDecoder::open(Path::new(&asset.path))?, asset, side))
+    }
+
+    /// To read many frames in a row, with the hardware's decoder where there is one.
+    pub fn open_to_follow(asset: &Asset, side: u32) -> Result<Self> {
+        Ok(Self::of(VideoDecoder::open_to_read(Path::new(&asset.path))?, asset, side))
+    }
+
+    fn of(decoder: VideoDecoder, asset: &Asset, side: u32) -> Self {
         let size = matte_size(decoder.source_size());
         let (upright, outline) = upright_pixels(size, asset);
         let fps = if asset.fps > 0.0 { asset.fps.min(240.0) } else { 30.0 };
-        Ok(Self {
+        Self {
             image: decoder.is_image(),
             decoder,
             square: upright_pixels((side, side), asset).1,
@@ -712,7 +721,7 @@ impl Frames {
             pending: [None, None],
             last: i64::MIN,
             backward: false,
-        })
+        }
     }
 
     /// The size of the outlines as stored, and upright.
@@ -776,8 +785,7 @@ impl Frames {
 
     fn squeezed(&mut self, frame: &ffmpeg_next::frame::Video, t: i64) -> Result<Vec<u8>> {
         let small = self.decoder.convert(frame, t, self.side, self.side)?;
-        let pixels = small.data.as_chunks::<4>().0;
-        Ok(self.square.iter().flat_map(|&i| pixels[i]).collect())
+        Ok(crate::matte::turned(&small.data, &self.square))
     }
 
     /// The next frame's time and its upright square of RGBA; `None` past the last one of the file.

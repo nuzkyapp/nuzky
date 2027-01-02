@@ -90,7 +90,7 @@ pub fn prepare(
     if todo.is_empty() {
         return Ok(());
     }
-    let mut decoder = VideoDecoder::open(Path::new(&asset.path))?;
+    let mut decoder = VideoDecoder::open_to_read(Path::new(&asset.path))?;
     let runs = runs_of(todo);
     let (w, h) = decoder.source_size();
     let scale = (motion::LONG_SIDE as f32 / w.max(h).max(1) as f32).min(1.0);

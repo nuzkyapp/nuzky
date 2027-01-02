@@ -1,7 +1,8 @@
 //! ONNX Runtime sessions of the models, each with its own input layout and output decoding.
 use std::borrow::Cow;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -36,6 +37,88 @@ fn builder(threads: usize) -> Result<SessionBuilder> {
     }
     // Threads that wait for each other in a loop take the processor from everything else, the most on a busy computer.
     builder.with_intra_op_spinning(false).map_err(ort_error)
+}
+
+/// A builder of sessions on the graphics chip, with the sizes the model leaves open set to `sizes`; an error where
+/// there is no Core ML. iOS takes the chip from an app in the background, so runs go through `with_chip`.
+#[cfg_attr(not(target_vendor = "apple"), allow(unused_variables))]
+pub(crate) fn chip_builder(sizes: &[(&str, i64)]) -> Result<SessionBuilder> {
+    #[cfg(target_vendor = "apple")]
+    {
+        use ort::ep::coreml::{ComputeUnits, CoreML, ModelFormat};
+        let chip = CoreML::default()
+            .with_model_format(ModelFormat::MLProgram)
+            .with_compute_units(ComputeUnits::CPUAndGPU)
+            .with_static_input_shapes(true)
+            .build()
+            .error_on_failure();
+        crate::runtime::require()?;
+        let mut builder = Session::builder().map_err(ort_error)?.with_execution_providers([chip]).map_err(ort_error)?;
+        for (name, size) in sizes {
+            builder = builder.with_dimension_override(*name, *size).map_err(ort_error)?;
+        }
+        Ok(builder)
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    bail!("No model runs on this graphics chip")
+}
+
+/// The graphics chip's session of a model the processor can run as well, for a video, whose pictures all have one size.
+/// The chip takes seconds to get ready, so it does on a thread of its own once a few pictures came, and the processor
+/// goes on meanwhile.
+#[derive(Default)]
+struct Chip {
+    size: (usize, usize),
+    seen: usize,
+    making: Option<JoinHandle<Result<Session>>>,
+    session: Option<Session>,
+}
+
+/// Whether an iPhone's graphics chip looks at videos for people and faces. A simulator has no Core ML for it, and a
+/// computer's processor is quick enough.
+const DRAWS_VIDEO: bool = cfg!(all(target_os = "ios", not(target_abi = "sim")));
+/// Pictures of one size after which more are likely to come.
+const VIDEO: usize = 12;
+
+impl Chip {
+    /// The session for the next picture, of `size`, once it is there; `make` makes it and runs it once, which takes the
+    /// longest.
+    fn next(
+        &mut self,
+        size: (usize, usize),
+        make: impl FnOnce() -> Result<Session> + Send + 'static,
+    ) -> Option<&mut Session> {
+        if self.size != size {
+            *self = Self { size, ..Self::default() };
+        }
+        self.seen += 1;
+        if self.seen == VIDEO && DRAWS_VIDEO {
+            self.making = std::thread::Builder::new().name("chip".into()).spawn(make).ok();
+        }
+        if let Some(made) = self.making.take_if(|making| making.is_finished()) {
+            match made.join() {
+                Ok(Ok(session)) => self.session = Some(session),
+                Ok(Err(error)) => log::warn!("Going on on the processor: {error:#}"),
+                Err(_) => log::warn!("Going on on the processor: getting the chip ready crashed"),
+            }
+        }
+        self.session.as_mut()
+    }
+
+    /// Leaves the rest to the processor after a run that failed with `error`, unless `cancel` ended it.
+    fn give_up(&mut self, error: &anyhow::Error, cancel: &AtomicBool) -> Result<()> {
+        check_cancel(cancel)?;
+        log::warn!("Going on on the processor: {error:#}");
+        self.session = None;
+        Ok(())
+    }
+}
+
+/// Waits until the app may use the graphics chip and keeps it from being taken away during a run.
+pub(crate) fn with_chip<T>(cancel: &AtomicBool, run: impl FnOnce() -> Result<T>) -> Result<T> {
+    let _running = nuzky_engine::hold::drawing(cancel);
+    check_cancel(cancel)?;
+    run()
 }
 
 pub(crate) fn check_cancel(cancel: &AtomicBool) -> Result<()> {
@@ -109,7 +192,13 @@ impl Detection {
 
 /// YuNet (OpenCV Zoo): BGR 0..255 in, padded to a multiple of 32; decoding follows OpenCV's
 /// `FaceDetectorYN`.
-pub struct Yunet(Session);
+///
+/// In a video an iPhone's graphics chip looks, on an iPhone 17 in a third of the time.
+pub struct Yunet {
+    processor: Session,
+    file: PathBuf,
+    chip: Chip,
+}
 
 const YUNET_STRIDES: [usize; 3] = [8, 16, 32];
 const YUNET_MIN_SCORE: f32 = 0.6;
@@ -117,7 +206,29 @@ const YUNET_NMS: f32 = 0.3;
 
 impl Yunet {
     pub fn load(dir: &Path) -> Result<Self> {
-        Ok(Self(session(&crate::models::YUNET.path(dir), 1)?))
+        let file = crate::models::YUNET.path(dir);
+        Ok(Self { processor: session(&file, 1)?, file, chip: Chip::default() })
+    }
+
+    fn look(&mut self, (pw, ph): (usize, usize), input: &[f32], cancel: &AtomicBool) -> Result<Vec<Output>> {
+        let shape = [1, 3, ph, pw];
+        if let Some(_running) = nuzky_engine::hold::drawing_now() {
+            let file = self.file.clone();
+            let make = move || {
+                let sizes = [("height", ph as i64), ("width", pw as i64)];
+                let mut session = chip_builder(&sizes)?.commit_from_file(file).map_err(ort_error)?;
+                let (nothing, go_on) = (vec![0.0; 3 * ph * pw], AtomicBool::new(false));
+                with_chip(&go_on, || run(&mut session, &shape, &nothing, &go_on))?;
+                Ok(session)
+            };
+            if let Some(chip) = self.chip.next((pw, ph), make) {
+                match run(chip, &shape, input, cancel) {
+                    Ok(seen) => return Ok(seen),
+                    Err(error) => self.chip.give_up(&error, cancel)?,
+                }
+            }
+        }
+        run(&mut self.processor, &shape, input, cancel)
     }
 
     pub fn detect(&mut self, frame: &Frame, cancel: &AtomicBool) -> Result<Vec<Detection>> {
@@ -132,7 +243,7 @@ impl Yunet {
                 }
             }
         }
-        let outputs = run(&mut self.0, &[1, 3, ph, pw], &input, cancel)?;
+        let outputs = self.look((pw, ph), &input, cancel)?;
         if outputs.len() != 12 {
             bail!("Unexpected face detector outputs");
         }
@@ -460,10 +571,17 @@ impl Selfie {
 
 /// Robust Video Matting: the frames of a stretch of video in order, the person's alpha in every pixel out. It
 /// carries what it saw in the frames before to the next, so the outline holds still and hair stays hair.
+///
+/// In a video an iPhone's graphics chip draws it (`lean::sized`), on an iPhone 17 in 27 instead of 73 ms and with a
+/// thirteenth of the processor's work, the same to five decimal places.
 pub struct Matting {
-    session: Session,
+    processor: Session,
+    file: PathBuf,
+    chip: Chip,
     /// Its recurrent state after the last frame, `r1` to `r4`; none at the start of a stretch.
     state: Option<[DynValue; 4]>,
+    /// The sizes of the state, once a frame was drawn.
+    sizes: [Vec<i64>; 4],
 }
 
 /// The longer side the model looks at the frame with; its refiner brings the alpha back to the size it was given.
@@ -476,7 +594,9 @@ impl Matting {
     /// Takes up to four cores, half of them on smaller machines, so the editor stays responsive beside it.
     pub fn load(dir: &Path) -> Result<Self> {
         let threads = std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 4));
-        Ok(Self { session: session(&crate::models::MATTING.path(dir), threads)?, state: None })
+        let file = crate::models::MATTING.path(dir);
+        let processor = session(&file, threads)?;
+        Ok(Self { processor, file, chip: Chip::default(), state: None, sizes: Default::default() })
     }
 
     /// The person's alpha, 0..1, in each pixel of an upright RGBA frame, which follows the one given before
@@ -499,31 +619,78 @@ impl Matting {
                 src[c * w * h + i] = levels[p[c] as usize];
             }
         }
-        let zeros = || Tensor::from_array((vec![1usize, 1, 1, 1], vec![0f32])).map(|t| t.into_dyn()).map_err(ort_error);
-        let state = match self.state.take().filter(|_| !first) {
-            Some(state) => state,
-            None => [zeros()?, zeros()?, zeros()?, zeros()?],
-        };
+        if first {
+            self.state = None;
+        }
         let ratio = (MATTING_LOOK / width.max(height) as f32).min(1.0);
-        let mut inputs: Vec<(Cow<'_, str>, SessionInputValue<'_>)> = vec![
-            ("src".into(), Tensor::from_array((vec![1usize, 3, h, w], src)).map_err(ort_error)?.into()),
+        let (src, shape) = (&src[..], vec![1usize, 3, h, w]);
+        if let Some(_running) = nuzky_engine::hold::drawing_now() {
+            let (file, sizes) = (self.file.clone(), self.sizes.clone());
+            let make = move || {
+                let (h, w) = (h as i64, w as i64);
+                let states = MATTING_STATE.into_iter().zip(sizes.iter().cloned());
+                let inputs: Vec<_> = std::iter::once(("src", vec![1, 3, h, w])).chain(states).collect();
+                let file = std::fs::read(&file).context("Loading the person model")?;
+                let model = crate::lean::sized(&file, &inputs, ("downsample_ratio", ratio));
+                let model = model.context("The person model is not built as expected")?;
+                let mut session = chip_builder(&[])?.commit_from_memory(&model).map_err(ort_error)?;
+                let nothing = Tensor::from_array((vec![1, 3, h, w], vec![0f32; (3 * h * w) as usize]));
+                let nothing = vec![("src".into(), nothing.map_err(ort_error)?.into())];
+                let go_on = AtomicBool::new(false);
+                with_chip(&go_on, || Self::draw(&mut session, nothing, None, sizes, &go_on))?;
+                Ok(session)
+            };
+            if let Some(chip) = self.chip.next((w, h), make) {
+                let src = TensorRef::from_array_view((shape.clone(), src)).map_err(ort_error)?;
+                let nothing = self.sizes.each_ref().map(|size| size.clone());
+                match Self::draw(chip, vec![("src".into(), src.into())], self.state.as_ref(), nothing, cancel) {
+                    Ok((alpha, state)) => return self.keep(alpha, state, w * h),
+                    Err(error) => self.chip.give_up(&error, cancel)?,
+                }
+            }
+        }
+        let inputs: Vec<(Cow<'_, str>, SessionInputValue<'_>)> = vec![
+            ("src".into(), TensorRef::from_array_view((shape, src)).map_err(ort_error)?.into()),
             ("downsample_ratio".into(), Tensor::from_array((vec![1usize], vec![ratio])).map_err(ort_error)?.into()),
         ];
-        inputs.extend(MATTING_STATE.into_iter().zip(state).map(|(name, value)| (Cow::from(name), value.into())));
-        let session = &mut self.session;
-        let (alpha, state) = cancellable(cancel, |options| {
+        let nothing = std::array::from_fn(|_| vec![1; 4]);
+        let (alpha, state) = Self::draw(&mut self.processor, inputs, self.state.as_ref(), nothing, cancel)?;
+        self.keep(alpha, state, w * h)
+    }
+
+    /// Runs the model after the frame that left `state`, or after none, which is a state of zeros of the sizes `nothing`.
+    fn draw<'a>(
+        session: &mut Session,
+        mut inputs: Vec<(Cow<'a, str>, SessionInputValue<'a>)>,
+        state: Option<&'a [DynValue; 4]>,
+        nothing: [Vec<i64>; 4],
+        cancel: &AtomicBool,
+    ) -> Result<(DynValue, [DynValue; 4])> {
+        match state {
+            Some(state) => inputs.extend(MATTING_STATE.into_iter().zip(state).map(|(n, v)| (n.into(), v.into()))),
+            None => {
+                for (name, size) in MATTING_STATE.into_iter().zip(nothing) {
+                    let zeros = vec![0f32; size.iter().product::<i64>() as usize];
+                    inputs.push((name.into(), Tensor::from_array((size, zeros)).map_err(ort_error)?.into()));
+                }
+            }
+        }
+        cancellable(cancel, |options| {
             let mut outputs = session.run_with_options(inputs, options).map_err(ort_error)?;
             let mut take =
                 |name: &str| outputs.remove(name).with_context(|| format!("The person model gave no {name}"));
-            let alpha = take("pha")?;
-            let state = [take("r1o")?, take("r2o")?, take("r3o")?, take("r4o")?];
-            Ok((alpha, state))
-        })?;
+            Ok((take("pha")?, [take("r1o")?, take("r2o")?, take("r3o")?, take("r4o")?]))
+        })
+    }
+
+    fn keep(&mut self, alpha: DynValue, state: [DynValue; 4], pixels: usize) -> Result<Vec<f32>> {
         let (shape, alpha) = alpha.try_extract_tensor::<f32>().map_err(ort_error)?;
-        anyhow::ensure!(alpha.len() == w * h, "Unexpected person alpha of shape {shape:?}");
-        let alpha = alpha.to_vec();
+        anyhow::ensure!(alpha.len() == pixels, "Unexpected person alpha of shape {shape:?}");
+        for (size, state) in self.sizes.iter_mut().zip(&state) {
+            *size = state.try_extract_tensor::<f32>().map_err(ort_error)?.0.to_vec();
+        }
         self.state = Some(state);
-        Ok(alpha)
+        Ok(alpha.to_vec())
     }
 }
 
@@ -558,8 +725,10 @@ const IN_HAND: [std::ops::RangeInclusive<usize>; 6] = [27..=34, 37..=43, 44..=61
 const SEATED_CELLS: usize = 12;
 
 impl People {
+    /// Two cores of an iPhone are as fast as three, which share the work with slower ones, and take a third less power.
     pub fn load(dir: &Path) -> Result<Self> {
-        let threads = std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 4));
+        let half = std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 4));
+        let threads = if cfg!(target_os = "ios") { half.min(2) } else { half };
         Ok(Self(session(&crate::models::PEOPLE.path(dir), threads)?))
     }
 
