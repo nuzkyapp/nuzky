@@ -642,7 +642,8 @@ pub struct GetTranscript {
     pub limit: Option<usize>,
     /// next_cursor of the page before.
     pub cursor: Option<String>,
-    /// List the pauses cut out in cuts too, with the ids that bring them back, instead of only their number, cut_pauses.
+    /// List the pauses cut out in cuts too, with the ids that bring them back, instead of only their number on this
+    /// page, cut_pauses.
     #[serde(default)]
     pub cut_pauses: bool,
 }

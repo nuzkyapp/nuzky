@@ -6139,6 +6139,8 @@ mod transcript_tests {
         let pcm = nuzky_engine::audio::pcm_path(&backend.host.cache_dir, &project.assets[0]);
         std::fs::create_dir_all(pcm.parent().unwrap()).unwrap();
         std::fs::write(&pcm, samples.iter().flat_map(|s| s.to_ne_bytes()).collect::<Vec<u8>>()).unwrap();
+        let run = backend.call("begin_run", json!({"label": "pauses"})).unwrap().structured_content.unwrap()["run_id"]
+            .clone();
         let state = backend.host.session.state().unwrap();
         let key = backend.get_transcript(GetTranscript::default(), &state).unwrap()["transcript_key"].clone();
         let plan = |more: Value| {
@@ -6158,20 +6160,17 @@ mod transcript_tests {
         let chosen = plan(json!({"delete": [[2, 2]]}));
         assert!(cut(&chosen, 2_600_000) && heard(&chosen), "{chosen}");
 
-        // Cut pauses are only counted until asked for, and come back by their ids.
-        let run = backend.host.session.begin_run("pauses".into()).unwrap().run_id;
+        // Cut pauses are only counted until asked for; one comes back by its id.
         plan(json!({"run_id": run, "dry_run": false}));
-        let read = |args: Value| {
-            let state = backend.host.session.state().unwrap();
-            backend.dispatch("get_transcript", args, &state).unwrap()
-        };
+        let state = backend.host.session.state().unwrap();
+        let read = |args: Value| backend.dispatch("get_transcript", args, &state).unwrap();
         let (short, long) = (read(json!({})), read(json!({"cut_pauses": true})));
         let listed = long["cuts"].as_array().unwrap();
         assert!(listed.len() > 1 && short["cuts"] == json!([]) && short["cut_pauses"] == listed.len(), "{short}");
-        let ids: Vec<_> = listed.iter().map(|cut| cut["id"].clone()).collect();
-        let edits = json!([{"type": "restoreSpeechCuts", "ids": ids}]);
+        let edits = json!([{"type": "restoreSpeechCuts", "ids": [listed[1]["id"]]}]);
         backend.call("apply_edits", json!({"run_id": run, "request_id": "back", "edits": edits})).unwrap();
-        assert_eq!(backend.host.session.state().unwrap().project.duration_us(), project.duration_us());
+        let back = backend.host.session.state().unwrap().project.duration_us() - state.project.duration_us();
+        assert_eq!(listed[1]["duration_us"], back);
         drop(backend);
         std::fs::remove_dir_all(dir).unwrap();
     }

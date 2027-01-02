@@ -1285,7 +1285,7 @@ What is said and shown, with the time of every word.
 **Input**
 
 - `cursor` (string; optional): next_cursor of the page before.
-- `cut_pauses` (boolean; optional): List the pauses cut out in cuts too, with the ids that bring them back, instead of only their number, cut_pauses.
+- `cut_pauses` (boolean; optional): List the pauses cut out in cuts too, with the ids that bring them back, instead of only their number on this page, cut_pauses.
 - `detail` (one of `"full"`, `"sentences"`; optional): sentences instead of words, to read a long video cheaply.
 - `limit` (integer; optional): Sentences per page, 1-500 (100 with a cursor); a page also ends at about 45000 characters.
 - `range_us` (array of integers; optional): Half-open timeline interval; word indices remain global.
