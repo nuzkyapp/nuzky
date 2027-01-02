@@ -33,6 +33,12 @@ const SPEECH = {
   cleanUp: { label: 'Clean up', name: 'Clean up speech', main: true },
 };
 
+/** Opens a panel of the whole video, also from beside a selected clip, whose own tools would stand in its way. */
+function openTool(panel: string) {
+  select(null);
+  openPanel(panel);
+}
+
 /**
  * The steps of a finished video, each as the project is now, with one button that opens the place it is done in. They only
  * open a place, so they work while the AI edits.
@@ -81,8 +87,8 @@ export function StatusTool({ project }: { project: Project }) {
         detail={captions.count ? [counted(captions.count, 'caption'), captions.style].filter(Boolean).join(' · ') : 'None'}
         actions={[
           captions.count
-            ? { label: 'Edit', name: 'Edit captions', run: () => openPanel('captions') }
-            : { label: 'Add', name: 'Add captions', run: () => openPanel('captions') },
+            ? { label: 'Edit', name: 'Edit captions', run: () => openTool('captions') }
+            : { label: 'Add', name: 'Add captions', run: () => openTool('captions') },
         ]}
       />
       <Step
@@ -98,7 +104,7 @@ export function StatusTool({ project }: { project: Project }) {
                   label: 'Suggest',
                   name: 'Suggest zooms',
                   why: transcribed(view) ? null : 'Transcribe the timeline first.',
-                  run: () => openPanel('zoom'),
+                  run: () => openTool('zoom'),
                 },
               ]
         }
