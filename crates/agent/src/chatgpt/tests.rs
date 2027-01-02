@@ -181,7 +181,12 @@ impl Fixture {
                 Ok(if renew { "renewed-token" } else { "test-token" }.into())
             }),
         };
-        let turn = Turn::chatgpt(request, move |event| drop(tx.send(event))).unwrap();
+        let shown = move |event| {
+            if event != AgentEvent::Step {
+                tx.send(event).ok();
+            }
+        };
+        let turn = Turn::chatgpt(request, shown).unwrap();
         Self { turn, events, calls, run, history, renew }
     }
     fn finish(&self) -> Vec<AgentEvent> {
@@ -442,6 +447,8 @@ fn stop_during_tool_ends_promptly_and_answers_pending_call() {
     assert_eq!(f.calls.recv_timeout(Duration::from_secs(3)).unwrap(), ("cut".into(), json!({"at": 2})));
     let running = f.events.recv_timeout(Duration::from_secs(1)).unwrap();
     assert!(matches!(running, AgentEvent::Tool { status: ToolStatus::Running, input: Some(_), .. }));
+    let kept = f.history.lock().unwrap().clone();
+    assert_eq!((kept.len(), &kept[3]["call_id"]), (4, &json!("call-1")), "kept before the tool runs");
     f.turn.stop();
     assert_eq!(f.events.recv_timeout(Duration::from_secs(1)).unwrap(), AgentEvent::Done { stopped: true });
     assert!(f.run.ended.load(Ordering::Acquire));

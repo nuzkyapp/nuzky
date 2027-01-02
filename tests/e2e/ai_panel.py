@@ -392,6 +392,11 @@ def ai_panel_chatgpt(r):
         check('the editor locks and the live steps show Reading the guide, Read the project and Editing',
               wait(lambda: r.state()['aiRun'], 15)
               and wait(lambda: all(s in panel(r)['text'] for s in ('Reading the guide', 'Read the project', 'Editing')) and r.state()['aiRun'], 10), panel(r)['text'])
+        said = [i for p in (r.work / 'data/nuzky/chats').glob('*/*.json') for i in json.loads(p.read_text())['history']]
+        asked = [i['call_id'] for i in said if i['type'] == 'function_call']
+        check('the chat on disk holds the steps while it works, each call answered, so it goes on after a crash',
+              agent(r)['status'] == 'working' and any(i.get('name') == 'apply_edits' for i in said)
+              and sorted(asked) == sorted(i['call_id'] for i in said if i['type'] == 'function_call_output'), said[1:])
         wait(lambda: agent(r)['status'] == 'idle' and 'run' in agent(r)['kinds'], 20)
         saved = json.loads(r.saved_project().read_text())
         main = next(t['clips'] for t in saved['tracks'] if t['id'] == 'main')

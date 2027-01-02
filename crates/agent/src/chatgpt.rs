@@ -44,9 +44,9 @@ const NO_PLAN: &str = "ChatGPT hasn't allowed Nuzky to use your plan yet. Open C
 const TOO_LONG: &str = "ChatGPT can read only so much of one chat, and this one is past it. Start a new chat with your message; this one stays here to read, and your edits stay in the project.";
 /// How much of a problem in an unknown shape the panel and the log show.
 const MAX_SENT_CHARS: usize = 500;
-/// What a call the turn stopped before it finished answers, as ChatGPT needs an answer to every call.
-pub(crate) const STOPPED: &str =
-    "RUN_STOPPED: the user stopped you before this call finished. Read get_state before changing anything.";
+/// What a call answers that the user's Stop or the end of the app cut off, as ChatGPT needs an answer to every call.
+pub(crate) const STOPPED: &str = "RUN_STOPPED: you were stopped before this call answered, so its edit may be in the \
+project already. Read get_state before changing anything.";
 
 /// Nuzky's tools as the turn runs them, in the app.
 pub trait Tools: Send + Sync + 'static {
@@ -68,7 +68,7 @@ pub struct ChatGptRequest {
     pub tools: Value,
     pub prompt: Message,
     /// The conversation as the Responses API takes it, as `input`. Nuzky keeps it: nothing is stored
-    /// on OpenAI's side. The turn adds what it keeps once it ends.
+    /// on OpenAI's side. The turn adds to it with every `AgentEvent::Step`.
     pub history: Arc<Mutex<Vec<Value>>>,
     /// A valid access token; `true` renews it although it has not expired, after ChatGPT refused it.
     pub token: Arc<dyn Fn(bool) -> Result<String> + Send + Sync>,
@@ -125,7 +125,22 @@ fn run(req: &ChatGptRequest, stop: &Arc<AtomicBool>, inbox: &Waiting, emit: &mut
         before
     };
     *req.history.lock().unwrap() = kept;
+    if !stop.load(Ordering::Acquire) {
+        emit(AgentEvent::Step);
+    }
     end
+}
+
+/// Has Nuzky save the conversation so far, in case the app ends before the turn does. A call about to run counts as cut
+/// off, so its edit is never made twice. A stopped turn saves nothing more, as its project may be closing.
+fn keep(req: &ChatGptRequest, items: &[Value], stop: &AtomicBool, emit: &mut dyn FnMut(AgentEvent)) {
+    if stop.load(Ordering::Acquire) {
+        return;
+    }
+    let mut kept = items.to_vec();
+    answer_missing(&mut kept);
+    *req.history.lock().unwrap() = kept;
+    emit(AgentEvent::Step);
 }
 
 /// Messages the user sent while ChatGPT works; None once the turn takes no more.
@@ -166,6 +181,7 @@ fn converse(
     let question = req.tools.is_null();
     let mut answered = false;
     for _ in 0..MAX_ROUNDS {
+        keep(req, items, stop, emit);
         let mut tools = Vec::new();
         if !question {
             if let Some(addition) = addition(&req.tools, items) {
@@ -223,6 +239,7 @@ fn converse(
             }
         }
         for call in &calls {
+            keep(req, items, stop, emit);
             let Some(output) = run_call(req, call, stop, emit) else {
                 return (AgentEvent::Done { stopped: true }, true);
             };

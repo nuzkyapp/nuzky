@@ -283,7 +283,7 @@ impl Team {
                 }
                 vec![event]
             }
-            AgentEvent::Session { .. } => vec![event],
+            AgentEvent::Session { .. } | AgentEvent::Step => vec![event],
             AgentEvent::Done { stopped: false } if !self.together.load(Ordering::Acquire) => {
                 let (held, plan) = self.reader.lock().unwrap().finish();
                 let mut shown: Vec<_> =
@@ -577,7 +577,9 @@ impl Team {
                 }
             }
             // It ends with its state.
-            AgentEvent::Session { .. } | AgentEvent::Done { .. } | AgentEvent::Error { .. } => return,
+            AgentEvent::Session { .. } | AgentEvent::Step | AgentEvent::Done { .. } | AgentEvent::Error { .. } => {
+                return;
+            }
         }
         self.shell.emit(TeamEvent::Member { member: i, event: event.clone() });
     }
