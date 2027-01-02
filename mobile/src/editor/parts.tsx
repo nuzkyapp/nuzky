@@ -427,8 +427,10 @@ export function Option({ label, value, onPress }: { label: string; value: string
   return (
     <Pressable accessibilityRole="button" accessibilityLabel={`${label}, ${value}`} onPress={onPress} style={styles.option}>
       <Text style={styles.optionLabel}>{label}</Text>
-      <View style={styles.value}>
-        <Text style={styles.valueLabel}>{value}</Text>
+      <View style={[styles.value, styles.optionValue]}>
+        <Text numberOfLines={1} style={[styles.valueLabel, styles.optionValue]}>
+          {value}
+        </Text>
         <ChevronRight size={14} color={color.muted} />
       </View>
     </Pressable>
@@ -786,7 +788,8 @@ const styles = StyleSheet.create({
   note: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 28 },
   noteText: { flex: 1, color: color.fg, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
   noteAction: { color: color.accent, fontFamily: font.semibold, fontSize: 13 },
-  option: { height: 44, paddingHorizontal: 2, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  option: { height: 44, paddingHorizontal: 2, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 },
+  optionValue: { flexShrink: 1 },
   optionLabel: { color: color.fg, fontFamily: font.regular, fontSize: 14 },
   value: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   valueLabel: { color: color.muted, fontFamily: font.regular, fontSize: 14 },

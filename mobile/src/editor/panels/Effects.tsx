@@ -24,7 +24,7 @@ import { changeClips, selectMade, showChange, type Change } from '../clipActions
 import { useIssues } from '../looks';
 import { ColorRow, LockNote, Note, PanelFrame, PanelHead, PanelTabs, SliderRow } from '../parts';
 import { endEdits } from '../previewEdits';
-import { useLock, type Item } from '../state';
+import { useLock, usePanelState, type Item } from '../state';
 import { TileRow, type Scene, type Tile } from '../Tiles';
 import { pictureOnly, useMainItem, useMoment, useRested } from './Look';
 
@@ -47,7 +47,7 @@ const VIEWS = [
 /** The effects of the main video under the playhead, or ones that hit for a moment there, from the dock. */
 export function EffectsTool({ project }: { project: Project }) {
   const item = useMainItem(project);
-  const [view, setView] = useState<'clip' | 'moment'>('clip');
+  const [view, setView] = usePanelState<'clip' | 'moment'>('effects.view', 'clip');
   const tabs = <PanelTabs label="Effects" value={view} onChange={setView} tabs={[...VIEWS]} />;
   if (item && view === 'moment') return <Moments project={project} tabs={tabs} />;
   if (item) return <Effects key={item.clip.id} project={project} item={item} tabs={tabs} />;

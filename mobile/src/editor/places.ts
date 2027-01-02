@@ -1,4 +1,6 @@
-import { contentOf, type Whole } from '../layout';
+import { Platform } from 'react-native';
+
+import { contentOf, middleOf, type Whole } from '../layout';
 
 export type Rect = { left: number; top: number; width: number; height: number };
 
@@ -46,6 +48,10 @@ const SCRIPT = 110;
 /** The least the video keeps over a panel with the keyboard under it. */
 const LEAST_VIDEO = 120;
 
+const ANDROID = Platform.OS === 'android';
+/** The least height of a panel that is more than the words of a text over the keyboard. */
+const LEAST_PANEL = 200;
+
 export const isWide = (aspect: number) => aspect > 1.1;
 
 type Given = {
@@ -66,12 +72,27 @@ export function placesOf(given: Given): Places {
   const { layout } = given.whole;
   const content = contentOf(given.whole);
   if (layout === 'stacked') return stacked(given);
+  if (ANDROID) return betweenBars(given, content);
   const places = (layout === 'pages' ? pages : layout === 'sideways' ? sideways : page)(given, content.width);
   return content.left ? moved(places, content.left) : places;
 }
 
-function moved(places: Places, by: number): Places {
-  const at = <T extends { left: number }>(rect: T): T => ({ ...rect, left: rect.left + by });
+/** Android's status bar lies over the window and its navigation under it, so two pages stand between them. */
+function betweenBars(given: Given, { left, width }: { left: number; width: number }): Places {
+  const { whole, keyboard } = given;
+  const { top, bottom } = whole.insets;
+  const between = { ...given, whole: { ...whole, height: whole.height - top - bottom }, keyboard: Math.max(0, keyboard - bottom) };
+  const places = moved(pages(between, width), left, top);
+  const { buttons } = places;
+  return buttons?.kind === 'column' ? { ...places, buttons: { ...buttons, bottom: buttons.bottom + bottom } } : places;
+}
+
+function moved(places: Places, by: number, down = 0): Places {
+  const at = <T extends { left: number; top?: number }>(rect: T): T => ({
+    ...rect,
+    left: rect.left + by,
+    ...(rect.top !== undefined && { top: rect.top + down }),
+  });
   const { title, video, buttons, transport, timeline, panel, film } = places;
   return {
     ...places,
@@ -216,8 +237,10 @@ function sideways({ whole: { height }, aspect, open, keyboard, words }: Given, w
 function pages({ whole, aspect, open, keyboard }: Given, width: number): Places {
   const { height } = whole;
   /** The fold, from where the content starts: with the edge at the left the left page is the narrow one. */
-  const middle = Math.round(whole.width / 2 - contentOf(whole).left);
-  const own = { left: middle + 17, width: width - middle - 25 };
+  const fold = middleOf(whole);
+  const middle = fold.from - contentOf(whole).left;
+  const right = fold.to - contentOf(whole).left;
+  const own = { left: right + 17, width: width - right - 25 };
   const row = { left: own.left + 6, width: own.width - 12 };
   const top = 54;
   const end = keyboard ? height - keyboard - 8 : Infinity;
@@ -226,7 +249,8 @@ function pages({ whole, aspect, open, keyboard }: Given, width: number): Places 
   const shown = keyboard ? height - keyboard - 28 : height - 40;
 
   if (open === 'words') {
-    const room = { left: 64, top: 20, width: middle - 128, height: Math.min(shown, height - 169) };
+    /** On a nearly square window the video needs the room at its other side too. */
+    const room = { left: 64, top: 20, width: middle - (ANDROID ? 81 : 128), height: Math.min(shown, height - 169) };
     return {
       ...NONE,
       title,
@@ -234,21 +258,22 @@ function pages({ whole, aspect, open, keyboard }: Given, width: number): Places 
       buttons: { kind: 'column', left: 16 - SEEN, bottom: 130 },
       film: { left: 30, top: height - 131, width: middle - 61, height: 30 },
       transport: { left: 30, top: height - 87, width: middle - 61, height: TRANSPORT },
-      panel: { left: middle, top: 0, width: width - middle, height },
+      panel: { left: right, top: 0, width: width - right, height },
       page: true,
     };
   }
   if (isWide(aspect)) {
     const lanes = { left: 0, width, strip: false };
     if (open === 'nothing') {
-      const tall = height - 277;
+      const tall = ANDROID ? Math.min(height - 277, (width - 144) / aspect) : height - 277;
+      const under = 18 + tall;
       return {
         ...NONE,
-        title: { left: 85, top: height - 231, width: middle - 95, height: TRANSPORT, middle: false },
+        title: { left: 85, top: under + 28, width: middle - 95, height: TRANSPORT, middle: false },
         video: { left: 72, top: 18, width: width - 144, height: tall },
         buttons: { kind: 'column', left: 28 - SEEN, bottom: height - 18 - tall - SEEN },
-        transport,
-        timeline: { ...lanes, top: height - 179, height: 179 },
+        transport: { ...transport, top: under + 28 },
+        timeline: { ...lanes, top: under + 80, height: height - under - 80 },
       };
     }
     const across = middle - 37;
@@ -278,16 +303,24 @@ function pages({ whole, aspect, open, keyboard }: Given, width: number): Places 
       ? { kind: 'column', left: 16 - SEEN, bottom: 35 - SEEN }
       : { kind: 'row', left: 16 - SEEN, top: height - 89 - SEEN, width: middle - 39 + 2 * SEEN, height: TARGET },
     transport,
-    timeline: { left: middle, top: height - 179, width: width - middle, height: 179, strip: false },
+    timeline: { left: right, top: height - 179, width: width - right, height: 179, strip: false },
     panel: { ...own, top, height: Math.min(height - 297, end - top) },
   };
 }
 
-function stacked({ whole: { width, height }, aspect, open, keyboard, words, reading }: Given): Places {
-  const fold = height / 2;
-  const title = { left: 84, top: 22, width: 320, height: 48, middle: false };
-  const video = { left: 18, top: 84, width: width - 36, height: fold - 35 - 84 };
+function stacked({ whole: { width, height, insets, fold: across }, aspect, open, keyboard, words, reading }: Given): Places {
+  const head = ANDROID ? insets.top + 8 : 22;
+  const foot = ANDROID ? insets.bottom + 70 : 87;
+  const above = across?.across ? across.top : height / 2;
+  const fold = across?.across ? across.top + across.height : height / 2;
+  const title = { left: 84, top: head, width: 320, height: 48, middle: false };
+  const video = { left: 18, top: head + 62, width: width - 36, height: above - 35 - head - 62 };
   const from = fold + 28;
+  /** With the keyboard over the lower half of Android's short window, the panel stands beside the video over the fold. */
+  if (ANDROID && keyboard && open !== 'nothing' && height - keyboard - fold - 28 < (words ? TYPING : LEAST_PANEL)) {
+    const half = (width - 48) / 2;
+    return { ...NONE, title, video: { ...video, width: half }, panel: { left: 30 + half, top: video.top, width: half, height: video.height + 19 } };
+  }
   if (keyboard && open !== 'nothing') {
     const end = height - keyboard - 8;
     const room = end - fold - 20;
@@ -298,7 +331,8 @@ function stacked({ whole: { width, height }, aspect, open, keyboard, words, read
     return { ...NONE, title, video: { ...video, height: from - 8 - video.top }, panel: { ...panel, top: from, height: end - from } };
   }
   if (reading) {
-    const beside = !isWide(aspect);
+    /** Android's short lower half has no room for the script over Stop. */
+    const beside = !isWide(aspect) || (ANDROID && height - insets.bottom - from < RECORDING + SCRIPT + 120);
     const across = Math.min(300, video.height * aspect);
     const tall = RECORDING + (beside ? 0 : SCRIPT);
     const lanes = from + tall + 12;
@@ -311,7 +345,7 @@ function stacked({ whole: { width, height }, aspect, open, keyboard, words, read
       timeline: { left: 0, top: lanes, width, height: height - lanes, strip: false },
     };
   }
-  const dock = { left: 20, top: height - 87, width: width - 40, height: 62 };
+  const dock = { left: 20, top: height - foot, width: width - 40, height: 62 };
   const shared = {
     title,
     video,

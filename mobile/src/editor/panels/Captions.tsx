@@ -39,7 +39,7 @@ import {
 } from '../captions';
 import { facesBlocker } from '../faces';
 import { Chip, ChipRow, LockNote, Note, Option, PanelFrame, PanelHead, PanelTabs, SideRow } from '../parts';
-import { CAPTION_EDIT, useLock, usePanelSlot, type Item } from '../state';
+import { CAPTION_EDIT, useLock, usePanelSlot, usePanelState, type Item } from '../state';
 import { canvasUnit, scaleStyle } from '../styles';
 import type { ItemTool } from '../tools';
 import { CaptionLookTabs, KeyWords, StyleTiles, lookOf } from './CaptionLook';
@@ -199,9 +199,9 @@ function Start({ project, busy, children }: { project: Project; busy: boolean; c
   const settings = useSettings();
   const lock = useLock();
   const { chosen, clipIds } = useChosenClips(project);
-  const [style, setStyle] = useState({ name: FIRST_STYLE.name, look: lookOf(FIRST_STYLE) });
-  const [perCaption, setPerCaption] = useState<number | null>(null);
-  const [lines, setLines] = useState<number | null>(null);
+  const [style, setStyle] = usePanelState('captions.style', { name: FIRST_STYLE.name, look: lookOf(FIRST_STYLE) });
+  const [perCaption, setPerCaption] = usePanelState<number | null>('captions.perCaption', null);
+  const [lines, setLines] = usePanelState<number | null>('captions.lines', null);
   const online = useOnlineLook(clipIds);
   const latest = useEngine(latestJob('captions'));
   const whole = useOnlineLook();
@@ -261,8 +261,8 @@ function Made({ project, track, busy, children }: { project: Project; track: Tra
   const { language, uncaptioned, reworded } = useCaptionFacts(project);
   const left = useOnlineLook(uncaptioned.length > 0 ? uncaptioned : null);
   const recognised = useRecognised();
-  const [picked, setPicked] = useState<number | null>();
-  const [pickedLines, setPickedLines] = useState<number | null>();
+  const [picked, setPicked] = usePanelState<number | null | undefined>(`captions.picked.${track.id}`, undefined);
+  const [pickedLines, setPickedLines] = usePanelState<number | null | undefined>(`captions.pickedLines.${track.id}`, undefined);
   const model = recognised && choiceLabel(recognised.model);
   const online = useOnlineLook(clipIds);
   const latest = useEngine(latestJob('captions'));

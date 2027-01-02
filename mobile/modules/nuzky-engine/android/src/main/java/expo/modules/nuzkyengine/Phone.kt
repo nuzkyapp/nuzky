@@ -61,9 +61,11 @@ object Sound {
   }
 }
 
-/** Passes on that the phone runs out of memory or gets hot, on the scale of iOS. */
+/** Passes on that the phone runs out of memory or gets hot, on the scale of iOS, and that its display has another density. */
 object Health : ComponentCallbacks2 {
   fun watch(context: Context) {
+    density = context.resources.configuration.densityDpi
+    least = context.resources.configuration.smallestScreenWidthDp
     context.registerComponentCallbacks(this)
     if (Build.VERSION.SDK_INT < 29) return
     context.getSystemService(PowerManager::class.java).addThermalStatusListener { status ->
@@ -82,7 +84,15 @@ object Health : ComponentCallbacks2 {
   @Deprecated("Deprecated in Java")
   override fun onLowMemory() = Engine.tell("memoryPressure")
 
-  override fun onConfigurationChanged(newConfig: Configuration) {}
+  private var density = 0
+  private var least = 0
+
+  override fun onConfigurationChanged(newConfig: Configuration) {
+    if (density != 0 && density != newConfig.densityDpi) NuzkyEngineModule.measureAgain()
+    if (least != 0 && least != newConfig.smallestScreenWidthDp) NuzkyEngineModule.turnAgain()
+    density = newConfig.densityDpi
+    least = newConfig.smallestScreenWidthDp
+  }
 }
 
 /** The key the engine encrypts sign-ins and the Anthropic key under. A file keeps it wrapped by a key that never leaves

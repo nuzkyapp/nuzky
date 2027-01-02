@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import Svg, { Ellipse, Line, Path, Rect } from 'react-native-svg';
 
@@ -11,7 +10,7 @@ import { changeClips, selectMade, showChange, type Change } from '../clipActions
 import { Slide, Switch } from '../controls';
 import { ColorRow, PanelTabs } from '../parts';
 import { endEdits } from '../previewEdits';
-import { useLock, type Item } from '../state';
+import { useLock, usePanelState, type Item } from '../state';
 import { ToolPanel } from '../ToolPanel';
 import { COLORS } from './TextStyle';
 
@@ -75,7 +74,7 @@ type Tab = 'size' | 'fill' | 'outline';
 /** A shape's size, fill, outline and corners, or a line's length, thickness and colour. */
 export function ShapePanel({ project, item }: { project: Project; item: Item }) {
   const lock = useLock();
-  const [tab, setTab] = useState<Tab>('size');
+  const [tab, setTab] = usePanelState<Tab>('shape.tab', 'size');
   const { clip } = item;
   if (clip.content.type !== 'shape') return null;
   const { kind, style } = clip.content;

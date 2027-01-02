@@ -304,7 +304,7 @@ function Setup() {
                   accessibilityActions={[{ name: 'activate' }]}
                   onAccessibilityAction={() => go(1)}
                   maxFontSizeMultiplier={LARGE_TEXT}
-                  numberOfLines={1}
+                  numberOfLines={plated ? 2 : 1}
                   adjustsFontSizeToFit
                   pointerEvents="none"
                   style={[styles.swipe, plated && styles.plate]}>

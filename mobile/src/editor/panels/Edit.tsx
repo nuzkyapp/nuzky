@@ -32,7 +32,7 @@ import { readTranscript, removePauses } from '../../transcript';
 import type { Clip, Project } from '../../types';
 import { NOTHING_COPIED, deleteSides, pasteClips } from '../clipActions';
 import { PanelBody, PanelTabs } from '../parts';
-import { mainClips, openPanel, openTranscript, useEditor, useLock, useWideSlot } from '../state';
+import { mainClips, openPanel, openTranscript, useEditor, useLock, usePanelState, useWideSlot } from '../state';
 import { ToolPanel } from '../ToolPanel';
 
 /** The preview with Play, the panel's head and what is under the panel. */
@@ -126,7 +126,7 @@ export function EditTool({ project }: { project: Project }) {
   const speed = useSettings((s) => s.pauseSpeed);
   const [busy, setBusy] = useState<string | null>(null);
   const [said, setSaid] = useState<string | null>(null);
-  const [tab, setTab] = useState<'cut' | 'timeline'>('cut');
+  const [tab, setTab] = usePanelState<'cut' | 'timeline'>('edit.tab', 'cut');
   const snapping = useEditor((s) => s.snapping);
   const copied = useEditor((s) => s.clipboard?.length ?? 0);
   const splitWhy = useEngine((s) => why(splitTarget(project, Math.round(s.transport.tUs))));

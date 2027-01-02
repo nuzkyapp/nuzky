@@ -15,7 +15,7 @@ import { choice, color, field, font, timecode } from '../../theme';
 import type { Project, Snapshot } from '../../types';
 import { selectMade } from '../clipActions';
 import { KeyboardRoom, LockNote, PanelFrame, PanelHead, PanelTabs, SideRow } from '../parts';
-import { TEXT_EDIT, openPanel, select, usePanelSlot } from '../state';
+import { TEXT_EDIT, openPanel, select, usePanelSlot, usePanelState } from '../state';
 import { passEntry } from '../steps';
 import { canvasUnit, scaleStyle, useLock, usePresets, useSamples, type TextPreset } from '../styles';
 import { ShapeGrid } from './Shape';
@@ -107,7 +107,7 @@ async function addSticker(key: string) {
 }
 
 export function TextTool({ project }: { project: Project }) {
-  const [tab, setTab] = useState<Tab>('text');
+  const [tab, setTab] = usePanelState<Tab>('text.tab', 'text');
   const lock = useLock();
   useEffect(loadCatalog, []);
   return (
@@ -200,7 +200,7 @@ function EmojiGrid() {
   const groups = useMemo(() => catalog?.groups.filter((g) => g.items.some((i) => i.emoji !== null)) ?? [], [catalog]);
   const byKey = useMemo(() => new Map(groups.flatMap((g) => g.items.map((i) => [i.key, i] as const))), [groups]);
   const [group, setGroup] = useState(0);
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = usePanelState('text.query', '');
   const [found, setFound] = useState<StickerItem[] | null>(null);
   const [toning, setToning] = useState(false);
   const list = useEmojiList();

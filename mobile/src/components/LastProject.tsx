@@ -272,6 +272,7 @@ export function LastProject({
     <Animated.View
       pointerEvents={off ? 'none' : 'box-none'}
       accessibilityElementsHidden={off}
+      needsOffscreenAlphaCompositing={off}
       style={[styles.whole, page ? [styles.page, { width: space.width }] : { marginLeft: -space.left, marginRight: -space.right }, layout === 'stacked' && styles.overFold, off && styles.off, { transform: [{ translateY: held }] }]}>
       <Pressable
         accessibilityRole="button"

@@ -1,5 +1,5 @@
 import { ScanFace } from 'lucide-react-native';
-import { useRef, useState } from 'react';
+import { useRef } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { create } from 'zustand';
 
@@ -18,7 +18,7 @@ import { fileSize } from '../export/size';
 import { useAnswer, type Estimate } from '../exportQuality';
 import { ColorRow, LockNote, PanelFrame, PanelHead, PanelTabs, SliderRow } from '../parts';
 import { endEdits, showEdits } from '../previewEdits';
-import { MAIN_TRACK, projectDuration, type Item } from '../state';
+import { MAIN_TRACK, projectDuration, usePanelState, type Item } from '../state';
 import { useLock } from '../styles';
 import { ToolPanel } from '../ToolPanel';
 import { followOffer } from './Follow';
@@ -278,7 +278,7 @@ function Quality({ project }: { project: Project }) {
 
 /** The canvas format and what fills the space a picture of another shape leaves, and the project's quality. */
 export function FormatTool({ project }: { project: Project }) {
-  const [tab, setTab] = useState<'shape' | 'quality'>('shape');
+  const [tab, setTab] = usePanelState<'shape' | 'quality'>('format.tab', 'shape');
   const lock = useLock();
   const { cellular } = useOnline();
   const { why } = usePlacing();

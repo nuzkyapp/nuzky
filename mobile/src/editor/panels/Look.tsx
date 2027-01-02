@@ -35,7 +35,7 @@ import { CompareButton, useCompareWhileOpen } from '../Compare';
 import { importLut, loadLuts, removeLut, useIssues, useLuts } from '../looks';
 import { Action, LockNote, Note, PanelFrame, PanelHead, PanelTabs, SideRow, SliderRow } from '../parts';
 import { endEdits, useShowing } from '../previewEdits';
-import { MAIN_TRACK, assetName, itemsOf, mainClips, projectDuration, useEditor, useLock, type Item } from '../state';
+import { MAIN_TRACK, assetName, itemsOf, mainClips, projectDuration, useEditor, useLock, usePanelState, type Item } from '../state';
 import { TileRow, type Scene, type Tile } from '../Tiles';
 
 const ICONS: Record<keyof Adjust, LucideIcon> = {
@@ -192,7 +192,7 @@ export const LookPanel = ({ project, item }: { project: Project; item: Item }) =
  */
 export function LookPanels({ project, items, dock }: { project: Project; items: Item[]; dock?: boolean }) {
   const lock = useLock();
-  const [chosenTab, setTab] = useState<Tab>('filters');
+  const [chosenTab, setTab] = usePanelState<Tab>('look.tab', 'filters');
   useCompareWhileOpen();
   useEffect(() => endEdits, []);
   const [first] = items;

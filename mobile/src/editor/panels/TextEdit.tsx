@@ -12,7 +12,7 @@ import { FIXED_TEXT, color, field, font, liquidGlass } from '../../theme';
 import type { Clip, Project } from '../../types';
 import { useInView } from '../controls';
 import { KeyboardRoom, LockNote, PanelBody, PanelGlass, SideRow } from '../parts';
-import { openPanel, useEditorWidth, usePanelSlot, type Item } from '../state';
+import { openPanel, useEditorWidth, usePanelSlot, usePanelState, type Item } from '../state';
 import { passEntry } from '../steps';
 import { canvasUnit, changing, editNext, useDrawnTexts, useLock, usePresets, useSamples, type TextPreset, type TextStyle } from '../styles';
 import { Animations } from './Animation';
@@ -47,7 +47,7 @@ const REST = 470;
 export function TextEditPanel({ project, item }: { project: Project; item: Item }) {
   const lock = useLock();
   const { clip } = item;
-  const [tab, setTab] = useState<Tab>('font');
+  const [tab, setTab] = usePanelState<Tab>('textEdit.tab', 'font');
   const texts = useDrawnTexts(useMemo(() => [clip], [clip]));
   const restyle = useMemo(
     () =>

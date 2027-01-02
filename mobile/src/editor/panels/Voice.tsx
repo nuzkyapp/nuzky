@@ -8,7 +8,7 @@ import type { Clip, Project } from '../../types';
 import { Progress } from '../../ui';
 import { Switch } from '../controls';
 import { PanelTabs, SliderRow } from '../parts';
-import { useLock, type Item } from '../state';
+import { useLock, usePanelState, type Item } from '../state';
 import { ToolPanel } from '../ToolPanel';
 import { EFFECT_TABS, SoundEffect, effectOf } from './SoundEffects';
 
@@ -73,7 +73,7 @@ export const cleansUp = ({ content: c }: Clip) =>
 /** What cleans up the voice of a clip with sound, and what changes the sound on purpose; it opens at what the clip has. */
 export function VoicePanel({ project, item }: { project: Project; item: Item }) {
   const { clip } = item;
-  const [tab, setTab] = useState<'clean' | Choice['group']>(() => (cleansUp(clip) ? 'clean' : (effectOf(clip) ?? 'clean')));
+  const [tab, setTab] = usePanelState<'clean' | Choice['group']>('voice.tab', () => (cleansUp(clip) ? 'clean' : (effectOf(clip) ?? 'clean')));
   return (
     <ToolPanel title="Voice">
       <PanelTabs label="Voice" value={tab} onChange={setTab} tabs={[{ id: 'clean', label: 'Clean up' }, ...EFFECT_TABS]} />

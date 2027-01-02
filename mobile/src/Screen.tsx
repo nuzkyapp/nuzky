@@ -83,7 +83,7 @@ function TitleAside({ handed }: { handed: StoreApi<Handed> }) {
   const page = leftPageOf(useWhole());
   if (!shown || !page) return null;
   return (
-    <View pointerEvents="none" style={[styles.aside, { left: page.left + 28, width: page.width - 56 }]}>
+    <View pointerEvents="none" style={[styles.aside, { top: page.top + 24, left: page.left + 28, width: page.width - 56 }]}>
       <Text accessibilityRole="header" maxFontSizeMultiplier={LARGE_TEXT} style={styles.title}>
         {shown.title}
       </Text>
@@ -151,7 +151,7 @@ const styles = StyleSheet.create({
   screen: { flex: 1 },
   content: { overflow: 'visible' },
   buttons: { gap: 8 },
-  aside: { position: 'absolute', top: 24, gap: 4 },
+  aside: { position: 'absolute', gap: 4 },
   title: { color: color.fg, fontFamily: font.bold, fontSize: 34, letterSpacing: -0.8 },
   subtitle: { color: color.muted, fontFamily: font.medium, fontSize: 15, fontVariant: ['tabular-nums'] },
 });

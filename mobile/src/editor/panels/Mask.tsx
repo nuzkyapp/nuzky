@@ -43,6 +43,7 @@ import { ChipRow, PanelTabs } from '../parts';
 import type { Item } from '../state';
 import { ToolPanel } from '../ToolPanel';
 import { placed, useKeyframeNote } from './Transform';
+import { usePanelState } from '../state';
 
 /** A shape somebody drew, for the tile that draws one. */
 const DRAWN: Mask['points'] = [
@@ -91,7 +92,7 @@ type Value = 'x' | 'y' | 'width' | 'height' | 'rotation' | 'feather';
 export function MaskPanel({ project, item }: { project: Project; item: Item }) {
   const { clip } = item;
   const ids = [clip.id];
-  const [tabbed, setTabbed] = useState<Tab>('size');
+  const [tabbed, setTabbed] = usePanelState<Tab>('mask.tab', 'size');
   const [adding, setAdding] = useState(false);
   const shownMasks = useReadout((tUs) => JSON.stringify(masksAt(clip, tUs)));
   const masks = useMemo(() => JSON.parse(shownMasks) as Mask[], [shownMasks]);
