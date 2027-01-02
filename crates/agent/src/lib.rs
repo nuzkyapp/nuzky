@@ -50,7 +50,7 @@ pub use discover::{AgentInfo, SignIn, find, run, run_with_input, run_without_pat
 #[cfg(windows)]
 pub use discover::{kill_tree, no_window};
 pub use event::{AgentEvent, ErrorCode, ToolStatus};
-pub use flatpak::{Sandbox, hidden, on_host, one_file_only, runtime_dir, sandbox, videos, work_dir};
+pub use flatpak::{Sandbox, hidden, in_work_dir, on_host, one_file_only, runtime_dir, sandbox, videos, work_dir};
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub use installed::{McpServer, TurnRequest, gets_whole};
 pub use offer::{

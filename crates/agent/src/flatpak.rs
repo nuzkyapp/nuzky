@@ -218,6 +218,13 @@ pub fn work_dir() -> PathBuf {
     runtime_dir().filter(|d| d.is_dir()).unwrap_or_else(std::env::temp_dir).join("nuzky-agent")
 }
 
+/// Whether a file at `path` would be in `work_dir`, which the system or Nuzky empties, also through a link or `..`.
+pub fn in_work_dir(path: &Path) -> bool {
+    let Ok(own) = dunce::canonicalize(work_dir()) else { return false };
+    let folder = path.ancestors().skip(1).find_map(|folder| dunce::canonicalize(folder).ok());
+    folder.is_some_and(|folder| folder.starts_with(own))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
