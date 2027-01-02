@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { KeyboardAvoidingView, Modal, PanResponder, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { KeyboardAvoidingView, Modal, PanResponder, Platform, Pressable, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { create } from 'zustand';
 
@@ -19,6 +19,7 @@ type Ask = {
 };
 
 const RECENT = 8;
+const EDITOR_PANEL_WIDTH = 320;
 const HUES = 'linear-gradient(to right, #ff0000, #ffff00, #00ff00, #00ffff, #0000ff, #ff00ff, #ff0000)';
 
 const useAsk = create<{ ask: Ask | null }>(() => ({ ask: null }));
@@ -37,6 +38,9 @@ const clamp = (v: number) => Math.min(1, Math.max(0, v));
 
 function Picker({ ask }: { ask: Ask }) {
   const insets = useSafeAreaInsets();
+  const { width, height } = useWindowDimensions();
+  const sideways = width > height;
+  const [openedSideways] = useState(sideways);
   const recent = useSettings((s) => s.recentColors);
   const [hsv, setHsv] = useState(() => toHsv(ask.value));
   const [typed, setTyped] = useState<string | null>(null);
@@ -64,16 +68,27 @@ function Picker({ ask }: { ask: Ask }) {
   };
 
   return (
-    <Modal transparent statusBarTranslucent navigationBarTranslucent animationType="slide" onRequestClose={close}>
+    <Modal
+      transparent
+      statusBarTranslucent
+      navigationBarTranslucent
+      supportedOrientations={openedSideways ? ['portrait', 'landscape'] : ['portrait']}
+      animationType="slide"
+      onRequestClose={close}>
       <Pressable accessibilityLabel="Close" style={StyleSheet.absoluteFill} onPress={close} />
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.bottom} pointerEvents="box-none">
-        <View style={[styles.sheet, { paddingBottom: insets.bottom + 12 }]}>
+        <View
+          style={[
+            styles.sheet,
+            { paddingBottom: insets.bottom + 12 },
+            sideways && [styles.beside, { width: EDITOR_PANEL_WIDTH + insets.right, paddingRight: insets.right }],
+          ]}>
           <SheetHeader title={ask.title} onClose={close} closeLabel="Done" />
           <View style={styles.content}>
             <Area
               label="Saturation and brightness"
               value={`${Math.round(hsv.s * 100)} % saturation, ${Math.round(hsv.v * 100)} % brightness`}
-              style={[styles.square, { backgroundColor: toHex({ h: hsv.h, s: 1, v: 1 }) }]}
+              style={[styles.square, sideways && styles.squareBeside, { backgroundColor: toHex({ h: hsv.h, s: 1, v: 1 }) }]}
               at={{ x: hsv.s, y: 1 - hsv.v }}
               onStep={(d) => {
                 const next = { ...hsv, v: clamp(hsv.v + d * 0.05) };
@@ -210,8 +225,10 @@ const styles = StyleSheet.create({
     borderBottomWidth: 0,
     borderColor: color.rim,
   },
+  beside: { alignSelf: 'flex-end', borderTopRightRadius: 0 },
   content: { paddingHorizontal: 20, gap: 18 },
   square: { height: 190, borderRadius: 14 },
+  squareBeside: { height: 150 },
   white: { ...StyleSheet.absoluteFill, borderRadius: 14, backgroundImage: 'linear-gradient(to right, #ffffff, #ffffff00)' },
   black: { ...StyleSheet.absoluteFill, borderRadius: 14, backgroundImage: 'linear-gradient(to top, #000000, #00000000)' },
   hue: { height: 26, borderRadius: 13, backgroundImage: HUES },
