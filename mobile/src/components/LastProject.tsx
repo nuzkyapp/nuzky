@@ -2,7 +2,7 @@ import { File } from 'expo-file-system';
 import { useFocusEffect } from 'expo-router';
 import { Ellipsis, FileX } from 'lucide-react-native';
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Animated, Image, PixelRatio, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Animated, Image, PixelRatio, Pressable, StyleSheet, Text, View, useWindowDimensions, type GestureResponderEvent } from 'react-native';
 
 import { flipCrop, flipsOf } from '../../../src/lib/flip';
 import { transformAtPlayhead } from '../../../src/lib/keyframes';
@@ -230,7 +230,7 @@ export function LastProject({
   onNameTop: (y: number) => void;
   onOpen: () => void;
   /** Opens the menu of Home, where that has no other place. */
-  onMore?: () => void;
+  onMore?: (event: GestureResponderEvent) => void;
 }) {
   const whole = useWhole();
   const { insets, layout, side } = whole;
