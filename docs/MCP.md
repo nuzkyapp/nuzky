@@ -1285,7 +1285,7 @@ What is said and shown, with the time of every word.
 **Input**
 
 - `cursor` (string; optional): next_cursor of the page before.
-- `cut_pauses` (boolean; optional): List the pauses cut out in cuts too, with the ids that bring them back, instead of only their number on this page, cut_pauses.
+- `cut_pauses` (boolean; optional): List cut pauses in cuts too, with their ids, not just their number on this page.
 - `detail` (one of `"full"`, `"sentences"`; optional): sentences instead of words, to read a long video cheaply.
 - `limit` (integer; optional): Sentences per page, 1-500 (100 with a cursor); a page also ends at about 45000 characters.
 - `range_us` (array of integers; optional): Half-open timeline interval; word indices remain global.
@@ -1417,7 +1417,7 @@ Cut the video by words. Say what to delete or what to keep, or neither to only s
 - `keep_after_word_us` (integer; optional): Maximum silence after a kept word at a cut, 0-1000000 us; overrides EDIT.md Settings.
 - `keep_before_word_us` (integer; optional): Maximum silence before a kept word at a cut, 0-1000000 us; overrides EDIT.md Settings.
 - `pace` (one of `"fast"`, `"natural"`, `"calm"`; optional)
-- `ranges` (boolean; optional): Answer every range cut out too, only to name them to the user: the list is long, and a check needs just cuts, which names those that need a look.
+- `ranges` (boolean; optional): Also answer every range cut out, only to name them to the user; a check needs just cuts.
 - `request_id` (string; optional): Reuse this id with identical arguments to retry a failed save without cutting twice.
 - `run_id` (string; optional): Required unless dry_run is true.
 - `shorten_pauses_us` (integer; optional)

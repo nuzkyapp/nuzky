@@ -642,8 +642,7 @@ pub struct GetTranscript {
     pub limit: Option<usize>,
     /// next_cursor of the page before.
     pub cursor: Option<String>,
-    /// List the pauses cut out in cuts too, with the ids that bring them back, instead of only their number on this
-    /// page, cut_pauses.
+    /// List cut pauses in cuts too, with their ids, not just their number on this page.
     #[serde(default)]
     pub cut_pauses: bool,
 }
@@ -702,8 +701,7 @@ pub struct EditTranscript {
     pub reel: bool,
     #[serde(default)]
     pub dry_run: bool,
-    /// Answer every range cut out too, only to name them to the user: the list is long, and a check needs just cuts,
-    /// which names those that need a look.
+    /// Also answer every range cut out, only to name them to the user; a check needs just cuts.
     #[serde(default)]
     pub ranges: bool,
 }
