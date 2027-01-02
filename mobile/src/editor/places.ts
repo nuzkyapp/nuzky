@@ -39,8 +39,10 @@ const BESIDE = 64;
 const TYPING = 108;
 /** The least a panel needs between the fold and the keyboard: the words of a text and its tabs. */
 const LEAST_TYPED = 90;
-/** The panel of a voiceover that is being recorded, without its script. */
+/** The panel of a voiceover that is being recorded, without its script, and the script in it where none stands beside the
+ * video. */
 const RECORDING = 164;
+const SCRIPT = 110;
 /** The least the video keeps over a panel with the keyboard under it. */
 const LEAST_VIDEO = 120;
 
@@ -298,13 +300,14 @@ function stacked({ whole: { width, height }, aspect, open, keyboard, words, read
   if (reading) {
     const beside = !isWide(aspect);
     const across = Math.min(300, video.height * aspect);
-    const lanes = from + RECORDING + 12;
+    const tall = RECORDING + (beside ? 0 : SCRIPT);
+    const lanes = from + tall + 12;
     return {
       ...NONE,
       title,
       video: beside ? { ...video, left: 36, width: across } : video,
       script: beside ? { left: 36 + across + 36, top: video.top, width: width - across - 109, height: video.height } : null,
-      panel: { left: 12, top: from, width: width - 24, height: RECORDING },
+      panel: { left: 12, top: from, width: width - 24, height: tall },
       timeline: { left: 0, top: lanes, width, height: height - lanes, strip: false },
     };
   }
