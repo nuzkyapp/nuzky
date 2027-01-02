@@ -115,7 +115,7 @@ pub(crate) async fn exported<F: Future<Output = CallToolResult>>(
         return result;
     }
     let mut pages = Vec::new();
-    for look in frames::looks(&done, None) {
+    for look in frames::looks(&done) {
         let looked = ask("inspect_frames", look).await;
         if looked.is_error == Some(true) {
             break;

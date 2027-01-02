@@ -86,12 +86,6 @@ impl Backend {
         self
     }
 
-    /// Shows a finished export at the width ChatGPT asks for when it looks itself, half the tokens of the usual one.
-    pub fn with_small_frames(mut self) -> Self {
-        self.frame_width = Some(200);
-        self
-    }
-
     /// Gives a call that changes the project the run it is part of, opening one when none is.
     pub(super) fn enter_run(
         &self,
@@ -266,7 +260,7 @@ impl Backend {
             return Vec::new();
         }
         let job = if name == "rough_cut" { &answer["export"] } else { answer };
-        let looks = frames::looks(job, self.frame_width);
+        let looks = frames::looks(job);
         let Some(id) = job["job_id"].as_str().filter(|_| !looks.is_empty()) else { return Vec::new() };
         if job["owner"] != self.client.id.as_str() || !self.kept.lock().unwrap().seen.insert(id.to_owned()) {
             return Vec::new();

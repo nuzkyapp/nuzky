@@ -6,12 +6,12 @@ use super::*;
 const MOST_PAGES: usize = 3;
 
 /// What `inspect_frames` is asked for the frames of the export `job`, a call for each page; none while it runs.
-pub(crate) fn looks(job: &Value, width: Option<u32>) -> Vec<Value> {
+pub(crate) fn looks(job: &Value) -> Vec<Value> {
     let pages = job["result"]["check"]["frame_time_us"].as_array();
     if job["kind"] != "export" || job["status"] != "done" {
         return Vec::new();
     }
-    let look = |times| json!({"export_job_id": job["job_id"], "times_us": times, "width": width});
+    let look = |times| json!({"export_job_id": job["job_id"], "times_us": times});
     pages.into_iter().flatten().take(MOST_PAGES).map(look).collect()
 }
 

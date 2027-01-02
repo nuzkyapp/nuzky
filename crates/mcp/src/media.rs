@@ -9,7 +9,7 @@ use nuzky_engine::{
 };
 use serde_json::{Value, json};
 
-const DEFAULT_WIDTH: u32 = 320;
+const DEFAULT_WIDTH: u32 = 200;
 pub const MAX_FRAMES: usize = 16;
 const LABEL_HEIGHT: u32 = 24;
 const COLUMNS: usize = 4;
