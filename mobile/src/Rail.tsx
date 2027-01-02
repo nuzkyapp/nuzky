@@ -1,9 +1,9 @@
 import { Ellipsis, type LucideIcon } from 'lucide-react-native';
-import { Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import type { ReactNode } from 'react';
 
 import { Glass } from './Glass';
-import { RAIL, useWhole, type Layout, type Side } from './layout';
+import { RAIL, useWhole, type Whole } from './layout';
 import { sayWhy } from './Messages';
 import { FIXED_TEXT, color, font } from './theme';
 
@@ -16,26 +16,32 @@ const APART = 9;
 export const TOOL = 50;
 const CAPSULE_EDGES = 12;
 
+const ANDROID = Platform.OS === 'android';
+
+type Edge = Pick<Whole, 'layout' | 'side' | 'insets'>;
+
 /** Where the edge's buttons start, under the system's status bar, and where the capsule ends. Beside another app the
- * status bar may be at its side. */
-function endsOf(layout: Layout, side: Side) {
+ * status bar may be at its side. Android has its navigation under the edge. */
+function endsOf({ layout, side, insets }: Edge) {
+  if (ANDROID) return { top: insets.top + 8, bottom: Math.max(24, insets.bottom + 8) };
   if (layout === 'sideways') return { top: 24, bottom: 110 };
   return { top: layout === 'pages' ? 122 : side === 'left' ? 114 : 170, bottom: 24 };
 }
 
 /** How many tools the capsule has room for under `above` buttons and over `below` of them. */
-export function toolsThatFit({ layout, side, height }: { layout: Layout; side: Side; height: number }, above: number, below = 0) {
-  const { top, bottom } = endsOf(layout, side);
-  const room = height - bottom - top - above * (WIDE + GAP) - APART + GAP - below * (WIDE + GAP);
+export function toolsThatFit(edge: Edge & { height: number }, above: number, below = 0) {
+  const { top, bottom } = endsOf(edge);
+  const room = edge.height - bottom - top - above * (WIDE + GAP) - APART + GAP - below * (WIDE + GAP);
   return Math.max(1, Math.floor((room - CAPSULE_EDGES) / TOOL));
 }
 
 /** The edge with the controls: `children` under the status bar, `low` at its lower end, under the thumb. */
 export function Rail({ children, low }: { children?: ReactNode; low?: ReactNode }) {
-  const { layout, side, insets } = useWhole();
-  const { top, bottom } = endsOf(layout, side);
+  const whole = useWhole();
+  const { side, insets } = whole;
+  const { top, bottom } = endsOf(whole);
   return (
-    <View pointerEvents="box-none" style={[styles.rail, { [side]: Math.max(0, insets[side] - RAIL), paddingTop: top, paddingBottom: bottom }, side === 'left' && styles.atLeft]}>
+    <View pointerEvents="box-none" style={[styles.rail, { [side]: ANDROID ? insets[side] : Math.max(0, insets[side] - RAIL), paddingTop: top, paddingBottom: bottom }, side === 'left' && styles.atLeft]}>
       <View pointerEvents="box-none" style={styles.group}>
         {children}
       </View>

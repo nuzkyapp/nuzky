@@ -199,7 +199,7 @@ export default function Home() {
           {
             paddingLeft: pad.left,
             paddingRight: pad.right,
-            paddingTop: leftPage ? 22 : led ? 0 : insets.top + 4,
+            paddingTop: leftPage ? insets.top + 22 : led ? 0 : insets.top + 4,
             paddingBottom: rail ? floats + (selecting ? NEW_PROJECT + 16 : 16) : tabTop + 22 + NEW_PROJECT + 24,
           },
         ]}>
@@ -218,14 +218,14 @@ export default function Home() {
             onMore={rail && layout !== 'sideways' ? undefined : more}
           />
         )}
-        {led && !last && <View style={[styles.waiting, leftPage ? [styles.waitingBeside, leftPage] : { marginLeft: -pad.left, marginRight: -pad.right, height: tallest }]} />}
+        {led && !last && <View style={[styles.waiting, leftPage ? [styles.waitingBeside, leftPage, { top: 0, height: whole.height }] : { marginLeft: -pad.left, marginRight: -pad.right, height: tallest }]} />}
         {selecting && beside && (
           <View style={styles.titleRow}>
             <ScreenTitle>{`${selection.length} selected`}</ScreenTitle>
           </View>
         )}
         {!led && !beside && (
-          <View style={[styles.titleRow, leftPage && [styles.titleBeside, { left: leftPage.left + 28, width: leftPage.width - 56 }]]}>
+          <View style={[styles.titleRow, leftPage && [styles.titleBeside, { top: leftPage.top + 22, left: leftPage.left + 28, width: leftPage.width - 56 }]]}>
             {selection || !hasTeams ? <ScreenTitle>{selection ? `${selection.length} selected` : 'Projects'}</ScreenTitle> : <HomeSwitcher />}
             {(!rail || layout === 'sideways') && (selecting ? stop : <GlassButton Icon={Ellipsis} label="More" onPress={more} />)}
           </View>
@@ -488,7 +488,7 @@ const styles = StyleSheet.create({
     backgroundImage: `linear-gradient(180deg, ${color.panel} 0%, ${color.bg} 100%)`,
   },
   waitingBeside: { position: 'absolute', marginHorizontal: 0 },
-  titleBeside: { position: 'absolute', top: 22 },
+  titleBeside: { position: 'absolute' },
   titleRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
   chipRow: { marginHorizontal: -EDGE },
   chip: { height: 36, maxWidth: 200, borderRadius: 18, paddingHorizontal: 14, justifyContent: 'center' },

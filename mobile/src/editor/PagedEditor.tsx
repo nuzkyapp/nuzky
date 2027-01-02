@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { Platform, StyleSheet, View } from 'react-native';
 import { SafeAreaInsetsContext, type EdgeInsets } from 'react-native-safe-area-context';
 
 import { Preview } from '../engine';
@@ -41,6 +41,7 @@ type Props = {
 
 /** How tall the clips of the strip over a panel are. */
 const STRIP_CLIPS = 22;
+const ANDROID = Platform.OS === 'android';
 const NO_INSETS: EdgeInsets = { top: 0, right: 0, bottom: 0, left: 0 };
 
 /**
@@ -103,7 +104,7 @@ export function PagedEditor(props: Props) {
       )}
       {stacked ? (
         <>
-          <View pointerEvents="box-none" style={styles.bar}>
+          <View pointerEvents="box-none" style={[styles.bar, ANDROID && { top: insets.top + 8 }]}>
             {props.bar.back}
             <View style={{ marginLeft: 'auto', marginRight: STATUS }}>{props.bar.exportButton}</View>
           </View>
@@ -124,7 +125,7 @@ export function PagedEditor(props: Props) {
         <VoiceoverGuard over />
       </View>
       {places.panel && (
-        <SafeAreaInsetsContext.Provider key="panel" value={places.page ? { ...NO_INSETS, bottom: insets.bottom } : NO_INSETS}>
+        <SafeAreaInsetsContext.Provider key="panel" value={places.page && !ANDROID ? { ...NO_INSETS, bottom: insets.bottom } : NO_INSETS}>
           <ScriptBeside value={!!places.script}>
             <PanelSlot value={{ width: places.panel.width, height: places.panel.height }}>
               <EditorWidth value={places.panel.width + AROUND_PANEL}>
@@ -148,8 +149,8 @@ export function PagedEditor(props: Props) {
 
 const at = ({ left, top, width, height }: Rect) => ({ position: 'absolute' as const, left, top, width, height });
 
-/** The room of the system's status bar at the right of a tall window's top. */
-const STATUS = 140;
+/** The room of the system's status bar at the right of a tall window's top. Android's is over the bar. */
+const STATUS = ANDROID ? 20 : 140;
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
