@@ -127,7 +127,7 @@ export default function NewProject() {
       for (const waiting of files.waiting.splice(0)) waiting.done();
       await joinShownCollection(path).catch((e) => useEngine.setState({ error: message(e) }));
       router.dismiss();
-      router.push('/editor');
+      router.navigate('/editor');
     } catch (e) {
       if (files.closed) return;
       useEngine.setState({ error: message(e) });

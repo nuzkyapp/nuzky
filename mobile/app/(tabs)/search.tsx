@@ -76,7 +76,7 @@ export default function Search() {
 
   const show = async (project: HomeProject, atUs?: number) => {
     if (!(await open(project))) return;
-    router.push('/editor');
+    router.navigate('/editor');
     if (atUs === undefined) return;
     useEngine.setState((s) => ({ transport: { ...s.transport, tUs: atUs } }));
     call('seek', { tUs: atUs }).catch(() => {});

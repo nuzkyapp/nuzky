@@ -174,7 +174,7 @@ async function reopen(name: string, router: Router) {
     const project = useEngine.getState().projects?.find((p) => sameProject(p.path, name));
     if (!project || unreadable(project)) return setSettings({ intro: null });
     await openProject(project.path);
-    router.push('/editor');
+    router.navigate('/editor');
   } catch (e) {
     fail(e);
   }
@@ -198,7 +198,7 @@ export async function skipPicking(router: Router) {
   try {
     await createProject([], '9:16');
     router.dismissTo('/');
-    router.push('/editor');
+    router.navigate('/editor');
     say('Intro skipped.', back);
   } catch (e) {
     fail(e);

@@ -117,7 +117,7 @@ export default function ReelsReview() {
       setLive(null);
       if (!sameProject(openPath, reel.path)) await openProject(reel.path);
       select(null);
-      router.push('/editor');
+      router.navigate('/editor');
     } catch (e) {
       if (message(e)) Alert.alert("Couldn't open the reel", message(e));
     }

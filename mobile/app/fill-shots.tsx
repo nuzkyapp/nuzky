@@ -244,7 +244,7 @@ export default function FillShots() {
       if (waits) seek(waits.clip.startUs);
       else if (template) seek(Math.round(Math.min(template.durationUs / 10, 1_500_000)));
       router.dismiss();
-      if (params.template) router.push('/editor');
+      if (params.template) router.navigate('/editor');
       const lines = [...(short.length > 0 ? [`${short.join(', ')} ${short.length === 1 ? 'was' : 'were'} too short.`] : []), ...(template ? lacking(template) : [])];
       if (lines.length > 0) say(lines.join(' '));
     } catch (e) {

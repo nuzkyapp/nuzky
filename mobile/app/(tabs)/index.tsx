@@ -142,7 +142,7 @@ export default function Home() {
       const others = selection.filter((x) => x !== path);
       return useLibrary.setState({ selection: others.length < selection.length ? others : [...selection, path] });
     }
-    if (await open(project)) router.push('/editor');
+    if (await open(project)) router.navigate('/editor');
   };
 
   const more = () => {
