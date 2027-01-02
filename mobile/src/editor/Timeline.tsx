@@ -473,6 +473,9 @@ export function Timeline({ project, bottomInset, compact: low, strip, missing, o
     () => () => {
       now.current.letGo();
       now.current.endTrim(false);
+      // The end of a scroll never comes once a panel took the lanes away while they still ran.
+      if (dragging.current) live.current.onScrubbing(false);
+      dragging.current = false;
     },
     [],
   );
