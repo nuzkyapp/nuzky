@@ -165,7 +165,7 @@ export default function NewProject() {
       {chosen.length === 0 && (
         <Pressable accessibilityRole="button" disabled={busy} onPress={() => router.replace('/templates')} style={[styles.template, page && styles.templateBeside]}>
           <LayoutTemplate size={18} color={color.fg} />
-          <Text style={styles.templateLabel}>Start from a template</Text>
+          <Text maxFontSizeMultiplier={LARGE_TEXT} style={styles.templateLabel}>Start from a template</Text>
         </Pressable>
       )}
       <Region frame={page}>
