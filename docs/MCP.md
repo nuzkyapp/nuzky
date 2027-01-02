@@ -66,7 +66,7 @@ Nuzky's own editing guide, one topic at a time: the steps, numbers and edits an 
 
 ```json
 {
-  "text": "## Cut slips and pauses, then caption\n\nTo cut a talking video, do steps 1 to 4, then `rough_cut` does the rest in one call: pass what you decided to cut, `format` when the canvas has another shape (`\"9:16\"` for Reels, TikTok, Shorts, `\"16:9\"` for YouTube), `corrections`, `project_name`, `captions: false` when the user wants none, and, only when they want a file, a new `path` with the platform's `preset` (`reels` for Instagram Reels and TikTok, `shorts`, `youtube_1080p`, `instagram_feed`, `square`; each needs its canvas ratio). Then step 5. Images, graphics or zooms, in a reel too, come after i…"
+  "text": "## Cut slips and pauses, then caption\n\nTo cut a talking video, do steps 1 to 4, then `rough_cut` does the rest in one call: pass what you decided to cut, `format` if canvas or footage needs reshaping (`\"9:16\"` for Reels, TikTok, Shorts, `\"16:9\"` for YouTube), `corrections`, `project_name`, `captions: false` when they want none, `style_preset: \"karaoke\"` for the spoken word in yellow (read nothing more), other looks: captions topic, and, only when they want a file, a new `path` with the platform's `preset` (`reels`, also for TikTok, `shorts`, `youtube_1080p`, `instagram_feed`, `square`; each needs its canvas ratio). Then step 5. Titles, images, graphics or zooms, in a reel too, come after i…"
 }
 ```
 
@@ -1642,8 +1642,8 @@ A whole rough cut in one call: cut the words you name, shorten pauses, set the f
 
 **Input**
 
-- `transcript_key` (string; required): get_transcript's transcript_key; read the transcript and both analyses before deciding what goes.
-- `captions` (boolean; optional): Captions over the speech as build_captions makes them without arguments. Default true.
+- `transcript_key` (string; required): get_transcript's transcript_key.
+- `captions` (boolean; optional): Captions over the speech. Default true.
 - `corrections` (array of objects; optional): Misheard words to put right before the captions.
 
   ```ts
@@ -1654,15 +1654,19 @@ A whole rough cut in one call: cut the words you name, shorten pauses, set the f
 - `delete_hesitations` (array of integers; optional): after_word of each hesitation from analyze fillers to cut.
 - `format` (string; optional): "9:16", "4:5" or "1:1" reframes footage of another shape, following the speaker's face. "16:9" makes the canvas wide, for footage not framed for another shape before. Left out, the canvas stays and footage fills preset's shape.
 - `jumps` (one of `"hide"`, `"keep"`; optional): hide punches in where the speaker jumps; left out, the creator's style decides, else hide.
+- `max_words` (integer; optional)
 - `pace` (one of `"fast"`, `"natural"`, `"calm"`; optional)
-- `path` (string; optional): A NEW file to export to once the run is kept, with preset; a relative path as in export_video.
+- `path` (string; optional): A NEW file to export to, with preset; a relative path as in export_video.
 - `preset` (one of `"reels"`, `"shorts"`, `"youtube_1080p"`, `"youtube_4k"`, `"instagram_feed"`, `"square"`; optional)
-- `project_name` (string; optional): A short title of the video in its language, at most 80 characters, as build_captions takes it.
+- `project_name` (string; optional): A short title of the video in its language, at most 80 characters.
 - `sound` (string; optional): Mixes the sound too, as mix_sound does, only when the user asked for it: "voice" for the voice alone, or the music.
+- `style` (object; optional)
+- `style_preset` (string; optional): For a look the user asks for, with style, transform and max_words, as build_captions takes them.
+- `transform` (object; optional)
 
 **Output:** What was cut, the captions, cuts to check and the export's job.
 
-**Errors:** `FOOTAGE_FRAMED`, `OUTPUT_EXISTS`, `RUN_ACTIVE`, `TRANSCRIPT_MISSING`, `WORD_MISMATCH`
+**Errors:** `FOOTAGE_FRAMED`, `OUTPUT_EXISTS`, `TRANSCRIPT_MISSING`, `WORD_MISMATCH`
 
 **Example**
 
@@ -1710,7 +1714,7 @@ A whole rough cut in one call: cut the words you name, shorten pauses, set the f
 <details>
 <summary>Full description, as agents read it</summary>
 
-The rough cut of a talking video in one call, in a run of its own that one undo takes back, once you read get_transcript and analyze retakes and fillers and decided what goes: it cuts delete and delete_hesitations as edit_transcript does, shortening the pauses at pace, and hides the speaker's jumps; corrects misheard words; brings the video to format ("9:16" for Reels, TikTok or Shorts, "16:9" for YouTube); builds captions as build_captions does without arguments; mixes the sound when asked to (sound); keeps the run; and exports to a NEW path with preset once no cut has a problem. It needs no open run (RUN_ACTIVE otherwise); a failing step discards the run. Returns cut {duration_us {before, after}, removed_us, preview_text}, words_corrected, reframe, captions, cuts {count, jumps_hidden: clips punched in, problems: cuts to fix in a run before export_video: apply mend, or trim the clips of beside, run_together: cuts that are done, picture_skipped: why nobody saw the picture} and export, the export's job as job gives it, or export_error when it did not start (the cut is kept): job action wait while it runs, then read result.check as export_video says.
+The rough cut of a talking video in one call, in a run of its own that one undo takes back, once you read get_transcript and analyze retakes and fillers and decided what goes: it cuts delete and delete_hesitations as edit_transcript does, shortening the pauses at pace, and hides the speaker's jumps; corrects misheard words; brings the video to format; builds captions as build_captions does; mixes the sound when asked to; and exports to a NEW path with preset once no cut has a problem. It needs no open run; a failing step discards its own. Returns cut {duration_us {before, after}, removed_us, preview_text}, words_corrected, reframe, captions, cuts {count, jumps_hidden: clips punched in, problems: cuts to fix in a run before export_video: apply mend, or trim the clips of beside, run_together: cuts that are done, picture_skipped: why nobody saw the picture} and export, the export's job as job gives it, or export_error when it did not start (the cut is kept): job action wait while it runs, then read result.check as export_video says.
 
 </details>
 

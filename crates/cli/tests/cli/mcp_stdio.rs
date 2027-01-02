@@ -1789,6 +1789,13 @@ fn a_rough_cut_cuts_captions_and_exports_in_one_call_and_one_undo_step() {
     assert!(refused.contains("WORD_MISMATCH"), "{refused}");
     assert_eq!(c.call("get_state", json!({}))["revision"], before, "a wrong correction changes nothing");
     ask["corrections"][0]["expected"] = json!("stojí");
+    for look in [json!({"style_preset":"no such look"}), json!({"style":{"fontSize":99999}}), json!({"max_words":0})] {
+        let mut asked = ask.clone();
+        asked.as_object_mut().unwrap().extend(look.as_object().unwrap().clone());
+        c.error("rough_cut", asked);
+        assert_eq!(c.call("get_state", json!({}))["revision"], before, "a wrong caption look changes nothing: {look}");
+    }
+    ask["style_preset"] = json!("karaoke");
     let cut = c.call("rough_cut", ask);
     assert_eq!(cut["words_corrected"], 1, "{cut}");
     assert!(cut["slips_left"].is_null(), "{cut}");
@@ -1803,7 +1810,8 @@ fn a_rough_cut_cuts_captions_and_exports_in_one_call_and_one_undo_step() {
     assert_eq!(texts, "Kamera stála pevně.", "{cut}");
     assert!(cut["captions"]["captions"].to_string().contains("stála"), "{cut}");
     assert_eq!((&state["canvas"]["width"], &state["canvas"]["height"]), (&json!(1920), &json!(1080)), "{state}");
-    assert!(state["tracks"].as_array().unwrap().iter().any(|t| t["name"] == "Captions"), "{state}");
+    let captions = state["tracks"].as_array().unwrap().iter().find(|t| t["name"] == "Captions").unwrap();
+    assert!(captions.to_string().contains("\"highlight\":\"#"), "{captions}");
     let history = c.call("list_history", json!({}));
     assert_eq!(history["versions"].as_array().unwrap().len(), versions + 1, "{history}");
     assert_eq!(history["versions"][0]["label"], "Rough cut", "{history}");
