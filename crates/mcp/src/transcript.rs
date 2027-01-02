@@ -681,8 +681,8 @@ impl UnavailableTranscript {
 }
 
 /// Silence in the file after which a finished sentence is not gone on with, though recognition wrote on in small letters,
-/// as it does when someone else answers.
-const NEW_SENTENCE_PAUSE_US: i64 = 1_000_000;
+/// as it does after a slip or when someone else answers.
+const NEW_SENTENCE_PAUSE_US: i64 = 500_000;
 
 #[derive(Default)]
 pub struct Derived {
@@ -3850,7 +3850,8 @@ pub(crate) mod tests {
             ("Je to např. [tady] že to je 3. [no] ledna", "Je to např. že to je 3. ledna"),
             ("I'm just hopeful. [~ ~ ~] how long is it", "I'm just hopeful. How long is it"),
             ("Tak jo. ~ ~ ~ jak to jde", "Tak jo. Jak to jde"),
-            ("They left. [~] because of the light [~ ~ ~] and it", "They left. because of the light and it"),
+            ("They left. because of the light [~ ~ ~] and it", "They left. because of the light and it"),
+            ("Za pár stovek. [~] a hlavně to jde", "Za pár stovek. A hlavně to jde"),
             ("It is Dr. [~ ~ ~] what. ~ ~ ~ iPhone", "It is Dr. what. iPhone"),
             ("Je to např. [~ ~ ~] že to je 3. ~ ~ ~ ledna", "Je to např. že to je 3. ledna"),
         ] {

@@ -1,3 +1,42 @@
+diff --git a/libavcodec/mediacodec_sw_buffer.c b/libavcodec/mediacodec_sw_buffer.c
+--- a/libavcodec/mediacodec_sw_buffer.c
++++ b/libavcodec/mediacodec_sw_buffer.c
+@@ -136,6 +136,7 @@ void ff_mediacodec_sw_buffer_copy_yuv420_semi_planar(AVCodecContext *avctx,
+                                                      AVFrame *frame)
+ {
+     int i;
++    int bytes = avctx->pix_fmt == AV_PIX_FMT_P010LE ? 2 : 1;
+     uint8_t *src = NULL;
+ 
+     for (i = 0; i < 2; i++) {
+@@ -146,13 +147,13 @@ void ff_mediacodec_sw_buffer_copy_yuv420_semi_planar(AVCodecContext *avctx,
+             height = avctx->height;
+ 
+             src += s->crop_top * s->stride;
+-            src += s->crop_left;
++            src += s->crop_left * bytes;
+         } else if (i == 1) {
+             height = avctx->height / 2;
+ 
+             src += s->slice_height * s->stride;
+             src += s->crop_top * s->stride;
+-            src += s->crop_left;
++            src += s->crop_left * bytes;
+         }
+ 
+         if (frame->linesize[i] == s->stride) {
+@@ -162,9 +163,9 @@ void ff_mediacodec_sw_buffer_copy_yuv420_semi_planar(AVCodecContext *avctx,
+             uint8_t *dst = frame->data[i];
+ 
+             if (i == 0) {
+-                width = avctx->width;
++                width = avctx->width * bytes;
+             } else if (i == 1) {
+-                width = FFMIN(frame->linesize[i], FFALIGN(avctx->width, 2));
++                width = FFMIN(frame->linesize[i], FFALIGN(avctx->width, 2) * bytes);
+             }
+ 
+             for (j = 0; j < height; j++) {
 diff --git a/libavcodec/mediacodec_wrapper.c b/libavcodec/mediacodec_wrapper.c
 --- a/libavcodec/mediacodec_wrapper.c
 +++ b/libavcodec/mediacodec_wrapper.c
@@ -155,18 +194,145 @@ diff --git a/libavcodec/mediacodec_wrapper.h b/libavcodec/mediacodec_wrapper.h
  static inline FFAMediaFormat* ff_AMediaCodec_getOutputFormat(FFAMediaCodec* codec)
  {
      return codec->getOutputFormat(codec);
+diff --git a/libavcodec/mediacodecdec.c b/libavcodec/mediacodecdec.c
+--- a/libavcodec/mediacodecdec.c
++++ b/libavcodec/mediacodecdec.c
+@@ -32,6 +32,7 @@
+ #include "libavutil/intreadwrite.h"
+ #include "libavutil/pixfmt.h"
+ #include "libavutil/internal.h"
++#include "libavutil/time.h"
+ 
+ #include "avcodec.h"
+ #include "codec_internal.h"
+@@ -486,11 +487,15 @@ done:
+     return ret;
+ }
+ 
++/* A codec that neither takes a packet nor gives a frame for this long is stuck. */
++#define STUCK_US 5000000
++
+ static int mediacodec_receive_frame(AVCodecContext *avctx, AVFrame *frame)
+ {
+     MediaCodecH264DecContext *s = avctx->priv_data;
+     int ret;
+     ssize_t index;
++    int64_t waiting_since = 0;
+ 
+     /* In delay_flush mode, wait until the user has released or rendered
+        all retained frames. */
+@@ -519,8 +524,16 @@ static int mediacodec_receive_frame(AVCodecContext *avctx, AVFrame *frame)
+                  * return EAGAIN, which violate the design.
+                  */
+                 if (ff_AMediaCodec_infoTryAgainLater(s->ctx->codec, index) &&
+-                    ret == AVERROR(EAGAIN))
++                    ret == AVERROR(EAGAIN)) {
++                    int64_t now = av_gettime_relative();
++                    if (!waiting_since)
++                        waiting_since = now;
++                    if (now - waiting_since > STUCK_US) {
++                        av_log(avctx, AV_LOG_ERROR, "The codec is stuck\n");
++                        return AVERROR_EXTERNAL;
++                    }
+                     continue;
++                }
+                 return ret;
+             }
+             s->ctx->current_input_buffer = index;
 diff --git a/libavcodec/mediacodecdec_common.c b/libavcodec/mediacodecdec_common.c
 --- a/libavcodec/mediacodecdec_common.c
 +++ b/libavcodec/mediacodecdec_common.c
-@@ -775,7 +775,7 @@ static int mediacodec_dec_get_video_codec(AVCodecContext *avctx, MediaCodecDecCo
+@@ -28,6 +28,7 @@
+ #include "libavutil/hwcontext_mediacodec.h"
+ #include "libavutil/mem.h"
+ #include "libavutil/log.h"
++#include "libavutil/pixdesc.h"
+ #include "libavutil/pixfmt.h"
+ #include "libavutil/time.h"
+ #include "libavutil/timestamp.h"
+@@ -85,7 +86,7 @@
+ 
+ #define INPUT_DEQUEUE_TIMEOUT_US 8000
+ #define OUTPUT_DEQUEUE_TIMEOUT_US 8000
+-#define OUTPUT_DEQUEUE_BLOCK_TIMEOUT_US 1000000
++#define OUTPUT_DEQUEUE_BLOCK_TIMEOUT_US 5000000
+ 
+ enum {
+     ENCODING_PCM_16BIT        = 0x00000002,
+@@ -192,6 +193,7 @@ enum {
+     COLOR_FormatYUV420Planar                              = 0x13,
+     COLOR_FormatYUV420SemiPlanar                          = 0x15,
+     COLOR_FormatYCbYCr                                    = 0x19,
++    COLOR_FormatYUVP010                                   = 0x36,
+     COLOR_FormatAndroidOpaque                             = 0x7F000789,
+     COLOR_QCOM_FormatYUV420SemiPlanar                     = 0x7fa30c00,
+     COLOR_QCOM_FormatYUV420SemiPlanar32m                  = 0x7fa30c04,
+@@ -209,6 +211,7 @@ static const struct {
+ 
+     { COLOR_FormatYUV420Planar,                              AV_PIX_FMT_YUV420P },
+     { COLOR_FormatYUV420SemiPlanar,                          AV_PIX_FMT_NV12    },
++    { COLOR_FormatYUVP010,                                   AV_PIX_FMT_P010LE  },
+     { COLOR_QCOM_FormatYUV420SemiPlanar,                     AV_PIX_FMT_NV12    },
+     { COLOR_QCOM_FormatYUV420SemiPlanar32m,                  AV_PIX_FMT_NV12    },
+     { COLOR_QCOM_FormatYUV420PackedSemiPlanar64x32Tile2m8ka, AV_PIX_FMT_NV12    },
+@@ -494,6 +497,14 @@ static int mediacodec_wrap_sw_video_buffer(AVCodecContext *avctx,
+     case COLOR_QCOM_FormatYUV420SemiPlanar32m:
+         ff_mediacodec_sw_buffer_copy_yuv420_semi_planar(avctx, s, data, size, info, frame);
+         break;
++    case COLOR_FormatYUVP010:
++        if (!data || info->offset + (size_t)s->stride * (s->slice_height + s->crop_top + avctx->height / 2) > size) {
++            av_log(avctx, AV_LOG_ERROR, "P010 output buffer of %zu bytes is too small\n", size);
++            ret = AVERROR_EXTERNAL;
++            goto done;
++        }
++        ff_mediacodec_sw_buffer_copy_yuv420_semi_planar(avctx, s, data, size, info, frame);
++        break;
+     case COLOR_TI_FormatYUV420PackedSemiPlanar:
+     case COLOR_TI_FormatYUV420PackedSemiPlanarInterlaced:
+         ff_mediacodec_sw_buffer_copy_yuv420_packed_semi_planar(avctx, s, data, size, info, frame);
+@@ -594,6 +605,9 @@ static int mediacodec_dec_parse_video_format(AVCodecContext *avctx, MediaCodecDe
+         ret = AVERROR(EINVAL);
+         goto fail;
+     }
++    // Some give the stride in samples.
++    if (s->color_format == COLOR_FormatYUVP010 && s->stride < s->width * 2)
++        s->stride *= 2;
+ 
+     /* Optional fields */
+     AMEDIAFORMAT_GET_INT32(s->crop_top,    "crop-top",    0);
+@@ -742,6 +756,8 @@ static int mediacodec_dec_get_video_codec(AVCodecContext *avctx, MediaCodecDecCo
+                                           const char *mime, FFAMediaFormat *format)
+ {
+     int profile;
++    const AVPixFmtDescriptor *desc = av_pix_fmt_desc_get(avctx->pix_fmt);
++    const int ten_bits = desc && desc->comp[0].depth == 10;
+ 
+     enum AVPixelFormat pix_fmt;
+     static const enum AVPixelFormat pix_fmts[] = {
+@@ -775,7 +791,14 @@ static int mediacodec_dec_get_video_codec(AVCodecContext *avctx, MediaCodecDecCo
          av_log(avctx, AV_LOG_WARNING, "Unsupported or unknown profile\n");
      }
  
 -    s->codec_name = ff_AMediaCodecList_getCodecNameByType(mime, profile, 0, avctx);
-+    s->codec_name = ff_AMediaCodecList_getCodecNameByType(mime, profile, -1, 0, avctx);
++    // Without being asked for 10 bits, decoders give 8.
++    if (ten_bits && !s->surface) {
++        s->codec_name = ff_AMediaCodecList_getCodecNameByType(mime, profile, COLOR_FormatYUVP010, 0, avctx);
++        if (s->codec_name || s->use_ndk_codec)
++            ff_AMediaFormat_setInt32(format, "color-format", COLOR_FormatYUVP010);
++    }
++    if (!s->codec_name)
++        s->codec_name = ff_AMediaCodecList_getCodecNameByType(mime, profile, -1, 0, avctx);
      if (!s->codec_name) {
          // getCodecNameByType() can fail due to missing JVM, while NDK
          // mediacodec can be used without JVM.
+@@ -1083,6 +1106,7 @@ int ff_mediacodec_dec_receive(AVCodecContext *avctx, MediaCodecDecContext *s,
+             av_log(avctx, AV_LOG_ERROR, "Failed to dequeue output buffer within %" PRIi64 "ms "
+                                         "while draining remaining frames, output will probably lack frames\n",
+                                         output_dequeue_timeout_us / 1000);
++            return AVERROR_EXTERNAL;
+         } else {
+             av_log(avctx, AV_LOG_TRACE, "No output buffer available, try again later\n");
+         }
 diff --git a/libavcodec/mediacodecenc.c b/libavcodec/mediacodecenc.c
 --- a/libavcodec/mediacodecenc.c
 +++ b/libavcodec/mediacodecenc.c

@@ -59,6 +59,8 @@ struct State {
     detached: bool,
     /// HDR frames come in 16-bit floats, twice the bytes of 8-bit ones.
     deep: bool,
+    /// The hardware's pictures come as they are (`VideoDecoder::coded`).
+    coded: bool,
     /// Bumped when the queue is invalidated, so in-flight work is discarded.
     epoch: u64,
     error: Option<String>,
@@ -250,6 +252,16 @@ impl VideoWorker {
         self.shared.state.lock().unwrap().error.clone()
     }
 
+    /// Whether the next frames come as the hardware decoded them, for the graphics chip alone.
+    pub(crate) fn give_coded(&mut self, coded: bool) {
+        let mut st = self.shared.state.lock().unwrap();
+        if st.coded != coded {
+            st.coded = coded;
+            st.frames.clear();
+            st.epoch += 1;
+        }
+    }
+
     /// Returns the frame to show at `t_us`. With `wait`, waits for the exact frame as long as the decoder works on it;
     /// otherwise returns the nearest ready frame or `None` and lets decoding catch up. After a decoding error it gives
     /// the nearest frame and `error` tells why. `backward` when the clip plays its file backwards.
@@ -398,6 +410,7 @@ fn run(
             if st.shutdown {
                 return;
             }
+            decoder.coded = st.coded;
             let span = st.backward_frames() as i64 * decoder.frame_duration_us.max(1);
             (
                 st.want_us,
