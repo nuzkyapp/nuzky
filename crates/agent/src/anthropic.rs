@@ -4,7 +4,7 @@
 //! API for the models of many companies (https://openrouter.ai/docs/api/api-reference/anthropic-messages/create-a-message).
 
 use crate::AgentId;
-use crate::chatgpt::{IDLE, MAX_ERROR_BYTES, MAX_ROUNDS, POLL, STOPPED, Tools, call_tool, pause, tool_error};
+use crate::chatgpt::{CUT_OFF, IDLE, MAX_ERROR_BYTES, MAX_ROUNDS, POLL, STOPPED, Tools, call_tool, pause, tool_error};
 use crate::event::{AgentEvent, ErrorCode, ToolStatus};
 use crate::offer::{MORE, WEB, always, given, more, needed, searches};
 use crate::turn::{IN_ORDER, Message, SYSTEM, Turn};
@@ -97,7 +97,7 @@ pub struct ClaudeRequest {
     /// Names the chat to OpenRouter, which then keeps it at the one provider whose cache holds it
     /// (https://openrouter.ai/docs/guides/best-practices/prompt-caching).
     pub session: Option<String>,
-    /// The conversation as the Messages API takes it. The turn adds what it keeps once it ends.
+    /// The conversation as the Messages API takes it. The turn adds to it with every `AgentEvent::Step`.
     pub history: Arc<Mutex<Vec<Value>>>,
     pub run: Arc<dyn Tools>,
 }
@@ -165,7 +165,7 @@ fn run(req: &ClaudeRequest, stop: &Arc<AtomicBool>, inbox: &Waiting, emit: &mut 
         );
     }
     let kept = if answered {
-        answer_missing(&mut messages);
+        answer_missing(&mut messages, STOPPED);
         messages
     } else if matches!(end, AgentEvent::Done { .. }) {
         messages
@@ -173,7 +173,32 @@ fn run(req: &ClaudeRequest, stop: &Arc<AtomicBool>, inbox: &Waiting, emit: &mut 
         before
     };
     *req.history.lock().unwrap() = kept;
+    if !stop.load(Ordering::Acquire) {
+        emit(AgentEvent::Step);
+    }
     end
+}
+
+/// Has Nuzky save the conversation with the `results` the calls of its last answer have so far, in case the app ends
+/// before the turn does. A call about to run counts as cut off, so its edit is never made twice. A stopped turn saves
+/// nothing more, as its project may be closing.
+fn keep(
+    req: &ClaudeRequest,
+    messages: &[Value],
+    results: &[Value],
+    stop: &AtomicBool,
+    emit: &mut dyn FnMut(AgentEvent),
+) {
+    if stop.load(Ordering::Acquire) {
+        return;
+    }
+    let mut kept = messages.to_vec();
+    if !results.is_empty() {
+        kept.push(json!({"role": "user", "content": results}));
+    }
+    answer_missing(&mut kept, CUT_OFF);
+    *req.history.lock().unwrap() = kept;
+    emit(AgentEvent::Step);
 }
 
 fn user(message: &Message) -> Result<Value> {
@@ -208,6 +233,10 @@ fn converse(
     let whole = if question || !additions { Vec::new() } else { deferred(&req.tools, req.service) };
     let mut answered = false;
     for _ in 0..MAX_ROUNDS {
+        // An answer paused in a web search cannot be followed by a message, so it is saved with the rest of it.
+        if messages.last().is_some_and(|last| last["role"] == "user") {
+            keep(req, messages, &[], stop, emit);
+        }
         let addition = if additions { addition(&req.tools, messages) } else { None };
         let tools = if question || additions { whole.clone() } else { so_far(&req.tools, messages, req.service) };
         let mut sent = messages.clone();
@@ -285,6 +314,7 @@ fn converse(
         }
         let mut results = Vec::new();
         for call in &calls {
+            keep(req, messages, &results, stop, emit);
             let Some(result) = run_call(req, call, stop, emit) else {
                 return (AgentEvent::Done { stopped: true }, true);
             };
@@ -697,20 +727,22 @@ fn functions(tools: &[Value]) -> Vec<Value> {
 }
 
 /// Every tool_use needs a tool_result in the next message; the calls a stop or a failure left get one.
-fn answer_missing(messages: &mut Vec<Value>) {
-    let Some(last) = messages.last() else { return };
-    if last["role"] != "assistant" {
+fn answer_missing(messages: &mut Vec<Value>, why: &str) {
+    let Some(at) = messages.iter().rposition(|message| message["role"] == "assistant") else { return };
+    let blocks = |message: &Value| message["content"].as_array().cloned().unwrap_or_default();
+    let results = messages.get(at + 1).map(blocks).unwrap_or_default();
+    let missing: Vec<Value> = blocks(&messages[at])
+        .iter()
+        .filter(|block| block["type"] == "tool_use")
+        .filter(|block| !results.iter().any(|result| result["tool_use_id"] == block["id"]))
+        .map(|block| json!({"type": "tool_result", "tool_use_id": block["id"], "content": why, "is_error": true}))
+        .collect();
+    if missing.is_empty() {
         return;
     }
-    let calls: Vec<Value> = last["content"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|block| block["type"] == "tool_use")
-        .map(|block| json!({"type": "tool_result", "tool_use_id": block["id"], "content": STOPPED, "is_error": true}))
-        .collect();
-    if !calls.is_empty() {
-        messages.push(json!({"role": "user", "content": calls}));
+    match messages.get_mut(at + 1).and_then(|next| next["content"].as_array_mut()) {
+        Some(results) => results.extend(missing),
+        None => messages.push(json!({"role": "user", "content": missing})),
     }
 }
 
@@ -821,10 +853,16 @@ mod tests {
     fn a_stopped_turn_answers_every_call_it_left() {
         let mut messages = vec![
             json!({"role": "user", "content": "cut"}),
-            json!({"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "get_state", "input": {}}]}),
+            json!({"role": "assistant", "content": [
+                {"type": "tool_use", "id": "t1", "name": "get_state", "input": {}},
+                {"type": "tool_use", "id": "t2", "name": "apply_edits", "input": {}},
+            ]}),
+            json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "state"}]}),
         ];
-        answer_missing(&mut messages);
-        assert_eq!(messages[2]["content"][0]["tool_use_id"], "t1");
-        assert_eq!(messages[2]["content"][0]["is_error"], true);
+        answer_missing(&mut messages, STOPPED);
+        let results = messages[2]["content"].as_array().unwrap();
+        assert_eq!((messages.len(), results.len()), (3, 2));
+        assert_eq!((&results[0]["content"], &results[1]["tool_use_id"]), (&json!("state"), &json!("t2")));
+        assert_eq!(results[1]["is_error"], true);
     }
 }

@@ -181,7 +181,7 @@ impl Fixture {
                 Ok(if renew { "renewed-token" } else { "test-token" }.into())
             }),
         };
-        let turn = Turn::chatgpt(request, move |event| drop(tx.send(event))).unwrap();
+        let turn = Turn::chatgpt(request, shown_to(tx)).unwrap();
         Self { turn, events, calls, run, history, renew }
     }
     fn finish(&self) -> Vec<AgentEvent> {
@@ -194,6 +194,14 @@ impl Fixture {
         assert!(!self.turn.running());
         assert!(self.run.ended.load(Ordering::Acquire));
         events
+    }
+}
+
+fn shown_to(panel: mpsc::Sender<AgentEvent>) -> impl FnMut(AgentEvent) + Send + 'static {
+    move |event| {
+        if event != AgentEvent::Step {
+            panel.send(event).ok();
+        }
     }
 }
 
@@ -442,6 +450,9 @@ fn stop_during_tool_ends_promptly_and_answers_pending_call() {
     assert_eq!(f.calls.recv_timeout(Duration::from_secs(3)).unwrap(), ("cut".into(), json!({"at": 2})));
     let running = f.events.recv_timeout(Duration::from_secs(1)).unwrap();
     assert!(matches!(running, AgentEvent::Tool { status: ToolStatus::Running, input: Some(_), .. }));
+    let kept = f.history.lock().unwrap().clone();
+    assert_eq!((kept.len(), &kept[3]["call_id"]), (4, &json!("call-1")), "kept before the tool runs");
+    assert_eq!(kept[3]["output"], CUT_OFF);
     f.turn.stop();
     assert_eq!(f.events.recv_timeout(Duration::from_secs(1)).unwrap(), AgentEvent::Done { stopped: true });
     assert!(f.run.ended.load(Ordering::Acquire));
@@ -452,7 +463,7 @@ fn stop_during_tool_ends_promptly_and_answers_pending_call() {
     assert_eq!(history.len(), 4);
     assert_eq!(history[3]["type"], "function_call_output");
     assert_eq!(history[3]["call_id"], "call-1");
-    assert!(history[3]["output"].as_str().unwrap().starts_with("RUN_STOPPED"));
+    assert_eq!(history[3]["output"], STOPPED, "the user stopped it, so it does not go on by itself");
     release.send(()).unwrap();
     assert!(matches!(f.events.recv_timeout(Duration::from_secs(1)), Err(RecvTimeoutError::Disconnected)));
 }
@@ -499,7 +510,7 @@ fn stop_while_the_token_renews_sends_nothing() {
             Ok("late-token".into())
         }),
     };
-    let turn = Turn::chatgpt(request, move |event| drop(tx.send(event))).unwrap();
+    let turn = Turn::chatgpt(request, shown_to(tx)).unwrap();
     thread::sleep(Duration::from_millis(100));
     turn.stop();
     assert_eq!(events.recv_timeout(Duration::from_millis(500)).unwrap(), AgentEvent::Done { stopped: true });

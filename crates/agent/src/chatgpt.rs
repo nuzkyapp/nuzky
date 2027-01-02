@@ -47,6 +47,9 @@ const MAX_SENT_CHARS: usize = 500;
 /// What a call the turn stopped before it finished answers, as ChatGPT needs an answer to every call.
 pub(crate) const STOPPED: &str =
     "RUN_STOPPED: the user stopped you before this call finished. Read get_state before changing anything.";
+/// What a call answers in the copy saved before it runs, which is read only when the app ended meanwhile.
+pub(crate) const CUT_OFF: &str = "CUT_OFF: Nuzky closed before this call answered, so its edit may be in the project \
+already. Read get_state before changing anything.";
 
 /// Nuzky's tools as the turn runs them, in the app.
 pub trait Tools: Send + Sync + 'static {
@@ -68,7 +71,7 @@ pub struct ChatGptRequest {
     pub tools: Value,
     pub prompt: Message,
     /// The conversation as the Responses API takes it, as `input`. Nuzky keeps it: nothing is stored
-    /// on OpenAI's side. The turn adds what it keeps once it ends.
+    /// on OpenAI's side. The turn adds to it with every `AgentEvent::Step`.
     pub history: Arc<Mutex<Vec<Value>>>,
     /// A valid access token; `true` renews it although it has not expired, after ChatGPT refused it.
     pub token: Arc<dyn Fn(bool) -> Result<String> + Send + Sync>,
@@ -117,7 +120,7 @@ fn run(req: &ChatGptRequest, stop: &Arc<AtomicBool>, inbox: &Waiting, emit: &mut
     // A message ChatGPT never answered leaves the conversation when it failed, as the panel gives it back
     // to the field; a stopped one stays, as the panel still shows it.
     let kept = if answered {
-        answer_missing(&mut items);
+        answer_missing(&mut items, STOPPED);
         items
     } else if matches!(end, AgentEvent::Done { .. }) {
         items
@@ -125,7 +128,22 @@ fn run(req: &ChatGptRequest, stop: &Arc<AtomicBool>, inbox: &Waiting, emit: &mut
         before
     };
     *req.history.lock().unwrap() = kept;
+    if !stop.load(Ordering::Acquire) {
+        emit(AgentEvent::Step);
+    }
     end
+}
+
+/// Has Nuzky save the conversation so far, in case the app ends before the turn does. A call about to run counts as cut
+/// off, so its edit is never made twice. A stopped turn saves nothing more, as its project may be closing.
+fn keep(req: &ChatGptRequest, items: &[Value], stop: &AtomicBool, emit: &mut dyn FnMut(AgentEvent)) {
+    if stop.load(Ordering::Acquire) {
+        return;
+    }
+    let mut kept = items.to_vec();
+    answer_missing(&mut kept, CUT_OFF);
+    *req.history.lock().unwrap() = kept;
+    emit(AgentEvent::Step);
 }
 
 /// Messages the user sent while ChatGPT works; None once the turn takes no more.
@@ -166,6 +184,7 @@ fn converse(
     let question = req.tools.is_null();
     let mut answered = false;
     for _ in 0..MAX_ROUNDS {
+        keep(req, items, stop, emit);
         let mut tools = Vec::new();
         if !question {
             if let Some(addition) = addition(&req.tools, items) {
@@ -223,6 +242,7 @@ fn converse(
             }
         }
         for call in &calls {
+            keep(req, items, stop, emit);
             let Some(output) = run_call(req, call, stop, emit) else {
                 return (AgentEvent::Done { stopped: true }, true);
             };
@@ -577,7 +597,7 @@ fn as_input(mut item: Value) -> Option<Value> {
 }
 
 /// Every call needs an output before the next request; the calls a stop or a failure left get one.
-fn answer_missing(items: &mut Vec<Value>) {
+fn answer_missing(items: &mut Vec<Value>, why: &str) {
     let answered: HashSet<String> = items
         .iter()
         .filter(|item| item["type"] == "function_call_output")
@@ -588,7 +608,7 @@ fn answer_missing(items: &mut Vec<Value>) {
         .filter(|item| {
             item["type"] == "function_call" && !item["call_id"].as_str().is_some_and(|id| answered.contains(id))
         })
-        .map(|item| json!({"type": "function_call_output", "call_id": item["call_id"], "output": STOPPED}))
+        .map(|item| json!({"type": "function_call_output", "call_id": item["call_id"], "output": why}))
         .collect();
     items.extend(missing);
 }

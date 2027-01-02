@@ -22,6 +22,9 @@ pub enum AgentEvent {
     Session {
         id: String,
     },
+    /// The conversation of an agent that runs in Nuzky holds all that was said and done so far, with an answer to
+    /// every call, and the next step waits until it is saved. It is for Nuzky, not for the panel to show.
+    Step,
     Done {
         stopped: bool,
     },

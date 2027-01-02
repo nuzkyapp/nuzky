@@ -547,7 +547,7 @@ impl AiTurn {
                 let code = serde_json::to_value(code).ok();
                 self.end(code.as_ref().and_then(Value::as_str).unwrap_or("error"), Some(message));
             }
-            AgentEvent::Session { .. } => {}
+            AgentEvent::Session { .. } | AgentEvent::Step => {}
         }
     }
 
