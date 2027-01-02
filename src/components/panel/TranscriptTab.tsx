@@ -2,6 +2,7 @@ import { ended, projectTeam, useTeams } from "../../lib/teams";
 import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { AlertCircle, AlertTriangle, Check, ChevronDown, Clock, Copy, Download, FileText, Gauge, RefreshCw, RotateCcw, ScrollText, Scissors, SlidersHorizontal } from "lucide-react";
 import {
+  captionsCover,
   chooseTake,
   copyTranscript,
   correctWord,
@@ -15,6 +16,7 @@ import {
   setShowCuts,
   speedUpPauses,
   startSpeech,
+  transcribeAgain,
   useSpeech,
   useTranscriptView,
 } from "../../lib/speech";
@@ -25,7 +27,7 @@ import { about } from "../../lib/onlineWords";
 import { useEditor } from "../../lib/store";
 import { formatDuration } from "../../lib/time";
 import type { Clip, Project, Tightness, TranscriptCutView, TranscriptView, UnavailableKind } from "../../lib/types";
-import { Button, Checkbox, IconButton, Menu, RangeInput, Segmented, type MenuEntry } from "../ui";
+import { Button, Checkbox, Menu, RangeInput, Segmented, type MenuEntry } from "../ui";
 import { pickAndRelink } from "./assets";
 import { JobError, SpeechFields, SpeechJobCard, useSpeechJobs } from "./SpeechControls";
 import { OnlineOffer, OnlinePrice } from "./OnlineSpeech";
@@ -327,6 +329,8 @@ export function TranscriptTab() {
   const busy = !!running;
   const online = useOnlineLook();
   const again = () => void startSpeech(null, true);
+  const remade = useMemo(() => !!view && captionsCover(project, view), [project, view]);
+  const againTitle = remade ? "Transcribe again and make the captions again" : "Transcribe again";
   const price = online?.on && online.again.durationUs > 0 ? `. ${about(online.again.price)} on ElevenLabs` : "";
   const chaptersOpen = useChapters((s) => s.open);
   const heard = useHeardWords();
@@ -404,13 +408,21 @@ export function TranscriptTab() {
           <span className="tabular flex-1 whitespace-nowrap text-[12px] text-muted">{view.words.length} word{view.words.length === 1 ? "" : "s"}</span>
           <ChaptersButton />
           <SaveTranscriptButton />
-          <IconButton label={blocker ?? (busy ? "Wait for speech recognition to finish" : `Transcribe again${price}`)} className="h-6 w-6" disabled={!!blocker || busy} onClick={again} data-transcribe>
-            <RefreshCw size={13} />
-          </IconButton>
         </div>
-        <div className="flex gap-2 [&>*]:min-w-0 [&>*]:flex-1 [@media(max-height:820px)]:[&>*]:flex-auto">
+        <div className="flex flex-wrap gap-2">
           <SuggestZoomsButton state={zooms} blocker={cutBlocker ?? (busy ? "Wait for speech recognition to finish" : null)} />
           <SuggestBrollButton state={broll} blocker={busy ? "Wait for speech recognition to finish" : null} />
+          <Button
+            variant="secondary"
+            className="h-7 px-2 text-[12px]"
+            data-transcribe
+            aria-label={`Transcribe again${price}`}
+            title={blocker ?? (busy ? "Wait for speech recognition to finish" : `${againTitle}${price}`)}
+            disabled={!!blocker || busy}
+            onClick={() => void transcribeAgain(null, null, !online?.on)}
+          >
+            <RefreshCw size={13} /> Transcribe again
+          </Button>
         </div>
         <UnavailableNotes view={view} project={project} busy={busy} />
         {missing > 0 && (

@@ -111,6 +111,10 @@ export const KEY_LINE: KeyLine = { size: 2, weight: 900, upper: true };
 /** What letters sharpen out of when that is turned on. */
 export const ARRIVE_FROM = "#e8152e";
 
+/** Letters that sharpen out of `color` and words that fade in are two ways for a text to come in, so each turns the other off. */
+export const arriveFromPatch = (color: string) => ({ arriveFrom: color, wordFade: false });
+export const wordFadePatch = (on: boolean) => (on ? { wordFade: true, arriveFrom: null } : { wordFade: false });
+
 /** Key words on a line of their own, changed by `patch`, or back in the text with `null`. */
 export const keyLinePatch =
   (patch: Partial<KeyLine> | null): StylePatch =>

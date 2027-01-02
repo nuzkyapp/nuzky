@@ -4726,6 +4726,10 @@ export type TextStyle = {
    * `#rrggbb` the letters sharpen out of one by one, each word as it is said.
    */
   arriveFrom?: string | null,
+  /**
+   * Words fade in one by one from invisible as each is spoken.
+   */
+  wordFade?: boolean,
 };
 
 /**
@@ -4754,6 +4758,7 @@ export type TextStylePatch = {
   boxRadius?: number,
   maxLines?: number | null,
   arriveFrom?: string | null,
+  wordFade?: boolean,
 };
 
 /**
