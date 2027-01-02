@@ -5,8 +5,8 @@ import { useFollow } from "../../lib/follow";
 import { useReframe } from "../../lib/reframe";
 import { isLook, scaleStyle } from "../../lib/presets";
 import { translateCaptions } from "../../lib/agent";
-import { useOnlineLook } from "../../lib/onlineSpeech";
-import { PHRASE_WORDS, startSpeech, useSpeech } from "../../lib/speech";
+import { useOnlineLook, useOnlineSpeech } from "../../lib/onlineSpeech";
+import { PHRASE_WORDS, startSpeech, transcribeAgain, useSpeech } from "../../lib/speech";
 import { type CaptionLook, builtInStyles, forTrack } from "../../lib/textStyle";
 import { AUTO, languageName, speaks, speechBlocker } from "../../lib/transcript";
 import { MAIN_TRACK, isCaptionTrack, isSpeechCaptionTrack, presetOver, useCanvasUnit, useEditor } from "../../lib/store";
@@ -139,14 +139,12 @@ export function CaptionsTab() {
   const ids = selected && !whole ? selected.split(" ") : [];
   const replaced = useCaptionsOver(ids);
   const online = useOnlineLook(ids.length > 0 ? ids : null);
+  const paid = useOnlineSpeech((s) => s.on);
   const remake = ids.length > 0 ? replaced > 0 : hasCaptions;
 
   // Regenerating keeps the look of the captions already there, edits included.
   const start = () => startSpeech(look, false, ids.length > 0 ? ids : null);
-  // With captions there, re-transcribe in the language chosen now and rebuild them over the same look.
-  const retry = () => void startSpeech(look, true, ids.length > 0 ? ids : null);
-  const name = language !== AUTO ? languageName(language) : "";
-  const retryLabel = language !== AUTO && name ? `Transcribe again in ${name}` : "Transcribe again";
+  const retry = () => void transcribeAgain(look, ids.length > 0 ? ids : null, true);
   // Before there are captions, a style is the look waiting for Generate; a style without its own font or case keeps the one waiting.
   const choose = (preset: CaptionPreset) =>
     useSpeech.setState({ captionLookFor: epoch, captionLook: { style: presetOver(preset.style, pending.style, 1), animIn: preset.animIn ?? null, animOut: preset.animOut ?? null } });
@@ -282,7 +280,7 @@ export function CaptionsTab() {
         ) : (
           main
         )}
-        {remake && !translation && !online?.on && (
+        {remake && !translation && (online?.on ?? paid) === false && (
           <Button
             variant="secondary"
             className="h-7 w-full text-[12px]"
@@ -290,7 +288,7 @@ export function CaptionsTab() {
             disabledReason={blocker ?? (busy ? BUSY : undefined)}
             onClick={retry}
           >
-            <RefreshCw size={13} /> {retryLabel}
+            <RefreshCw size={13} /> {language === AUTO ? "Transcribe again" : `Transcribe again in ${languageName(language)}`}
           </Button>
         )}
         {making && replaced > 0 && <span className="text-[12px] text-muted">{`Replaces the ${replaced === 1 ? "caption" : `${replaced} captions`} over them`}</span>}

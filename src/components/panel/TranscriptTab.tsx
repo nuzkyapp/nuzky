@@ -2,6 +2,7 @@ import { ended, projectTeam, useTeams } from "../../lib/teams";
 import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { AlertCircle, AlertTriangle, Check, ChevronDown, Clock, Copy, Download, FileText, Gauge, RefreshCw, RotateCcw, ScrollText, Scissors, SlidersHorizontal } from "lucide-react";
 import {
+  captionsOfAll,
   chooseTake,
   copyTranscript,
   correctWord,
@@ -15,6 +16,7 @@ import {
   setShowCuts,
   speedUpPauses,
   startSpeech,
+  transcribeAgain,
   useSpeech,
   useTranscriptView,
 } from "../../lib/speech";
@@ -327,6 +329,8 @@ export function TranscriptTab() {
   const busy = !!running;
   const online = useOnlineLook();
   const again = () => void startSpeech(null, true);
+  const remade = useMemo(() => view && captionsOfAll(project, view), [project, view]);
+  const againTitle = remade ? "Transcribe again and make the captions again" : "Transcribe again";
   const price = online?.on && online.again.durationUs > 0 ? `. ${about(online.again.price)} on ElevenLabs` : "";
   const chaptersOpen = useChapters((s) => s.open);
   const heard = useHeardWords();
@@ -413,9 +417,9 @@ export function TranscriptTab() {
             className="h-7 px-2 text-[12px]"
             data-transcribe
             aria-label={`Transcribe again${price}`}
-            title={blocker ?? (busy ? "Wait for speech recognition to finish" : `Transcribe again${price}`)}
+            title={blocker ?? (busy ? "Wait for speech recognition to finish" : `${againTitle}${price}`)}
             disabled={!!blocker || busy}
-            onClick={again}
+            onClick={() => void transcribeAgain(remade, null)}
           >
             <RefreshCw size={13} /> Transcribe again
           </Button>
