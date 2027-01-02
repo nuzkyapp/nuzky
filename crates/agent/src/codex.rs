@@ -468,7 +468,7 @@ mod tests {
             effort: None,
             prompt: Message { text: "Cut it".into(), images: vec!["/tmp/a b.jpg".into()] },
             cwd: PathBuf::new(),
-            chats: PathBuf::new(),
+            data: PathBuf::new(),
             mcp: McpServer {
                 command: "/opt/Nuzky \"app\"".into(),
                 args: vec!["mcp".into(), "--project".into(), "/home/u/a b.nuzky".into()],

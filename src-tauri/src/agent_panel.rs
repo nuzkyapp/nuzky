@@ -441,7 +441,7 @@ fn cli_request(
         effort,
         prompt,
         cwd: nuzky_agent::work_dir(),
-        chats: chats_dir(path),
+        data: store::data_dir(),
         mcp: McpServer { command: bridge.program.into(), args: bridge.args, env, tools, instructions },
     })
 }

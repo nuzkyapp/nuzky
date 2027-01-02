@@ -328,7 +328,7 @@ mod tests {
             effort: None,
             prompt: Message::default(),
             cwd: Default::default(),
-            chats: Default::default(),
+            data: Default::default(),
             mcp: crate::installed::McpServer {
                 command: "nuzky".into(),
                 args: vec![],

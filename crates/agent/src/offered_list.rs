@@ -1,12 +1,13 @@
 //! The tools each conversation of the panel's OpenCode got so far, in a file `nuzky mcp` reads (`OFFERED_VAR`). It is
-//! kept beside the project's saved chats, so a chat goes on with its tools after Nuzky was started again.
+//! kept in Nuzky's data, so a chat goes on with its tools after Nuzky was started again, and not with the project's
+//! chats, whose folder keeps an empty project.
 use crate::installed::TurnRequest;
 use crate::offer::{keep_offered, named};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 fn folder(req: &TurnRequest) -> PathBuf {
-    req.chats.join("offered-tools")
+    req.data.join("offered-tools")
 }
 
 /// The file that names the list of `conversation`, the agent's own id of it, which may come only once the list is in use.

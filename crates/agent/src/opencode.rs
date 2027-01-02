@@ -539,7 +539,7 @@ mod tests {
             effort: None,
             prompt: Message { text: "- cut the pauses".into(), images: vec!["/tmp/a b.jpg".into()] },
             cwd: "/run/user/1000/nuzky-agent".into(),
-            chats: "/home/u/.local/share/nuzky/chats/a1".into(),
+            data: "/home/u/.local/share/nuzky".into(),
             mcp: McpServer {
                 command: "/opt/Nuzky app".into(),
                 args: vec!["mcp".into(), "--project".into(), "/home/u/a b.nuzky".into()],
@@ -655,8 +655,8 @@ mod tests {
     #[test]
     fn opencode_2_gets_only_nuzkys_tools_a_private_server_and_an_id_of_nuzkys() {
         let folder = std::env::temp_dir().join(format!("nuzky-opencode-2-{}", std::process::id()));
-        let chats = folder.join("chats");
-        let c = command(&TurnRequest { cwd: folder.clone(), chats: chats.clone(), ..request("2.6.6") }).unwrap();
+        let data = folder.join("data");
+        let c = command(&TurnRequest { cwd: folder.clone(), data: data.clone(), ..request("2.6.6") }).unwrap();
         std::fs::remove_dir_all(&folder).unwrap();
         assert_eq!(
             args(&c),
@@ -683,7 +683,7 @@ mod tests {
                 "environment": {
                     "XDG_RUNTIME_DIR": "/run/user/1000",
                     "NUZKY_WAIT_S": "240",
-                    OFFERED_VAR: chats.join("offered-tools").join("6f1b1f0e-51ab"),
+                    OFFERED_VAR: data.join("offered-tools").join("6f1b1f0e-51ab"),
                 },
                 "codemode": false, "protocol": "legacy",
             }}})
@@ -710,7 +710,7 @@ mod tests {
     fn a_conversation_keeps_its_own_tools_and_one_without_a_list_gets_all() {
         let folder = std::env::temp_dir().join(format!("nuzky-opencode-{}", std::process::id()));
         let of = |version: &str, session: &str, resume: bool, text: &str| {
-            let mut req = TurnRequest { session: session.into(), resume, chats: folder.clone(), ..request(version) };
+            let mut req = TurnRequest { session: session.into(), resume, data: folder.clone(), ..request(version) };
             req.prompt.text = text.into();
             req.mcp.tools = json!([{"name": "analyze"}, {"name": "export_video"}, {"name": "zoom_on_clicks"}]);
             offered_list::start(&req, offered(&req)).unwrap();

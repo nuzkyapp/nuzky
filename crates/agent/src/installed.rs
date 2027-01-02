@@ -67,8 +67,8 @@ pub struct TurnRequest {
     pub prompt: Message,
     /// An empty folder of Nuzky's own, so no project instructions or settings load from it.
     pub cwd: PathBuf,
-    /// Where the project's chats are saved, beside which OpenCode's conversations keep the tools they got.
-    pub chats: PathBuf,
+    /// Nuzky's data folder, where OpenCode's conversations keep the tools they got.
+    pub data: PathBuf,
     pub mcp: McpServer,
 }
 
