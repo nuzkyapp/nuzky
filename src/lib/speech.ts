@@ -13,6 +13,7 @@ import { loadNames, rememberName, useNames } from "./names";
 import { AUTO, DEFAULT_CUT_LEVEL, PAUSE_SPEEDS, SPEECH_MODEL_IDS, SPOKEN_LANGUAGES, nameToSave, sameView, weakModels } from "./transcript";
 import { ELEVENLABS } from "./onlineWords";
 import { formatDuration } from "./time";
+import { joinWords } from "./writing";
 import type { CaptionLook } from "./textStyle";
 import type { Clip, CutLevelSource, HeardWord, HeardWords, Project, TakeChosen, TranscriptCut, TranscriptView, WordsCorrected } from "./types";
 
@@ -402,14 +403,11 @@ export function captionsCover(project: Project, view: TranscriptView): boolean {
   return heard.every((c) => tracks[0].clips.some((o) => within(c, o.startUs, o.startUs + o.durationUs)));
 }
 
-/** `text` without spaces and the capital it may open with. */
-const plain = (text: string) => text.replace(/ +/g, "").replace(/[\p{L}\p{N}]/u, (first) => first.toLowerCase());
-
-/** Whether `caption` reads as the words of `view` said while it shows, each whole and on lines Nuzky broke. */
+/** Whether `caption` reads exactly as the words of `view` said while it shows, but for the capital Nuzky gives the first one. */
 function readsAsSaid({ startUs, durationUs, content }: Clip, view: TranscriptView): boolean {
   const shows = (at: number) => startUs <= at && at < startUs + durationUs;
-  const said = view.words.filter((w) => shows((w.startUs + w.endUs) / 2)).map((w) => w.text);
-  return content.type === "text" && plain(content.text) === plain(said.join(""));
+  const said = joinWords(view.words.filter((w) => shows((w.startUs + w.endUs) / 2)).map((w) => w.text.trim()));
+  return content.type === "text" && [said, said.replace(/[\p{L}\p{N}]/u, (first) => first.toUpperCase())].includes(content.text);
 }
 
 /** Whether making the captions again, only those over `clipIds` when given, may take back text changed by hand: theirs, or words corrected in the transcript. */
