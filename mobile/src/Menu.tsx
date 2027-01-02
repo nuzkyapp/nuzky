@@ -45,6 +45,9 @@ export function showMenu({ currentTarget }: GestureResponderEvent, items: MenuIt
 
 const focus = (on: HostInstance) => AccessibilityInfo.sendAccessibilityEvent(on, 'focus');
 
+const animate = (value: Animated.Value, toValue: number, duration: number, easing: (t: number) => number, done?: () => void) =>
+  Animated.timing(value, { toValue, duration, easing, useNativeDriver: true }).start(done);
+
 /** Where `showMenu` shows; the root layout holds one. */
 export function MenuHost() {
   const open = useMenu((s) => s.open);
@@ -65,12 +68,10 @@ function Menu({ open }: { open: Open }) {
   const atRight = place.left + place.right > width;
   const top = insets.top + EDGE;
 
-  const run = (value: Animated.Value, toValue: number, ms: number, easing: (t: number) => number, done?: () => void) =>
-    Animated.timing(value, { toValue, duration: still ? 0 : ms, easing, useNativeDriver: true }).start(done);
   const close = () => {
     if (closing) return;
     setClosing(true);
-    run(seen, 0, FADE_MS, Easing.out(Easing.ease), () => useMenu.setState((s) => (s.open === open ? { open: null } : {})));
+    animate(seen, 0, still ? 0 : FADE_MS, Easing.out(Easing.ease), () => useMenu.setState((s) => (s.open === open ? { open: null } : {})));
     focus(button);
   };
   const choose = (item: MenuItem) => {
@@ -80,7 +81,7 @@ function Menu({ open }: { open: Open }) {
     item.run();
   };
 
-  useLayoutEffect(() => run(grown, 1, GROW_MS, Easing.bezier(0.2, 0.9, 0.3, 1)), []);
+  useLayoutEffect(() => animate(grown, 1, still ? 0 : GROW_MS, Easing.bezier(0.2, 0.9, 0.3, 1)), [grown, still]);
   useEffect(() => focus(first.current!), []);
   useEffect(() => {
     if (width !== openedIn.width || height !== openedIn.height) useMenu.setState({ open: null });
