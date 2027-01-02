@@ -138,12 +138,14 @@ export function PreviewButtonsApart({ project, column, few, onFull }: { project:
 /**
  * The preview's own buttons in two columns beside the video, over its edges where there is no room beside it: its sound,
  * speed and loop at the left, full screen and the safe zone at the right. Over an open panel only a muted sound says so.
- * `margin` is the room the box leaves at the screen's sides.
+ * `margin` is the room the box leaves at the screen's sides. Where `height` is too low for the three at the left one under
+ * another, they stand in more columns away from the video.
  */
 export function PreviewButtons({
   project,
   video,
   margin = 0,
+  height = Infinity,
   panel,
   size = 28,
   onFull,
@@ -151,20 +153,22 @@ export function PreviewButtons({
   project: Project;
   video: Video;
   margin?: number;
+  height?: number;
   panel: boolean;
   size?: ButtonSize;
   onFull?: () => void;
 }) {
   const muted = useSettings((s) => s.previewMuted);
   if (panel && !muted) return null;
-  const column = (side: 'left' | 'right', children: ReactNode) => {
+  const rows = Math.min(3, Math.max(1, Math.floor((height - video.top) / TARGET)));
+  const column = (side: 'left' | 'right', children: ReactNode, abreast = 1) => {
     const apart = video[side] >= TARGET + APART;
     const at: StyleProp<ViewStyle> =
       size === 34
         ? { top: video.top + (apart ? -5 : 3), [side]: video[side] + (apart ? -TARGET - APART : 3) }
-        : { top: video.top, [side]: Math.max(-margin, video[side] - TARGET) };
+        : { top: video.top, [side]: Math.max(-margin, video[side] - abreast * TARGET) };
     return (
-      <View pointerEvents="box-none" style={[styles.column, at]}>
+      <View pointerEvents="box-none" style={[styles.column, at, abreast > 1 && [styles.abreast, { width: abreast * TARGET }]]}>
         {children}
       </View>
     );
@@ -178,6 +182,7 @@ export function PreviewButtons({
           {!panel && <SpeedButton size={size} />}
           {!panel && <LoopButton size={size} />}
         </>,
+        panel ? 1 : Math.ceil(3 / rows),
       )}
       {!panel &&
         column(
@@ -222,6 +227,7 @@ const styles = StyleSheet.create({
   text: { fontFamily: font.semibold, fontSize: 10, fontVariant: ['tabular-nums'] },
   textLarge: { fontSize: 13 },
   column: { position: 'absolute' },
+  abreast: { flexDirection: 'row-reverse', flexWrap: 'wrap' },
   group: { flexDirection: 'row' },
   upwards: { flexDirection: 'column-reverse' },
   band: { position: 'absolute', backgroundColor: '#00000073' },
