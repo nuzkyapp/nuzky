@@ -55,7 +55,7 @@ impl Offered {
             }
             let kept = names.iter().map(|name| format!("{name}\n")).collect::<String>();
             // Without the file the next message lists every tool.
-            if std::fs::write(&self.file, kept).is_err() {
+            if nuzky_agent::keep_offered(&self.file, &kept).is_err() {
                 let _ = std::fs::remove_file(&self.file);
             }
         }

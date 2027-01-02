@@ -1,29 +1,45 @@
 //! The tools each conversation of the panel's OpenCode and Gemini got so far, in a file `nuzky mcp` reads (`OFFERED_VAR`,
-//! `GIVEN_VAR`).
+//! `GIVEN_VAR`). It is kept in Nuzky's data, so a chat goes on with its tools after Nuzky was started again, and not with
+//! the project's chats, whose folder keeps an empty project.
 use crate::installed::TurnRequest;
-use crate::offer::named;
+use crate::offer::{keep_offered, named};
 use serde_json::Value;
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
 
-/// The list of each conversation since Nuzky started, by the agent's own id of it.
-static LISTS: LazyLock<Mutex<HashMap<String, PathBuf>>> = LazyLock::new(Mutex::default);
+fn folder(req: &TurnRequest) -> PathBuf {
+    req.data.join("offered-tools")
+}
+
+fn create_folder(req: &TurnRequest) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(folder(req))
+}
+
+/// The file that names the list of `conversation`, the agent's own id of it, which may come only once the list is in use.
+fn pointer(folder: &Path, conversation: &str) -> Option<PathBuf> {
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
+    (!conversation.is_empty() && conversation.chars().all(plain)).then(|| folder.join(format!("{conversation}.list")))
+}
 
 /// Where the list of the turn's conversation is kept, as each message has a `nuzky mcp` of its own. None for a
-/// conversation Nuzky lost track of, as after it was started again: it gets every tool, since it has read topics whose
+/// conversation without one, such as one from before Nuzky kept them: it gets every tool, since it has read topics whose
 /// tools it would miss.
 pub(crate) fn list(req: &TurnRequest) -> Option<PathBuf> {
+    let folder = folder(req);
     if req.resume {
-        return LISTS.lock().unwrap().get(&req.session).filter(|list| list.is_file()).cloned();
+        let list = std::fs::read_to_string(pointer(&folder, &req.session)?).ok()?;
+        return Some(folder.join(list)).filter(|list| list.is_file());
     }
-    Some(req.cwd.join("offered-tools").join(&req.session))
+    Some(folder.join(&req.session))
 }
 
 /// Starts the list of a new conversation and adds the tools the message names, which `nuzky mcp` does not see.
 pub(crate) fn start(req: &TurnRequest, list: Option<PathBuf>) -> std::io::Result<()> {
     let Some(list) = list else { return Ok(()) };
-    std::fs::create_dir_all(req.cwd.join("offered-tools"))?;
+    create_folder(req)?;
     let mut names = if req.resume { std::fs::read_to_string(&list)? } else { String::new() };
     let tools = req.mcp.tools.as_array().into_iter().flatten().filter_map(|tool| tool["name"].as_str());
     for name in named(&Value::from(req.prompt.text.as_str()), tools) {
@@ -31,22 +47,25 @@ pub(crate) fn start(req: &TurnRequest, list: Option<PathBuf>) -> std::io::Result
             names += &format!("{name}\n");
         }
     }
-    std::fs::write(list, names)
+    keep_offered(&list, &names)
 }
 
-/// Where the list of a Gemini conversation is kept. One Nuzky lost track of starts an empty list: `nuzky mcp` then gives
-/// a tool's definition again before the tool runs.
+/// Where the list of a Gemini conversation is kept. One without a list starts an empty one: `nuzky mcp` then gives a
+/// tool's definition again before the tool runs.
 pub(crate) fn given(req: &TurnRequest) -> PathBuf {
-    let known = LISTS.lock().unwrap().get(&req.session).cloned();
-    known.unwrap_or_else(|| req.cwd.join("offered-tools").join(&req.session))
+    list(req).unwrap_or_else(|| folder(req).join(&req.session))
 }
 
 pub(crate) fn start_given(req: &TurnRequest) -> std::io::Result<()> {
-    std::fs::create_dir_all(req.cwd.join("offered-tools"))?;
-    let goes_on = req.resume && LISTS.lock().unwrap().contains_key(&req.session);
-    if goes_on { Ok(()) } else { std::fs::write(given(req), "") }
+    create_folder(req)?;
+    if req.resume && list(req).is_some() { Ok(()) } else { keep_offered(&given(req), "") }
 }
 
+/// Without the pointer the conversation's next message gets every tool.
 pub(crate) fn remember(conversation: &str, list: &Path) {
-    LISTS.lock().unwrap().insert(conversation.to_owned(), list.to_owned());
+    if let (Some(folder), Some(name)) = (list.parent(), list.file_name())
+        && let Some(pointer) = pointer(folder, conversation)
+    {
+        let _ = std::fs::write(pointer, name.as_encoded_bytes());
+    }
 }

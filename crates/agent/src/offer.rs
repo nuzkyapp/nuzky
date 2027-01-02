@@ -94,6 +94,13 @@ pub fn definition(tool: &Value) -> String {
     )
 }
 
+/// Writes that file whole or not at all: one cut short would keep from the agent tools it has read about.
+pub fn keep_offered(file: &std::path::Path, names: &str) -> std::io::Result<()> {
+    let new = file.with_extension("new");
+    std::fs::write(&new, names)?;
+    std::fs::rename(new, file)
+}
+
 /// What a conversation says about the tools it needs.
 #[derive(Default)]
 struct Seen {
@@ -114,11 +121,7 @@ impl Seen {
     /// Reads the text of a part of the conversation, leaving out Nuzky's own instructions, reasoning, pictures and ids.
     fn read(&mut self, value: &Value) {
         match value {
-            Value::String(text) => self.words.extend(
-                text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                    .filter(|word| !word.is_empty())
-                    .map(str::to_owned),
-            ),
+            Value::String(text) => self.text(text),
             Value::Array(values) => values.iter().for_each(|value| self.read(value)),
             Value::Object(object) => {
                 let text = |key: &str| object.get(key).and_then(Value::as_str).unwrap_or_default();
@@ -157,6 +160,28 @@ impl Seen {
                     }
                 }
             }
+            _ => {}
+        }
+    }
+
+    /// Reads a text, of a tool's answer in JSON only the values: a field may be named like a tool, as rough_cut's
+    /// "reframe" is, and a tool nobody asked for would change the start of the request and with it the provider's cache.
+    fn text(&mut self, text: &str) {
+        match serde_json::from_str(text) {
+            Ok(answer @ (Value::Object(_) | Value::Array(_))) => self.values(&answer),
+            _ => self.words.extend(
+                text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                    .filter(|word| !word.is_empty())
+                    .map(str::to_owned),
+            ),
+        }
+    }
+
+    fn values(&mut self, answer: &Value) {
+        match answer {
+            Value::String(text) => self.text(text),
+            Value::Array(values) => values.iter().for_each(|value| self.values(value)),
+            Value::Object(fields) => fields.values().for_each(|value| self.values(value)),
             _ => {}
         }
     }
@@ -216,6 +241,12 @@ mod tests {
             ("get_guide", json!({"topics": ["cut-steps"]}), "", vec!["get_waveform"]),
             ("get_guide", json!({"edits": ["trimClip"]}), "", vec!["apply_edits"]),
             ("get_state", json!({}), "Fix it with relink_media.", vec!["relink_media"]),
+            (
+                "begin_run",
+                json!({}),
+                r#"{"analyze": {"type": "image", "id": "a"}, "sound": {"error": "MEDIA_MISSING: relink_media finds it"}}"#,
+                vec!["relink_media"],
+            ),
             (MORE, json!({"names": ["relink_media", "get_waveform"]}), "", vec!["get_waveform", "relink_media"]),
         ] {
             for conversation in conversations(name, arguments.clone(), answer) {

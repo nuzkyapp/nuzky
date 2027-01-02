@@ -539,6 +539,7 @@ mod tests {
             effort: None,
             prompt: Message { text: "- cut the pauses".into(), images: vec!["/tmp/a b.jpg".into()] },
             cwd: "/run/user/1000/nuzky-agent".into(),
+            data: "/home/u/.local/share/nuzky".into(),
             mcp: McpServer {
                 command: "/opt/Nuzky app".into(),
                 args: vec!["mcp".into(), "--project".into(), "/home/u/a b.nuzky".into()],
@@ -654,7 +655,8 @@ mod tests {
     #[test]
     fn opencode_2_gets_only_nuzkys_tools_a_private_server_and_an_id_of_nuzkys() {
         let folder = std::env::temp_dir().join(format!("nuzky-opencode-2-{}", std::process::id()));
-        let c = command(&TurnRequest { cwd: folder.clone(), ..request("2.6.6") }).unwrap();
+        let data = folder.join("data");
+        let c = command(&TurnRequest { cwd: folder.clone(), data: data.clone(), ..request("2.6.6") }).unwrap();
         std::fs::remove_dir_all(&folder).unwrap();
         assert_eq!(
             args(&c),
@@ -681,7 +683,7 @@ mod tests {
                 "environment": {
                     "XDG_RUNTIME_DIR": "/run/user/1000",
                     "NUZKY_WAIT_S": "240",
-                    OFFERED_VAR: folder.join("offered-tools").join("6f1b1f0e-51ab"),
+                    OFFERED_VAR: data.join("offered-tools").join("6f1b1f0e-51ab"),
                 },
                 "codemode": false, "protocol": "legacy",
             }}})
@@ -705,10 +707,10 @@ mod tests {
     }
 
     #[test]
-    fn a_conversation_keeps_its_own_tools_and_one_nuzky_lost_track_of_gets_all() {
+    fn a_conversation_keeps_its_own_tools_and_one_without_a_list_gets_all() {
         let folder = std::env::temp_dir().join(format!("nuzky-opencode-{}", std::process::id()));
         let of = |version: &str, session: &str, resume: bool, text: &str| {
-            let mut req = TurnRequest { session: session.into(), resume, cwd: folder.clone(), ..request(version) };
+            let mut req = TurnRequest { session: session.into(), resume, data: folder.clone(), ..request(version) };
             req.prompt.text = text.into();
             req.mcp.tools = json!([{"name": "analyze"}, {"name": "export_video"}, {"name": "zoom_on_clicks"}]);
             offered_list::start(&req, offered(&req)).unwrap();
@@ -730,7 +732,7 @@ mod tests {
             assert_eq!(lines(&second), "export_video\n", "{version}");
             let (_, again) = of(version, &conversation(1), true, "Now analyze, then zoom_on_clicks");
             assert_eq!((lines(&again).as_str(), &again), ("analyze\nzoom_on_clicks\n", &first), "{version}");
-            assert_eq!(of(version, "ses_before_nuzky_started", true, "Go on").1, None, "{version}");
+            assert_eq!(of(version, "ses_without_a_list", true, "Go on").1, None, "{version}");
         }
         for version in ["1.18.33", "2.6.5", "2.6", "dev"] {
             assert_eq!(of(version, "old", false, "Cut it").1, None, "{version}");

@@ -418,6 +418,7 @@ mod tests {
             effort: None,
             prompt: Message::default(),
             cwd: "/run/user/1000/nuzky-agent".into(),
+            data: "/home/u/.local/share/nuzky".into(),
             mcp: McpServer {
                 command: "/opt/Nuzky app".into(),
                 args: vec!["mcp".into(), "--project".into(), "/home/u/a: \"b\".nuzky".into()],
@@ -580,7 +581,7 @@ mod tests {
             servers,
             json!([{"name": "nuzky-panel", "command": "/opt/Nuzky app", "args": ["mcp", "--project", "/home/u/a: \"b\".nuzky"],
                     "env": {"XDG_RUNTIME_DIR": "/run/user/1000",
-                            "NUZKY_GIVEN_TOOLS": "/run/user/1000/nuzky-agent/offered-tools/a1f9edb8-bc56-437d-b2fc-9b65b15c991d"}}])
+                            "NUZKY_GIVEN_TOOLS": "/home/u/.local/share/nuzky/offered-tools/a1f9edb8-bc56-437d-b2fc-9b65b15c991d"}}])
         );
         assert_eq!(
             body,

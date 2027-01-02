@@ -465,6 +465,7 @@ fn program(
         effort: Some(spec.effort.clone()),
         prompt,
         cwd: Path::new(&runtime).join("nuzky-agent"),
+        data: nuzky_session::store::data_dir(),
         mcp: McpServer {
             command: env!("CARGO_BIN_EXE_nuzky").into(),
             args: ["mcp", "--project", &path.to_string_lossy(), "--allow-write"].map(str::to_owned).into(),
