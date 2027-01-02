@@ -15,6 +15,7 @@ pub mod dub;
 pub mod export;
 pub mod feedback;
 pub mod jobs;
+pub mod key_check;
 pub mod library;
 pub mod luts;
 pub mod model_question;

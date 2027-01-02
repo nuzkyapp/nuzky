@@ -9,14 +9,13 @@ use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use nuzky_agent::{
-    AgentEvent, AgentId, Asked, ChatGptRequest, ClaudeRequest, Message, Service, Tools, Turn, check_key,
-};
+use nuzky_agent::{AgentEvent, AgentId, Asked, ChatGptRequest, ClaudeRequest, Message, Service, Tools, Turn};
 use nuzky_chatgpt::ChatGpt;
 use nuzky_core::agent_panel::{
     AgentPanel, PromptContext, Reader, for_claude, forget_saved, in_app_tools, message, project_to_edit,
     validate_chat_id, validate_model_effort,
 };
+use nuzky_core::key_check::{self, KeyCheck, State};
 use nuzky_core::team::{self, Team, TeamEvent};
 use nuzky_core::telemetry::AiTurn;
 use nuzky_mcp::known::Known;
@@ -201,7 +200,7 @@ pub fn keys() -> Result<Value> {
     Ok(all)
 }
 
-/// Keeps a key once its service accepts it.
+/// Keeps a key unless its service rejects it, and says what the check came to: one that can't be checked now is kept too.
 pub fn set_key(service: Service, key: &str) -> Result<Value> {
     let key = key.trim();
     let (what, start) = match service {
@@ -210,10 +209,25 @@ pub fn set_key(service: Service, key: &str) -> Result<Value> {
     };
     anyhow::ensure!(key.starts_with(start) && key.is_ascii(), "That isn't {what} API key. It starts with {start}.");
     let (api, vault) = reach(service);
-    check_key(service, &api, key).map_err(anyhow::Error::msg)?;
+    let check = key_check::ai(service, &api, key);
+    anyhow::ensure!(check.state != State::Rejected, check.detail.unwrap_or_default());
     let ended = end_chats(service)?;
     vault.save(entry(service), &key)?;
-    Ok(json!({ "keys": keys()?, "ended": ended }))
+    Ok(json!({ "keys": keys()?, "ended": ended, "check": check }))
+}
+
+/// Checks a kept key again: an AI's by the name the shell has for it, ElevenLabs' or Freesound's.
+pub fn check_kept(whose: &str) -> Result<KeyCheck> {
+    Ok(match whose {
+        "elevenlabs" => key_check::connected_elevenlabs(),
+        "freesound" => key_check::freesound(),
+        provider => {
+            let service = service(serde_json::from_value(json!(provider))?)?;
+            let (api, vault) = reach(service);
+            let key: String = vault.load(entry(service))?.context("KEY_MISSING: There is no API key any more.")?;
+            key_check::ai(service, &api, &key)
+        }
+    })
 }
 
 pub fn forget_key(service: Service) -> Result<Value> {

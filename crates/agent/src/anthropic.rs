@@ -8,7 +8,7 @@ use crate::chatgpt::{CUT_OFF, IDLE, MAX_ERROR_BYTES, MAX_ROUNDS, POLL, STOPPED, 
 use crate::event::{AgentEvent, ErrorCode, ToolStatus};
 use crate::offer::{MORE, WEB, always, given, more, needed, searches};
 use crate::turn::{IN_ORDER, Message, SYSTEM, Turn};
-use anyhow::Result;
+use anyhow::{Result, anyhow, bail, ensure};
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader};
@@ -81,6 +81,8 @@ const OPENROUTER_SEARCH: &str = "openrouter:web_search";
 const MAX_TOKENS: u32 = 32_000;
 /// Anthropic asks to retry an overloaded (529) or briefly failing (500) request after a pause.
 const BACKOFF: [Duration; 3] = [Duration::from_secs(2), Duration::from_secs(5), Duration::from_secs(10)];
+/// How long a key's check may take.
+const KEY_CHECK: Duration = Duration::from_secs(15);
 const HERE: &str = "Nuzky's tools are your functions. MCP resources and prompts are not available here: the guide's rules and the creator's style are below, get_guide gives the guide's topics, the parameters of apply_edits list every edit's fields and get_guide(edits) what they mean. You start with the tools every request needs, and reading a topic gives you the ones its work needs from your next step, so read the guide's topic before you work on it, as the guide says, and no topic of work the user did not ask for. Get any other tool a topic, a message or an answer names, and your web search, with use_tools.";
 
 pub struct ClaudeRequest {
@@ -125,22 +127,43 @@ impl Turn {
     }
 }
 
-/// Checks a key with a request that costs nothing; Err says why it does not work.
-pub fn check_key(service: Service, api: &str, key: &str) -> Result<(), String> {
+/// Checks a key with a request that costs nothing. It proves that the service takes the key, and for OpenRouter that the
+/// key's own limit is not used up; whether the account has credit no such request tells.
+pub fn check_key(service: Service, api: &str, key: &str) -> Result<()> {
     let (company, site) = (service.company(), service.site());
     let url = match service {
         Service::Anthropic => format!("{api}/models?limit=1"),
         // Its model list answers without a key too.
         Service::OpenRouter => format!("{api}/key"),
     };
-    let response = service
-        .sign(http().get(url), key)
-        .call()
-        .map_err(|error| format!("Couldn't reach {company}. Check the internet connection.\n{error}"))?;
+    let request = service.sign(http().get(url), key).config().timeout_global(Some(KEY_CHECK)).build();
+    let mut response = request.call().map_err(|error| match error {
+        ureq::Error::Timeout(_) => anyhow!(
+            "SOURCE_FAILED: {company} didn't answer in time. Check your internet connection, then check the key again."
+        ),
+        error => anyhow!("OFFLINE: Can't reach {company}. Check your internet connection. ({error})"),
+    })?;
     match response.status().as_u16() {
+        200 if service == Service::OpenRouter => {
+            let said = response.body_mut().with_config().limit(MAX_ERROR_BYTES).read_to_string().unwrap_or_default();
+            let said: Value = serde_json::from_str(&said).unwrap_or_default();
+            let left = [&said["data"]["limit_remaining"], &said["data"]["effective_budget"]["remaining_usd"]];
+            ensure!(
+                left.iter().all(|left| left.as_f64().is_none_or(|left| left > 0.0)),
+                "OUT_OF_CREDITS: This key has used up its limit. Raise the limit on {site}."
+            );
+            Ok(())
+        }
         200 => Ok(()),
-        401 | 403 => Err(format!("{company} didn't accept this key. Copy it again from {site}.")),
-        status => Err(format!("{company} couldn't check the key just now (HTTP {status}). Try again in a minute.")),
+        401 => bail!("KEY_REJECTED: {company} didn't accept this key. Copy it again from {site}, or make a new one."),
+        402 => bail!("OUT_OF_CREDITS: Your {company} credit has run out. Add credit on {site}."),
+        403 => bail!(
+            "KEY_NOT_ALLOWED: {company} refused the check. The key may be limited, or {company} isn't offered in your country."
+        ),
+        429 => bail!("RATE_LIMITED: Your {company} account reached its rate limit. Check again in a minute."),
+        status => {
+            bail!("SOURCE_FAILED: {company} isn't available just now (HTTP {status}). Check again in a few minutes.")
+        }
     }
 }
 

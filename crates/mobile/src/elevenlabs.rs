@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use anyhow::Result;
-use nuzky_core::read_aloud;
+use nuzky_core::{key_check, read_aloud};
 use nuzky_mcp::dub;
 use nuzky_mcp::elevenlabs;
 use serde_json::{Value, json};
@@ -19,9 +19,12 @@ pub const AREA: Area = Area { free, app: |_, _, _| None, project };
 fn free(method: &str, args: &Args) -> Option<Result<Value>> {
     Some(match method {
         "elevenLabsAccount" => account::job(|| Ok(json!(elevenlabs::labs().account()?))),
-        "connectElevenLabs" => {
-            args.text("key").and_then(|key| account::job(move || Ok(json!(elevenlabs::connect(&key)?))))
-        }
+        "connectElevenLabs" => args.text("key").and_then(|key| {
+            account::job(move || {
+                let (account, asked) = elevenlabs::connect_unless_unknown(&key)?;
+                Ok(json!({ "account": account, "check": key_check::elevenlabs(asked) }))
+            })
+        }),
         "disconnectElevenLabs" => elevenlabs::disconnect().map(|()| Value::Null),
         "elevenLabsVoices" => account::job(|| {
             let listed = elevenlabs::refresh_voices();

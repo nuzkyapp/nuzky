@@ -529,6 +529,14 @@ The user's own account at ElevenLabs, which makes sounds and music, reads text a
 - **Connected**: the credits left, or the end of the key where it may not read them, Manage credits and Disconnect, which removes the key from this computer, keeps every sound, speech and transcript, and has this computer transcribe again.
 - **A key can be limited** at ElevenLabs to some uses, which only trying one shows: what it may not do says so where it was tried, with Open keys; one that may not list the voices says so in their place.
 
+### API keys on the phone
+The phone app takes the user's own key for Anthropic, OpenRouter, ElevenLabs and Freesound, each in a sheet of its own. Under the kept key the sheet says whether it works:
+
+- **When**: right after the key is saved, each time the sheet opens, and with Check again. It asks only the company the key belongs to, with a request that costs nothing and says nothing about the user or their projects. The sheet stays open after saving, so the answer can be read, and Done closes it.
+- **What it says**: Checking the key…, then one of The key works, The key doesn't work, Nothing left to spend, and Saved, but not checked, with what to do about it. The last one is for no internet, a company that is down, busy or too slow, and a check it refused.
+- **Credit**: ElevenLabs tells how many credits are left, OpenRouter only whether the key's own limit is used up, Anthropic nothing. For those two The key works adds that the account's credit is not known.
+- **A rejected key** of Anthropic, OpenRouter or ElevenLabs is not saved: it stays in the field with the reason, and the key before it goes on working. Freesound's is saved before it is checked. Any other answer, and none, saves the key. A check never removes one.
+
 ### Nuzky account
 An optional account at account.nuzky.app. The projects of the user's phone and computer copy between them (see Your phone), and Your style and caption styles follow the user to every device they sign in on (see Sync below; the phone's own screens are in `mobile/README.md`). Nothing in Nuzky needs it and nothing asks for it: it lives only in Settings, at the top of the panes, which shows Account over the email signed in, with the full name and email in its tooltip, or Sign in with a person icon. Showing the pane checks the sign-in ("Checking your sign-in…"), renewing it when it is about to expire; without the network it stays signed in.
 
