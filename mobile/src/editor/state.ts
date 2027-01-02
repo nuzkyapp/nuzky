@@ -1,11 +1,12 @@
 import { createContext, useContext } from 'react';
-import { useWindowDimensions, type LayoutChangeEvent } from 'react-native';
+import type { LayoutChangeEvent } from 'react-native';
 import { create } from 'zustand';
 
 import { MAIN_TRACK, displayTracks, findClip, isCaptionTrack, mainClips, projectDuration } from '../../../src/lib/project';
 import { sameTimeline } from '../../../src/lib/timelineViews';
 import type { CopiedClip } from '../../../src/lib/types';
 import { useEngine } from '../engine';
+import { useRoom } from '../layout';
 import type { Clip, Project, Track } from '../types';
 
 export { MAIN_TRACK, displayTracks, isCaptionTrack, mainClips, projectDuration };
@@ -18,9 +19,18 @@ export const EditorWidth = createContext<number | null>(null);
 
 /** The width the timeline and the tool panels have. */
 export function useEditorWidth() {
-  const window = useWindowDimensions().width;
+  const window = useRoom().width;
   return useContext(EditorWidth) ?? window;
 }
+
+/** The place an open panel fills beside the video or under it, or null where a panel floats over the screen's bottom and is
+ * as tall as what it shows. */
+export const PanelSlot = createContext<{ width: number; height: number } | null>(null);
+export const usePanelSlot = () => useContext(PanelSlot);
+/** Whether a panel's slot is so wide that a row holds eight tools instead of four. */
+export const useWideSlot = () => (usePanelSlot()?.width ?? 0) > 560;
+/** How much wider than its panel the phone is that a panel in a slot is laid out for. */
+export const AROUND_PANEL = 24;
 
 /** What a selected clip is, which decides its toolbar: the main video, a picture over it, sound, text or a caption. */
 export type ClipKind = 'video' | 'overlay' | 'audio' | 'text' | 'caption';

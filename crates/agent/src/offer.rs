@@ -80,6 +80,20 @@ pub fn named<'a>(answer: &Value, names: impl Iterator<Item = &'a str>) -> Vec<&'
 /// line. Without it every tool is listed.
 pub const OFFERED_VAR: &str = "NUZKY_OFFERED_TOOLS";
 
+/// Set for `nuzky mcp` of an agent whose prompt defines only the tools every request needs: the file with the other
+/// tools whose definitions the conversation has read, one name a line.
+pub const GIVEN_VAR: &str = "NUZKY_GIVEN_TOOLS";
+
+/// A tool of MCP's `tools/list` as text, for an agent that calls tools by name without having them as functions.
+pub fn definition(tool: &Value) -> String {
+    format!(
+        "## {}\n{}\nArguments: {}",
+        tool["name"].as_str().unwrap_or(""),
+        tool["description"].as_str().unwrap_or(""),
+        tool["inputSchema"]
+    )
+}
+
 /// Writes that file whole or not at all: one cut short would keep from the agent tools it has read about.
 pub fn keep_offered(file: &std::path::Path, names: &str) -> std::io::Result<()> {
     let new = file.with_extension("new");

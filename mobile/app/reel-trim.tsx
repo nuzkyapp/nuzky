@@ -14,7 +14,7 @@ import {
   type LucideIcon,
 } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo } from 'react';
-import { ActivityIndicator, PixelRatio, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { ActivityIndicator, PixelRatio, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ENDING_US, REEL_LIMIT_US, candidateOf, keptByCrop, moved, pictureAspect, runsInto } from '../../src/lib/reelRules';
@@ -24,6 +24,7 @@ import type { ReelCandidate, TakeGroup } from '../../src/lib/types';
 import { Action, Note, Timecode } from '../src/editor/parts';
 import { Words, type WordAction } from '../src/editor/panels/Words';
 import { Preview, call, message, sameProject, seek, useEngine } from '../src/engine';
+import { leftPageOf, useLayout, useRoom, useWhole } from '../src/layout';
 import { say } from '../src/Messages';
 import { setBounds, setStatus, stepMoment, useMomentSteps, useReels, useReelsLock } from '../src/reels';
 import { useSettings } from '../src/settings';
@@ -35,6 +36,10 @@ import { Button, GlassButton, NavBar } from '../src/ui';
 const EDGE = 20;
 /** The preview's share of the screen's height, which a tall video takes up. */
 const PREVIEW = 0.34;
+/** The width of the words beside the video on one page lying down. */
+const SIDE = 356;
+/** What of the half over the fold of a tall window is not the video: the bar, the transport and the fold. */
+const OVER_FOLD = 140;
 /** A frame this near the reel's end counts as its end, as the preview tells the time of the frame it drew. */
 const AT_END_US = 100_000;
 /** The playhead moved further than this at once was moved by the user, not by playing. */
@@ -59,6 +64,10 @@ export default function ReelTrim() {
   const project = useEngine((s) => (sameProject(s.snapshot?.path, path) ? s.snapshot?.project : undefined));
   const c = candidateOf(project, id);
   const gone = !!project && !c;
+  const room = useRoom();
+  const whole = useWhole();
+  const page = leftPageOf(whole);
+  const sideways = whole.layout === 'sideways';
 
   // The AI finding again takes the moment away.
   useEffect(() => {
@@ -67,7 +76,7 @@ export default function ReelTrim() {
   useEffect(() => () => void call('pause').catch(() => {}), []);
 
   return (
-    <SafeAreaView edges={['top']} style={styles.screen}>
+    <SafeAreaView edges={['top']} style={[styles.screen, page && { paddingTop: 14, paddingLeft: page.left + page.width, paddingRight: whole.insets.right }, sideways && { paddingLeft: room.width - SIDE }]}>
       <NavBar left={<GlassButton Icon={ChevronLeft} label="Back to Moments" onPress={() => router.back()} />} title={c?.title} />
       {project && c ? <Moment project={project} c={c} /> : <ActivityIndicator color={color.muted} style={styles.waiting} />}
     </SafeAreaView>
@@ -76,6 +85,7 @@ export default function ReelTrim() {
 
 function Moment({ project, c }: { project: Project; c: ReelCandidate }) {
   const insets = useSafeAreaInsets();
+  const stacked = useLayout() === 'stacked';
   const trim = useReels((s) => s.trims[c.id]);
   const { view, error } = useTranscript();
   const lock = useReelsLock();
@@ -114,7 +124,7 @@ function Moment({ project, c }: { project: Project; c: ReelCandidate }) {
   return (
     <>
       <Stage project={project} c={c} startUs={startUs} endUs={endUs} />
-      <View style={styles.facts}>
+      <View style={[styles.facts, stacked && styles.factsUnder]}>
         <View style={styles.factsRow}>
           {long && <TriangleAlert size={13} color={color.warn} />}
           <Text style={[styles.length, long && styles.long]}>
@@ -195,14 +205,22 @@ function Ends({
 
 /** The long video at the reel, what Center crop leaves out of it dimmed, and the reel's transport with Undo and Redo. */
 function Stage({ project, c, startUs, endUs }: { project: Project; c: ReelCandidate; startUs: number; endUs: number }) {
-  const window = useWindowDimensions();
+  const window = useRoom();
   const epoch = useEngine((s) => s.snapshot?.sessionEpoch);
   const playing = useEngine((s) => s.transport.playing);
   const { canUndo, canRedo } = useMomentSteps();
   const lock = useReelsLock();
   const crop = useSettings((s) => s.reelFraming) === 'crop';
   const aspect = project.canvas.width / project.canvas.height;
-  const width = Math.round(Math.min(window.width - 2 * EDGE, window.height * PREVIEW * aspect));
+  const whole = useWhole();
+  const { layout, insets } = whole;
+  const page = leftPageOf(whole);
+  /** Where the video stands beside its words: the left page, or what they leave of one lying down. */
+  const place = page ?? (layout === 'sideways' ? { left: 0, top: 0, width: window.width - SIDE, height: window.height } : null);
+  const most = place
+    ? { width: place.width - 2 * EDGE, height: place.height - 2 * EDGE }
+    : { width: window.width - 2 * EDGE, height: layout === 'stacked' ? window.height / 2 - insets.top - OVER_FOLD : window.height * PREVIEW };
+  const width = Math.round(Math.min(most.width, most.height * aspect));
   const height = Math.round(width / aspect);
   const picture = pictureAspect(project, c.id);
   const kept = crop && picture > 0 ? keptByCrop(aspect, picture) : null;
@@ -247,7 +265,7 @@ function Stage({ project, c, startUs, endUs }: { project: Project; c: ReelCandid
 
   return (
     <>
-      <Pressable accessible={false} onPress={toggle} style={[styles.stage, { width, height }]}>
+      <Pressable accessible={false} onPress={toggle} style={[styles.stage, { width, height }, place && [styles.stageBeside, { left: place.left + (place.width - width) / 2, top: (place.height - height) / 2 }]]}>
         <Preview style={StyleSheet.absoluteFill} />
         {kept && <CropGuide {...kept} />}
       </Pressable>
@@ -321,6 +339,7 @@ const styles = StyleSheet.create({
   ends: { flexDirection: 'row', gap: 8, paddingVertical: 4 },
   end: { flex: 1 },
   stage: { alignSelf: 'center', marginTop: 8, borderRadius: 10, overflow: 'hidden', backgroundColor: color.stage },
+  stageBeside: { position: 'absolute', marginTop: 0 },
   dim: { position: 'absolute', backgroundColor: '#00000073' },
   kept: { position: 'absolute', borderWidth: 1, borderStyle: 'dashed', borderColor: '#f2f2f580' },
   controls: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 6, paddingHorizontal: EDGE },
@@ -330,6 +349,7 @@ const styles = StyleSheet.create({
   play: { width: 48, height: 48, borderRadius: 24, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center' },
   playGlyph: { marginLeft: 2 },
   facts: { gap: 4, paddingHorizontal: EDGE, paddingBottom: 8 },
+  factsUnder: { paddingTop: 24 },
   factsRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   length: { flexShrink: 1, color: color.fg, fontFamily: font.medium, fontSize: 13, fontVariant: ['tabular-nums'] },
   long: { color: color.warn },

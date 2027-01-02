@@ -73,7 +73,7 @@ import { Button } from '../../ui';
 import { Action, Actions, ChipRow, LockNote, Note, Option, PanelHead, PanelTabs } from '../parts';
 import { findLost, lostKind } from '../missing';
 import { editNext } from '../styles';
-import { mainClips, projectDuration, useEditor, useLock, type TranscriptTab } from '../state';
+import { mainClips, projectDuration, useEditor, useLock, usePanelSlot, type TranscriptTab } from '../state';
 import { BrollTab, hasRecordings } from './Broll';
 import { ChaptersTab } from './Chapters';
 import { SelectionBar } from './Edit';
@@ -103,7 +103,8 @@ const UNAVAILABLE: Record<UnavailableKind, string> = {
 
 const COUNTING = 'Wait until the cuts are counted.';
 
-/** Cutting by words: the timeline's speech as text, its chapters, and recordings to show over what is said. */
+/** Cutting by words: the timeline's speech as text, its chapters, and recordings to show over what is said. In a slot the
+ * strip of the video stands elsewhere. */
 export function TranscriptTool({ project }: { project: Project }) {
   const tab = useEditor((s) => s.transcriptTab);
   const offered: Record<TranscriptTab, boolean> = {
@@ -115,9 +116,10 @@ export function TranscriptTool({ project }: { project: Project }) {
   const shown = offered[tab] ? tab : 'words';
   const { view, error, stale } = useTranscript();
   const words = view?.words.length ?? 0;
+  const slot = usePanelSlot();
   return (
-    <View style={styles.screen}>
-      <Strip project={project} />
+    <View style={slot ? styles.slot : styles.screen}>
+      {!slot && <Strip project={project} />}
       <View style={styles.sheet}>
         <PanelHead
           title="Transcript"
@@ -159,7 +161,7 @@ function openReels() {
 
 /** The main track as a thin strip with the playhead, which a finger moves, on its own so a played frame redraws nothing
  * else. */
-function Strip({ project }: { project: Project }) {
+export function Strip({ project, bare }: { project: Project; /** On whatever lies under it, as wide as its place. */ bare?: boolean }) {
   const durationUs = projectDuration(project);
   const { fps } = project.canvas;
   const second = useEngine((s) => Math.round(s.transport.tUs / 1e6));
@@ -170,7 +172,7 @@ function Strip({ project }: { project: Project }) {
     seek(Math.max(0, Math.min(nearestFrame(to * durationUs, fps), lastFrame(durationUs, fps))));
   };
   return (
-    <View style={styles.strip}>
+    <View style={[styles.strip, bare && styles.stripBare]}>
       <Text style={styles.stripTime}>{time(second * 1e6)}</Text>
       <View style={styles.film}>
         {mainClips(project).map((clip) => (
@@ -635,7 +637,9 @@ function WordsEditor({
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.panel },
+  slot: { flex: 1 },
   strip: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 10, paddingHorizontal: 16, backgroundColor: color.bg },
+  stripBare: { paddingVertical: 3, paddingHorizontal: 0, backgroundColor: 'transparent' },
   stripTime: { color: color.muted, fontFamily: font.regular, fontSize: 11, fontVariant: ['tabular-nums'] },
   film: { flex: 1, height: 24, borderRadius: 5, overflow: 'hidden', flexDirection: 'row', gap: 2 },
   stripHead: { position: 'absolute', top: 0, bottom: 0, width: 2, marginLeft: -1, backgroundColor: color.playhead },

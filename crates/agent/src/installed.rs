@@ -21,8 +21,8 @@ pub struct McpServer {
     pub args: Vec<String>,
     /// Passed explicitly: an agent may give its MCP servers only a few variables of its own.
     pub env: Vec<(String, String)>,
-    /// Its tools as `tools/list` lists them, which Antigravity CLI gets in the agent's prompt, and OpenCode by the names
-    /// its messages mention.
+    /// Its tools as `tools/list` lists them, of which Antigravity CLI gets the ones every request needs in the agent's
+    /// prompt and the others by name, and OpenCode those its messages mention.
     pub tools: serde_json::Value,
     /// What it tells an agent, which Antigravity CLI gets only from the agent's own prompt, and Claude Code, and Codex
     /// that finds the tools as it needs them, whole only so.
@@ -67,7 +67,7 @@ pub struct TurnRequest {
     pub prompt: Message,
     /// An empty folder of Nuzky's own, so no project instructions or settings load from it.
     pub cwd: PathBuf,
-    /// Nuzky's data folder, where OpenCode's conversations keep the tools they got.
+    /// Nuzky's data folder, where OpenCode's and Gemini's conversations keep the tools they got.
     pub data: PathBuf,
     pub mcp: McpServer,
 }
@@ -209,10 +209,11 @@ pub(crate) fn failure_code(resume: bool, message: &str) -> ErrorCode {
     }
 }
 
-/// Keeps what an agent that started Nuzky told its own processes from the agent Nuzky starts.
+/// Keeps what an agent that started Nuzky told its own processes from the agent Nuzky starts, but not what `cmd` sets.
 pub(crate) fn drop_parent_session(cmd: &mut Command) {
+    let set: Vec<_> = cmd.get_envs().filter(|(_, value)| value.is_some()).map(|(name, _)| name.to_owned()).collect();
     for (name, _) in std::env::vars_os() {
-        if name.to_str().is_some_and(parent_session_var) {
+        if name.to_str().is_some_and(parent_session_var) && !set.contains(&name) {
             cmd.env_remove(name);
         }
     }

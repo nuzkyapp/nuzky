@@ -55,13 +55,13 @@ export function Quiet({ label, onPress, filled, strong, style }: { label: string
   );
 }
 
-export function Skip({ top, onPress }: { top: number; onPress: () => void }) {
+export function Skip({ top, right, onPress }: { top: number; right: number; onPress: () => void }) {
   return (
     <Pressable
       accessibilityRole="button"
       hitSlop={6}
       onPress={onPress}
-      style={({ pressed }) => [styles.skip, { top }, pressed && styles.pressed]}>
+      style={({ pressed }) => [styles.skip, { top, right: 15 + right }, pressed && styles.pressed]}>
       <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.skipLabel}>
         Skip setup
       </Text>
@@ -83,7 +83,6 @@ const styles = StyleSheet.create({
   pressed: { opacity: 0.7 },
   skip: {
     position: 'absolute',
-    right: 15,
     height: 44,
     paddingHorizontal: 16,
     borderRadius: 22,

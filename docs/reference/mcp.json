@@ -500,7 +500,7 @@
         {
           "name": "get_transcript",
           "summary": "What is said and shown, with the time of every word.",
-          "output": "`words`: a string for each sentence with a line for each word, `number start-end text` in microseconds, `?` and the probability after the times of a word that was hard to hear, and `(pause N)` after a word before a silence. With `detail: \"sentences\"`, `sentences` instead, each `first-last start-end text`. Also a `map` of the picture and the `transcript_key`. A long video comes in pages; pass `next_cursor` for the next one.",
+          "output": "`words`: a string for each sentence with a line for each word, `number start-end text` in microseconds, `?` and the probability after the times of a word that was hard to hear, and `(pause N)` after a word before a silence. With `detail: \"sentences\"`, `sentences` instead, each `first-last start-end text`. Also a `map` of the picture, the `transcript_key` and the `cuts` you can bring back; cut pauses are only counted, in `cut_pauses`, unless you pass `cut_pauses: true`. A long video comes in pages; pass `next_cursor` for the next one.",
           "errors": ["SPEECH_CHANGED", "UNKNOWN_TIMELINE"],
           "arguments": {},
           "result": {
@@ -552,7 +552,7 @@
           "name": "edit_transcript",
           "summary": "Cut the video by words. Say what to delete or what to keep, or neither to only shorten the pauses. Try it with `dry_run` first.",
           "changes": ["project"],
-          "output": "The length before and after, `preview_text` of what stays, cuts that may sound wrong and the new `transcript_key`.",
+          "output": "The length before and after, `preview_text` of what stays, cuts that may sound wrong and the new `transcript_key`. With `ranges: true` also every stretch cut out, in `ranges`.",
           "errors": ["TRANSCRIPT_MISSING", "INVALID_WORD_RANGE", "INVALID_SELECTION", "NOTHING_TO_CUT", "REQUEST_CONFLICT"],
           "arguments": {"run_id": "RUN_ID", "request_id": "cut-1", "transcript_key": "TRANSCRIPT_KEY", "delete": [[0, 4]]},
           "result": {
@@ -560,7 +560,6 @@
             "dry_run": false,
             "duration_us": {"after": 11880000, "before": 14200000},
             "preview_text": "Today we cut a short video on the laptop. First we import the clips, then we remove the pauses and add captions, so everyone can follow along without sound.",
-            "ranges": [{"endUs": 1940000, "startUs": 0}, {"endUs": 14200000, "startUs": 13820000}],
             "removed_us": 2320000,
             "revision": 4,
             "transcript_key": "TRANSCRIPT_KEY"
@@ -683,7 +682,8 @@
             },
             "reframe": null,
             "revision": 0,
-            "sound": null
+            "sound": null,
+            "undo_run_id": "RUN_ID"
           }
         }
       ]

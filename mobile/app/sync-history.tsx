@@ -1,7 +1,7 @@
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { ChevronLeft } from 'lucide-react-native';
 import { useCallback, useMemo, useState } from 'react';
-import { ActivityIndicator, Alert, FlatList, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { ActivityIndicator, Alert, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import {
@@ -22,6 +22,7 @@ import {
 import type { StyleView, SyncRevision } from '../../src/lib/types';
 import { checkAccount, useAccount } from '../src/account';
 import { message, result } from '../src/engine';
+import { useRoom } from '../src/layout';
 import { hourCycle } from '../src/phone';
 import { changeStyle, loadStyle, useStyle } from '../src/style';
 import { LARGE_TEXT, color, font } from '../src/theme';
@@ -40,7 +41,7 @@ export default function SyncHistory() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const params = useLocalSearchParams<{ kind?: HistoryKind }>();
-  const large = useWindowDimensions().fontScale >= LARGE_TEXT;
+  const large = useRoom().fontScale >= LARGE_TEXT;
   const status = useAccount((s) => s.status);
   const signedIn = status?.state === 'signedIn';
   const view = useStyle((s) => s.view);

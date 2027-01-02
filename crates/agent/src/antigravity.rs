@@ -5,6 +5,8 @@
 
 use crate::event::{AgentEvent, ErrorCode, ToolStatus};
 use crate::installed::{Step, TurnRequest};
+use crate::offer::{GIVEN_VAR, always, definition};
+use crate::offered_list;
 use crate::turn::SYSTEM;
 use crate::user_env::user_command;
 use anyhow::{Context, Result, bail};
@@ -29,9 +31,11 @@ const SEARCH: &str = "search_web";
 /// How agy calls an MCP server's tools that it does not offer directly.
 const CALL: &str = "call_mcp_tool";
 
-const CALLS: &str = "Call Nuzky's tools with call_mcp_tool: ServerName \"nuzky-panel\", ToolName one of the tools \
-under \"Nuzky's tools\" below, and Arguments as its Arguments schema says. A long answer comes in parts: read all of \
-them with read_more, in one step, before you act on it.";
+const CALLS: &str = "Call Nuzky's tools with call_mcp_tool: ServerName \"nuzky-panel\", ToolName the tool's name, and \
+Arguments as its Arguments schema says. You start with the tools every request needs, defined under \"Nuzky's tools\" \
+below. A topic of the guide also defines the tools its work uses; before you first call any other, read its definition \
+with use_tools, all you need in one call. A long answer comes in parts: read all of them with read_more, in one step, \
+before you act on it.";
 
 /// The longest answer agy 1.6.3 hands its model. It keeps a longer one in a file and gives the model only its path,
 /// which the agent has no tool to open, so Nuzky's bridge splits answers to fit
@@ -41,36 +45,29 @@ pub const ANSWER_BYTES: usize = 10_240;
 /// The custom agent the turn runs as, in its own workspace folder. `excludeDefaultComponents` drops agy's built-in
 /// tools and prompt, `inheritCustomizations: false` the user's rules, skills, plugins, hooks and MCP servers. agy offers
 /// the model up front only as many MCP tools as fit a budget of its own, and drops the rest, apply_edits always among
-/// them; left to load lazily, every tool stays reachable through call_mcp_tool, with its schema here in the prompt,
-/// since the model has no file tools to read the schemas agy keeps. agy still starts the user's own MCP servers, but
-/// refuses a call to any of them.
+/// them; left to load lazily, every tool stays reachable through call_mcp_tool. The model has no file tools to read the
+/// schemas agy keeps, so those of the tools every request needs are here in the prompt, and Nuzky's bridge gives the
+/// others in its answers (`GIVEN_VAR`), as the prompt goes with every request. agy still starts the user's own MCP
+/// servers, but refuses a call to any of them.
 fn agent(req: &TurnRequest) -> String {
-    let env: serde_json::Map<String, Value> = req.mcp.env.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
+    let mut env: serde_json::Map<String, Value> = req.mcp.env.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
+    env.insert(GIVEN_VAR.into(), json!(offered_list::given(req)));
     let server = json!({"name": SERVER, "command": req.mcp.command, "args": req.mcp.args, "env": env});
-    let tools: Vec<String> = req
-        .mcp
-        .tools
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|t| {
-            format!(
-                "## {}\n{}\nArguments: {}",
-                t["name"].as_str().unwrap_or(""),
-                t["description"].as_str().unwrap_or(""),
-                t["inputSchema"]
-            )
-        })
-        .collect();
+    let (first, others): (Vec<&Value>, Vec<&Value>) =
+        req.mcp.tools.as_array().into_iter().flatten().partition(|tool| always(tool));
+    let tools: Vec<String> = first.into_iter().map(definition).collect();
+    let others: Vec<&str> = others.into_iter().filter_map(|tool| tool["name"].as_str()).collect();
     // JSON values are YAML too, so paths and names need no escaping of their own.
     format!(
         "---\nname: {AGENT}\ndescription: {}\nmainAgent: true\nsubagent: false\nexcludeDefaultComponents: true\n\
-         inheritCustomizations: false\ntools: {}\nmcpServers: {}\n---\n{SYSTEM} {CALLS}\n\n{}\n\n# Nuzky's tools\n\n{}\n",
+         inheritCustomizations: false\ntools: {}\nmcpServers: {}\n---\n{SYSTEM} {CALLS}\n\n{}\n\n# Nuzky's tools\n\n{}\n\n\
+         The other tools, which use_tools defines: {}.\n",
         json!("Nuzky's AI panel"),
         json!([SEARCH]),
         json!([server]),
         req.mcp.instructions,
         tools.join("\n\n"),
+        others.join(", "),
     )
 }
 
@@ -80,6 +77,7 @@ pub(crate) fn workspace(req: &TurnRequest) -> Result<PathBuf> {
     if req.session.is_empty() || !req.session.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         bail!("Antigravity CLI named its conversation in a way Nuzky can't use. Start a new chat.");
     }
+    offered_list::start_given(req).context("Preparing the AI panel's folder")?;
     let dir = req.cwd.join("antigravity").join(&req.session);
     let agents = dir.join(".agents/agents").join(AGENT);
     std::fs::create_dir_all(&agents).context("Creating Gemini's folder")?;
@@ -153,6 +151,8 @@ pub(crate) struct Parser {
     /// Whether agy has kept the message: a turn that failed before it did cannot be resumed.
     kept: bool,
     log: Option<Log>,
+    /// The tools the conversation has read the definitions of, kept under agy's own id of it once that is known.
+    given: Option<PathBuf>,
 }
 
 /// agy's own record of the conversation, the only place that says what its model got for a call: its output names the
@@ -234,11 +234,18 @@ impl Parser {
     pub(crate) fn new(pid: u32, req: &TurnRequest) -> Parser {
         let nuzky =
             req.mcp.tools.as_array().into_iter().flatten().filter_map(|t| t["name"].as_str()).map(str::to_owned);
-        Parser { pid, nuzky: nuzky.collect(), conversation: None, kept: false, log: None }
+        Parser {
+            pid,
+            nuzky: nuzky.collect(),
+            conversation: None,
+            kept: false,
+            log: None,
+            given: Some(offered_list::given(req)),
+        }
     }
 
     pub(crate) fn for_question() -> Parser {
-        Parser { pid: 0, nuzky: Vec::new(), conversation: None, kept: false, log: None }
+        Parser { pid: 0, nuzky: Vec::new(), conversation: None, kept: false, log: None, given: None }
     }
 
     /// The conversation the next message resumes, once agy has kept it.
@@ -271,6 +278,9 @@ impl Parser {
             Some("init") => {
                 self.conversation = v["conversation_id"].as_str().filter(|id| !id.is_empty()).map(str::to_owned);
                 self.log = self.conversation.as_deref().and_then(Log::new);
+                if let (Some(conversation), Some(given)) = (&self.conversation, &self.given) {
+                    offered_list::remember(conversation, given);
+                }
                 // Its tool list there is every built-in agy has, not what the agent offers, so only the agent tells.
                 if v["init"]["agent"] != AGENT {
                     return vec![Step::Fail(
@@ -341,8 +351,8 @@ impl Parser {
             && nuzky
             && let Some(tool) = params["ToolName"].as_str()
         {
-            // The rest of an answer whose step the panel shows already.
-            if tool == "read_more" {
+            // The rest of an answer whose step the panel shows already, and a look at what tools take.
+            if tool == "read_more" || tool == "use_tools" {
                 return None;
             }
             (format!("nuzky.{tool}"), input(params["Arguments"].clone()))
@@ -408,13 +418,13 @@ mod tests {
             effort: None,
             prompt: Message::default(),
             cwd: "/run/user/1000/nuzky-agent".into(),
-            data: Default::default(),
+            data: "/home/u/.local/share/nuzky".into(),
             mcp: McpServer {
                 command: "/opt/Nuzky app".into(),
                 args: vec!["mcp".into(), "--project".into(), "/home/u/a: \"b\".nuzky".into()],
                 env: vec![("XDG_RUNTIME_DIR".into(), "/run/user/1000".into())],
                 tools: json!([
-                    {"name": "get_state", "description": "Read the project", "inputSchema": {"type": "object"}},
+                    {"name": "get_state", "description": "Read the project", "inputSchema": {"type": "object"}, "_meta": {"nuzky/always": true}},
                     {"name": "apply_edits", "description": "Edit", "inputSchema": {"type": "object", "required": ["run_id"]}},
                 ]),
                 instructions: "Read the guide.".into(),
@@ -559,7 +569,7 @@ mod tests {
     }
 
     #[test]
-    fn the_agent_holds_only_nuzky_with_its_tools_in_the_prompt_and_its_paths_as_written() {
+    fn the_agent_holds_only_nuzky_with_its_first_tools_in_the_prompt_and_its_paths_as_written() {
         let text = agent(&request());
         let (front, body) = text.strip_prefix("---\n").unwrap().split_once("\n---\n").unwrap();
         assert!(
@@ -570,13 +580,14 @@ mod tests {
         assert_eq!(
             servers,
             json!([{"name": "nuzky-panel", "command": "/opt/Nuzky app", "args": ["mcp", "--project", "/home/u/a: \"b\".nuzky"],
-                    "env": {"XDG_RUNTIME_DIR": "/run/user/1000"}}])
+                    "env": {"XDG_RUNTIME_DIR": "/run/user/1000",
+                            "NUZKY_GIVEN_TOOLS": "/home/u/.local/share/nuzky/offered-tools/a1f9edb8-bc56-437d-b2fc-9b65b15c991d"}}])
         );
         assert_eq!(
             body,
             format!(
                 "{SYSTEM} {CALLS}\n\nRead the guide.\n\n# Nuzky's tools\n\n## get_state\nRead the project\nArguments: {{\"type\":\"object\"}}\n\n\
-                 ## apply_edits\nEdit\nArguments: {{\"required\":[\"run_id\"],\"type\":\"object\"}}\n"
+                 The other tools, which use_tools defines: apply_edits.\n"
             )
         );
     }

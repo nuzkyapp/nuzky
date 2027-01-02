@@ -17,6 +17,8 @@ import { call, message, startEngine, useEngine } from '../src/engine';
 import { ModelQuestionHost } from '../src/editor/ai/Questions';
 import { greet } from '../src/greet';
 import { useIntro } from '../src/intro';
+import { OwnWindow, followHinge, useLayout } from '../src/layout';
+import { Screen } from '../src/Screen';
 import { loadTeams, useShownTeam } from '../src/teams';
 import { MessageHost, screensOpen } from '../src/Messages';
 import { useWelcome } from '../src/welcome/steps';
@@ -59,6 +61,9 @@ export default function Root() {
   const error = useEngine((s) => s.error);
   const decided = useWelcome((s) => s.due !== null);
   const teamShown = !!useShownTeam();
+  const layout = useLayout();
+  const turns = layout !== 'phone';
+  const sheet = (height: number) => sheetOf(layout === 'page' ? Math.min(height, UNDER_STATUS) : layout === 'sideways' ? LYING : height);
 
   useEffect(() => {
     watchErrors();
@@ -71,7 +76,11 @@ export default function Root() {
     const sub = AppState.addEventListener('change', (state) => {
       if (state === 'background' && useEngine.getState().ready) call('flush').catch(() => {});
     });
-    return () => sub.remove();
+    const unfollow = followHinge();
+    return () => {
+      sub.remove();
+      unfollow();
+    };
   }, []);
 
   if (!fonts || !ready || !decided) {
@@ -85,7 +94,12 @@ export default function Root() {
     <ThemeProvider value={THEME}>
       <StatusBar style="light" />
       <Stack
-        screenOptions={{ headerShown: false, orientation: 'portrait', contentStyle: { backgroundColor: color.bg } }}
+        screenOptions={{ headerShown: false, orientation: turns ? 'default' : 'portrait', contentStyle: { backgroundColor: color.bg } }}
+        screenLayout={({ route, options, children }) => {
+          if (LAID_OUT.includes(route.name) || options.presentation === 'formSheet') return children;
+          const screen = <Screen uses={USES[route.name]}>{children}</Screen>;
+          return options.presentation === 'fullScreenModal' ? <OwnWindow>{screen}</OwnWindow> : screen;
+        }}
         screenListeners={{ state: ({ data }) => screensOpen(data.state.routes.length) }}>
         <Stack.Screen name="(tabs)" />
         <Stack.Screen
@@ -139,6 +153,18 @@ export default function Root() {
   );
 }
 
+/** The screens that lay themselves out on every window. */
+const LAID_OUT = ['(tabs)', 'editor', 'cover'];
+/** Those that take both pages of two, and those that show something under the controls. */
+const USES: Record<string, 'pages' | 'window' | undefined> = {
+  new: 'pages',
+  'fill-shots': 'pages',
+  'reel-trim': 'pages',
+  welcome: 'window',
+  scan: 'window',
+  'intro-record': 'window',
+};
+
 const SHEET_RADIUS = 34;
 const SOUNDS_HEIGHT = Platform.OS === 'ios' ? 0.96 : 740 / 844;
 
@@ -161,4 +187,8 @@ const sheetSurface: NativeStackNavigationOptions = {
 
 const fitted: NativeStackNavigationOptions = { ...sheetSurface, sheetAllowedDetents: 'fitToContents' };
 
-const sheet = (height: number): NativeStackNavigationOptions => ({ ...sheetSurface, sheetAllowedDetents: [height] });
+/** The tallest sheet that starts under a status bar at the side, and the one of a window lying down, which has little room. */
+const UNDER_STATUS = 0.72;
+const LYING = 0.96;
+
+const sheetOf = (height: number): NativeStackNavigationOptions => ({ ...sheetSurface, sheetAllowedDetents: [height] });

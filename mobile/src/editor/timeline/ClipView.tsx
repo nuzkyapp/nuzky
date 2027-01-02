@@ -118,6 +118,8 @@ type Props = {
   to: number;
   zoom: number;
   compact?: boolean;
+  /** How tall it is in a strip over an open panel, which has no room for its sound. */
+  strip?: number;
   /** How tall the main track is drawn when it stands alone, with its sound under the pictures. */
   tall?: number;
   selected: boolean;
@@ -149,6 +151,7 @@ export const ClipView = memo(function ClipView({
   to,
   zoom,
   compact,
+  strip: low,
   tall: tallMain,
   selected,
   framed,
@@ -163,7 +166,7 @@ export const ClipView = memo(function ClipView({
   handlers,
 }: Props) {
   const tall = kind === 'video' ? tallMain : undefined;
-  const height = tall ?? (compact ? COMPACT : HEIGHT)[kind];
+  const height = tall ?? low ?? (compact ? COMPACT : HEIGHT)[kind];
   const content = clip.content.type === 'media' ? clip.content : null;
   const asset = assetOf(project, clip);
   const pictured = !missing && !!asset && !asset.emptyShot && (kind === 'video' || (kind === 'overlay' && !compact));
@@ -180,6 +183,7 @@ export const ClipView = memo(function ClipView({
   const speed = speedText(clip);
   const first = kind === 'overlay' && content && strip ? pictureAt(strip, retime(content, clip.durationUs).sourceAt(0)) : undefined;
   const soundStrip =
+    !low &&
     !missing &&
     !!content &&
     (kind === 'video' || kind === 'overlay') &&

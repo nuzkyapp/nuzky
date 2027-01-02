@@ -1285,12 +1285,13 @@ What is said and shown, with the time of every word.
 **Input**
 
 - `cursor` (string; optional): next_cursor of the page before.
+- `cut_pauses` (boolean; optional): List cut pauses in cuts too, with their ids, not just their number on this page.
 - `detail` (one of `"full"`, `"sentences"`; optional): sentences instead of words, to read a long video cheaply.
 - `limit` (integer; optional): Sentences per page, 1-500 (100 with a cursor); a page also ends at about 45000 characters.
 - `range_us` (array of integers; optional): Half-open timeline interval; word indices remain global.
 - `timeline` (string; optional): Another timeline than the open one, by id or name.
 
-**Output:** `words`: a string for each sentence with a line for each word, `number start-end text` in microseconds, `?` and the probability after the times of a word that was hard to hear, and `(pause N)` after a word before a silence. With `detail: "sentences"`, `sentences` instead, each `first-last start-end text`. Also a `map` of the picture and the `transcript_key`. A long video comes in pages; pass `next_cursor` for the next one.
+**Output:** `words`: a string for each sentence with a line for each word, `number start-end text` in microseconds, `?` and the probability after the times of a word that was hard to hear, and `(pause N)` after a word before a silence. With `detail: "sentences"`, `sentences` instead, each `first-last start-end text`. Also a `map` of the picture, the `transcript_key` and the `cuts` you can bring back; cut pauses are only counted, in `cut_pauses`, unless you pass `cut_pauses: true`. A long video comes in pages; pass `next_cursor` for the next one.
 
 **Errors:** `SPEECH_CHANGED`, `UNKNOWN_TIMELINE`
 
@@ -1322,7 +1323,7 @@ What is said and shown, with the time of every word.
 <details>
 <summary>Full description, as agents read it</summary>
 
-Read what the video says and shows: transcript_key, revision, map, words: a string per sentence with a line per word, i start_us-end_us text ("7 905000-1200000 laptop."), ?p after the times if recognition was unsure (under 0.6), (pause N) before N&gt;=300000 us of silence, with its speed if sped up; untranscribed asset ids, and unavailable [{asset_id, kind, reason}] for those whose words cannot show: kind missing (the file is gone; relink_media brings its words and corrections back), unreadable (the file or its transcript cannot be read, reason says why) or changed (words of it were corrected, but no transcript matches the file now; transcribing it again recognises it anew). Tell the user the reason; never transcribe a missing file. map says what the timeline shows as it is now, and files not used yet: each view with its faces, free places for text, faults and writing, what changes or where a hand reaches and when, smiles and the loudest sentences. i/from/to are global zero-based INCLUSIVE word indices valid for this transcript_key. Sentences split at phrase punctuation or gaps &gt;=600000 us. range_us=[start,end) gives the whole sentences in it, not renumbered. A page has at most about 45000 characters: while next_cursor is not null, pass it as cursor with the same range_us and detail, and read every page before choosing cuts. Read long videos cheaply with detail: "sentences" (sentences, each from-to start_us-end_us text, instead of words) and limit (1-500 a page), and words only to cut inside one. Use word indices with edit_transcript; never map source times by hand. names lists how the user spells names they say, such as tools or brands, saved in the app (Settings › Models › Names); recognition made after a name was saved reads it as a hint, which makes the spelling likelier, never certain. A word that sounds like one of them but reads otherwise was probably misheard: check its sentence and fix it with correct_words; leave an ordinary word that only looks alike. names_error says why the user's saved names could not be read. cuts lists what cuts made from the transcript (edit_transcript, the user's Transcript panel) took out and can still bring back: {id, kind (retake, filler, hesitation, pause or manual), at_us (where it lies now, between the words around it), duration_us, text (the words it took)}; on a page, a cut comes with the sentence after it. Bring one back with apply_edits {"type":"restoreSpeechCuts","ids":[...]} in a run.
+Read what the video says and shows: transcript_key, revision, map, words: a string per sentence with a line per word, i start_us-end_us text ("7 905000-1200000 laptop."), ?p after the times if recognition was unsure (under 0.6), (pause N) before N&gt;=300000 us of silence, with its speed if sped up; untranscribed asset ids, and unavailable [{asset_id, kind, reason}] for those whose words cannot show: kind missing (the file is gone; relink_media brings its words and corrections back), unreadable (the file or its transcript cannot be read, reason says why) or changed (words of it were corrected, but no transcript matches the file now; transcribing it again recognises it anew). Tell the user the reason; never transcribe a missing file. map says what the timeline shows as it is now, and files not used yet: each view with its faces, free places for text, faults and writing, what changes or where a hand reaches and when, smiles and the loudest sentences. i/from/to are global zero-based INCLUSIVE word indices valid for this transcript_key. Sentences split at phrase punctuation or gaps &gt;=600000 us. range_us=[start,end) gives the whole sentences in it, not renumbered. A page has at most about 45000 characters: while next_cursor is not null, pass it as cursor with the same range_us and detail, and read every page before choosing cuts. Read long videos cheaply with detail: "sentences" (sentences, each from-to start_us-end_us text, instead of words) and limit (1-500 a page), and words only to cut inside one. Use word indices with edit_transcript; never map source times by hand. names lists how the user spells names they say, such as tools or brands, saved in the app (Settings › Models › Names); recognition made after a name was saved reads it as a hint, which makes the spelling likelier, never certain. A word that sounds like one of them but reads otherwise was probably misheard: check its sentence and fix it with correct_words; leave an ordinary word that only looks alike. names_error says why the user's saved names could not be read. cuts lists what cuts of the transcript (the user's too) took out and can still bring back: {id, kind (retake, filler, hesitation, manual), at_us (where it lies now), duration_us, text (the words it took)}; cut pauses are only counted, in cut_pauses, unless cut_pauses: true. On a page, a cut comes with the sentence after it. Bring one back with apply_edits {"type":"restoreSpeechCuts","ids":[...]} in a run.
 
 </details>
 
@@ -1416,12 +1417,13 @@ Cut the video by words. Say what to delete or what to keep, or neither to only s
 - `keep_after_word_us` (integer; optional): Maximum silence after a kept word at a cut, 0-1000000 us; overrides EDIT.md Settings.
 - `keep_before_word_us` (integer; optional): Maximum silence before a kept word at a cut, 0-1000000 us; overrides EDIT.md Settings.
 - `pace` (one of `"fast"`, `"natural"`, `"calm"`; optional)
+- `ranges` (boolean; optional): Also answer every range cut out, only to name them to the user; a check needs just cuts.
 - `request_id` (string; optional): Reuse this id with identical arguments to retry a failed save without cutting twice.
 - `run_id` (string; optional): Required unless dry_run is true.
 - `shorten_pauses_us` (integer; optional)
 - `speed_up_pauses` (number; optional): Speed pauses up this many times, more than 1 and up to 10, instead of cutting them: the silence over shorten_pauses_us between kept words, and before the first and after the last, plays faster, so the picture never jumps. 2 to 4 suits a speaker who moves or shows things with their hands. Deleted words are still cut.
 
-**Output:** The length before and after, `preview_text` of what stays, cuts that may sound wrong and the new `transcript_key`.
+**Output:** The length before and after, `preview_text` of what stays, cuts that may sound wrong and the new `transcript_key`. With `ranges: true` also every stretch cut out, in `ranges`.
 
 **Errors:** `INVALID_SELECTION`, `INVALID_WORD_RANGE`, `NOTHING_TO_CUT`, `REQUEST_CONFLICT`, `SPEECH_CHANGED`, `TRANSCRIPT_MISSING`
 
@@ -1437,7 +1439,6 @@ Cut the video by words. Say what to delete or what to keep, or neither to only s
   "dry_run": false,
   "duration_us": {"after": 11880000, "before": 14200000},
   "preview_text": "Today we cut a short video on the laptop. First we import the clips, then we remove the pauses and add captions, so everyone can follow along without sound.",
-  "ranges": [{"endUs": 1940000, "startUs": 0}, {"endUs": 14200000, "startUs": 13820000}],
   "removed_us": 2320000,
   "revision": 4,
   "transcript_key": "TRANSCRIPT_KEY"
@@ -1447,7 +1448,7 @@ Cut the video by words. Say what to delete or what to keep, or neither to only s
 <details>
 <summary>Full description, as agents read it</summary>
 
-Cut by INCLUSIVE zero-based word ranges [[from,to],...]. Requires the current get_transcript transcript_key (includes recognition contents) and run_id unless dry_run. Supply delete OR keep; omit both to shorten pauses only. pace is how the user wants it; shorten_pauses_us, a length they name, wins over it. Without both, the step the user chose in the Transcript panel, else the style's (Settings, edit_transcript shorten_pauses_us), else the kind of video's, and each pause keeps what its place in the sentence asks for around that length. Removed passages take surrounding silence, kept passages retain 80 ms before and 120 ms after a boundary word, up to 250 ms more until the sound is quiet, and, unless shorten_pauses_us is given, up to 1 s after the last word (override with keep_before_word_us / keep_after_word_us or their EDIT.md Settings rows, 0-1000000 us); a pause inside one clip that would lose less than 250 ms stays whole. No boundary lands inside a word. One ripple edit respects tracks kept in place. dry_run=true changes nothing and needs no open run, so plan before begin_run. Returns duration_us {before,after}, removed_us, ranges (engine startUs/endUs), preview_text (first 400 characters), cuts {count, problems: only the cuts that will sound or look wrong, each with its fix, hide_jumps: zooms for apply_zooms that hide the speaker's jumps, as rough_cut does}, predicted/new transcript_key, revision, dry_run, from_team, from_template and from_style name shorten_pauses_us, keep_before_word_us and keep_after_word_us when these gave them and style_warnings when EDIT.md could not be read or a Settings row could not be used, which then keeps the default. Apply using the ORIGINAL transcript_key after checking the dry run. SPEECH_CHANGED rejects stale speech; overlapping speech may be rejected. Every cut is kept with its kind (retake or filler as analyze retakes reads its words, hesitation or pause where it holds no words, else manual), so the user sees its words struck through and it can come back (get_transcript cuts).
+Cut by INCLUSIVE zero-based word ranges [[from,to],...]. Requires the current get_transcript transcript_key (includes recognition contents) and run_id unless dry_run. Supply delete OR keep; omit both to shorten pauses only. pace is how the user wants it; shorten_pauses_us, a length they name, wins over it. Without both, the step the user chose in the Transcript panel, else the style's (Settings, edit_transcript shorten_pauses_us), else the kind of video's, and each pause keeps what its place in the sentence asks for around that length. Removed passages take surrounding silence, kept passages retain 80 ms before and 120 ms after a boundary word, up to 250 ms more until the sound is quiet, and, unless shorten_pauses_us is given, up to 1 s after the last word (override with keep_before_word_us / keep_after_word_us or their EDIT.md Settings rows, 0-1000000 us); a pause inside one clip that would lose less than 250 ms stays whole. No boundary lands inside a word. One ripple edit respects tracks kept in place. dry_run=true changes nothing and needs no open run, so plan before begin_run. Returns duration_us {before,after}, removed_us, preview_text (first 400 characters), cuts {count, problems: only the cuts that will sound or look wrong, each with its fix, hide_jumps: zooms for apply_zooms that hide the speaker's jumps, as rough_cut does}, predicted/new transcript_key, revision, dry_run, from_team, from_template and from_style name shorten_pauses_us, keep_before_word_us and keep_after_word_us when these gave them and style_warnings when EDIT.md could not be read or a Settings row could not be used, which then keeps the default. Apply using the ORIGINAL transcript_key after checking the dry run. SPEECH_CHANGED rejects stale speech; overlapping speech may be rejected. Every cut is kept with its kind (retake or filler as analyze retakes reads its words, hesitation or pause where it holds no words, else manual), so the user sees its words struck through and it can come back (get_transcript cuts).
 
 </details>
 
@@ -1652,7 +1653,7 @@ A whole rough cut in one call: cut the words you name, shorten pauses, set the f
 
 - `delete` (array of arrays; optional): INCLUSIVE word ranges to cut: the analysis's suggested_delete you kept and your own slips. Empty shortens the pauses only.
 - `delete_hesitations` (array of integers; optional): after_word of each hesitation from analyze fillers to cut.
-- `format` (string; optional): "9:16", "4:5" or "1:1" reframes footage of another shape, following the speaker's face. "16:9" makes the canvas wide, for footage not framed for another shape before. Left out, the canvas stays.
+- `format` (string; optional): "9:16", "4:5" or "1:1" reframes footage of another shape, following the speaker's face. "16:9" makes the canvas wide, for footage not framed for another shape before. Left out, the canvas stays and footage fills preset's shape.
 - `jumps` (one of `"hide"`, `"keep"`; optional): hide punches in where the speaker jumps; left out, the creator's style decides, else hide.
 - `pace` (one of `"fast"`, `"natural"`, `"calm"`; optional)
 - `path` (string; optional): A NEW file to export to once the run is kept, with preset; a relative path as in export_video.
@@ -1702,7 +1703,8 @@ A whole rough cut in one call: cut the words you name, shorten pauses, set the f
   },
   "reframe": null,
   "revision": 0,
-  "sound": null
+  "sound": null,
+  "undo_run_id": "RUN_ID"
 }
 ```
 

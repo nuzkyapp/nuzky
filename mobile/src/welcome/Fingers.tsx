@@ -1,10 +1,12 @@
 import * as Haptics from 'expo-haptics';
 import { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
-import { Animated, Easing, Image, PanResponder, StyleSheet, Text, View, useWindowDimensions, type GestureResponderEvent } from 'react-native';
+import { Animated, Easing, Image, PanResponder, StyleSheet, Text, View, type GestureResponderEvent } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Path } from 'react-native-svg';
 
 import { SNAP_PX, useLift, type LiftHandlers } from '../editor/timeline/gestures';
 import { Handle, type TrimHandlers } from '../editor/timeline/Lane';
+import { useRoom } from '../layout';
 import { useReducedMotion } from '../phone';
 import { setSettings, useSettings } from '../settings';
 import { FIXED_TEXT, LARGE_TEXT, color, font, type } from '../theme';
@@ -48,7 +50,8 @@ function starts(pieces: Piece[]) {
 
 /** A piece of the editor's timeline to try with the fingers: hold and drag, pull a side, pinch. */
 export function FingersQuestion({ onNext }: { onNext: () => void }) {
-  const { width } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const width = useRoom().width - insets.left - insets.right;
   const calm = useReducedMotion();
   const [done, setDone] = useState<Record<Gesture, boolean>>({ drag: false, trim: false, pinch: false });
   const [scrolledFirst, setScrolledFirst] = useState(false);

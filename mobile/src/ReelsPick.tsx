@@ -32,7 +32,7 @@ import { setSettings, useOnline, useSettings } from './settings';
 import { listedIn, useShownTeam } from './teams';
 import { color, field, font, time } from './theme';
 import type { HomeProject } from './types';
-import { Button, GlassButton, Group, NavBar, Progress, Row, ScreenTitle, Segmented, megabytes } from './ui';
+import { Button, GlassButton, Group, NavBar, Progress, Row, TitleRow, Segmented, megabytes } from './ui';
 
 const aspect = ({ width, height }: { width: number; height: number }) => {
   const r = width / height;
@@ -186,9 +186,7 @@ export function ReelsPick({ bottom, onBack, fixed }: { bottom: number; onBack?: 
         keyboardDismissMode="on-drag"
         onLayout={() => topicField.current?.isFocused() && scroll.current?.scrollToEnd()}>
         {!onBack && (
-          <View style={styles.titleRow}>
-            <ScreenTitle>Reels</ScreenTitle>
-          </View>
+          <TitleRow title="Reels" />
         )}
         <View style={styles.block}>
           <Pressable
@@ -445,7 +443,6 @@ function Projects({
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
   flex: { flex: 1 },
-  titleRow: { minHeight: 44, justifyContent: 'center' },
   content: { gap: 16, paddingTop: 4, paddingHorizontal: 20, paddingBottom: 20 },
   underBar: { paddingTop: 16 },
   block: { gap: 12 },

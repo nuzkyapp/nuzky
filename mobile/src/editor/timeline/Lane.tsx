@@ -74,6 +74,7 @@ export const Lane = memo(function Lane({
   origin,
   view,
   compact,
+  strip,
   tall,
   missing,
   selectedClip,
@@ -88,6 +89,8 @@ export const Lane = memo(function Lane({
   /** The part of the lanes near the screen, which is all that is drawn. */
   view: [number, number];
   compact?: boolean;
+  /** How tall it is drawn in a strip over an open panel. */
+  strip?: number;
   /** How tall the main track is drawn when it stands alone. */
   tall?: number;
   missing: string[];
@@ -96,7 +99,7 @@ export const Lane = memo(function Lane({
   trimming: TrimHandlers;
 }) {
   const kind = clipKind(track);
-  const height = (kind === 'video' && tall) || (compact ? COMPACT : HEIGHT)[kind];
+  const height = (kind === 'video' && (strip ?? tall)) || (compact ? COMPACT : HEIGHT)[kind];
   const picked = useEditor((s) => s.picked);
   const marked = useEditor((s) => s.marked);
   const cut = useEditor((s) => s.cut);
@@ -131,6 +134,7 @@ export const Lane = memo(function Lane({
       {...place}
       zoom={zoom}
       compact={compact}
+      strip={strip}
       tall={high}
       selected={isMarked(clip.id)}
       framed={clip.id === chosen?.id}

@@ -53,7 +53,9 @@ pub use event::{AgentEvent, ErrorCode, ToolStatus};
 pub use flatpak::{Sandbox, hidden, on_host, one_file_only, runtime_dir, sandbox, videos, work_dir};
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub use installed::{McpServer, TurnRequest, gets_whole};
-pub use offer::{OFFERED_VAR, keep_offered, named as tools_named, needed as needed_tools};
+pub use offer::{
+    GIVEN_VAR, OFFERED_VAR, definition as tool_definition, keep_offered, named as tools_named, needed as needed_tools,
+};
 pub use openrouter::{LONGEST_EFFECT_SECONDS, OpenRouter, company as sound_company, dollars as sound_dollars};
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub use sound::{available as makes_sounds, make as make_sound};

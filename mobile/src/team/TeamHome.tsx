@@ -9,6 +9,7 @@ import { loadTeamStyle, useTeams } from '../teams';
 import { useOnline } from '../settings';
 import { color, font } from '../theme';
 import { Button, GlassButton, Group, Row } from '../ui';
+import { EdgeButtons } from '../Screen';
 import { HomeSwitcher, SyncNote, useTeamItems } from './parts';
 import { invite } from './people';
 import { TemplateRow } from './TemplateCard';
@@ -37,12 +38,14 @@ export function TeamHome({ team: view, bottom }: { team: TeamView; bottom: numbe
             <HomeSwitcher />
           </View>
           {team.role === 'admin' && (
-            <GlassButton
-              Icon={UserPlus}
-              label="Invite people"
-              reason={online ? null : 'Connect to the internet to invite people.'}
-              onPress={() => invite(team)}
-            />
+            <EdgeButtons order={1}>
+              <GlassButton
+                Icon={UserPlus}
+                label="Invite people"
+                reason={online ? null : 'Connect to the internet to invite people.'}
+                onPress={() => invite(team)}
+              />
+            </EdgeButtons>
           )}
         </View>
         <SyncNote view={view} />

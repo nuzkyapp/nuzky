@@ -1,6 +1,6 @@
-//! The tools each conversation of the panel's OpenCode got so far, in a file `nuzky mcp` reads (`OFFERED_VAR`). It is
-//! kept in Nuzky's data, so a chat goes on with its tools after Nuzky was started again, and not with the project's
-//! chats, whose folder keeps an empty project.
+//! The tools each conversation of the panel's OpenCode and Gemini got so far, in a file `nuzky mcp` reads (`OFFERED_VAR`,
+//! `GIVEN_VAR`). It is kept in Nuzky's data, so a chat goes on with its tools after Nuzky was started again, and not with
+//! the project's chats, whose folder keeps an empty project.
 use crate::installed::TurnRequest;
 use crate::offer::{keep_offered, named};
 use serde_json::Value;
@@ -8,6 +8,14 @@ use std::path::{Path, PathBuf};
 
 fn folder(req: &TurnRequest) -> PathBuf {
     req.data.join("offered-tools")
+}
+
+fn create_folder(req: &TurnRequest) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(folder(req))
 }
 
 /// The file that names the list of `conversation`, the agent's own id of it, which may come only once the list is in use.
@@ -31,11 +39,7 @@ pub(crate) fn list(req: &TurnRequest) -> Option<PathBuf> {
 /// Starts the list of a new conversation and adds the tools the message names, which `nuzky mcp` does not see.
 pub(crate) fn start(req: &TurnRequest, list: Option<PathBuf>) -> std::io::Result<()> {
     let Some(list) = list else { return Ok(()) };
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(folder(req))?;
+    create_folder(req)?;
     let mut names = if req.resume { std::fs::read_to_string(&list)? } else { String::new() };
     let tools = req.mcp.tools.as_array().into_iter().flatten().filter_map(|tool| tool["name"].as_str());
     for name in named(&Value::from(req.prompt.text.as_str()), tools) {
@@ -44,6 +48,17 @@ pub(crate) fn start(req: &TurnRequest, list: Option<PathBuf>) -> std::io::Result
         }
     }
     keep_offered(&list, &names)
+}
+
+/// Where the list of a Gemini conversation is kept. One without a list starts an empty one: `nuzky mcp` then gives a
+/// tool's definition again before the tool runs.
+pub(crate) fn given(req: &TurnRequest) -> PathBuf {
+    list(req).unwrap_or_else(|| folder(req).join(&req.session))
+}
+
+pub(crate) fn start_given(req: &TurnRequest) -> std::io::Result<()> {
+    create_folder(req)?;
+    if req.resume && list(req).is_some() { Ok(()) } else { keep_offered(&given(req), "") }
 }
 
 /// Without the pointer the conversation's next message gets every tool.

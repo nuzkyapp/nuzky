@@ -1605,9 +1605,32 @@ fn a_client_of_short_answers_reads_a_long_transcript_whole_before_it_edits() {
     let tools = c.rpc("tools/list", json!({}))["result"]["tools"].to_string();
     assert!(tools.contains("read_more"));
 
+    c.finish();
     let project = c.dir.join("project.nuzky");
     let mut other = Client::spawn_at(std::mem::take(&mut c.dir), &project, false, Some(None));
     assert!(!other.rpc("tools/list", json!({}))["result"]["tools"].to_string().contains("read_more"));
+    other.finish();
+
+    // Gemini's prompt defines only the first tools: any other runs once its whole definition was read, also in an
+    // earlier message, and never on a guess.
+    let given = other.dir.join("given");
+    let env = [("NUZKY_ANSWER_BYTES", limit), (nuzky_agent::GIVEN_VAR, given.as_path())];
+    let mut first = Client::spawn_at_env(std::mem::take(&mut other.dir), &project, true, None, &env);
+    let run = first.call("begin_run", json!({"label":"title"}))["run_id"].clone();
+    let rename = |name: &str| json!({"run_id":run,"request_id":name,"edits":[{"type":"renameProject","name":name}]});
+    let refused = said(&mut first, "apply_edits", rename("Guessed"));
+    assert!(refused.contains("TOOL_UNREAD") && refused.contains("## apply_edits"), "{refused}");
+    assert!(said(&mut first, "apply_edits", rename("Half read")).starts_with("ANSWER_UNREAD"));
+    assert_eq!(first.call("get_state", json!({}))["name"], "Original");
+    said(&mut first, "read_more", json!({"answer":1,"part":2}));
+    first.call("apply_edits", rename("Read"));
+    said(&mut first, "get_guide", json!({"topics":["cut-list"]}));
+    assert!(said(&mut first, "use_tools", json!({"names":["relink_media"]})).starts_with("## relink_media\n"));
+    first.finish();
+    let dir = std::mem::take(&mut first.dir);
+    let mut second = Client::spawn_at_env(dir, &project, true, None, &env);
+    assert!(!said(&mut second, "get_cuts", json!({})).starts_with("TOOL_UNREAD"), "the topic gave get_cuts");
+    assert!(said(&mut second, "get_chapters", json!({})).starts_with("TOOL_UNREAD"));
 }
 
 /// Every request of an agent sends its tools again, so their size decides most of what a message uses of the user's plan
@@ -1630,7 +1653,7 @@ fn the_tools_every_request_carries_stay_small() {
     for name in ["get_guide", "get_state", "begin_run", "end_run", "get_transcript", "job"] {
         assert!(always.contains(&name), "{name} is not offered from the start: {always:?}");
     }
-    assert!(all <= 157_600, "every tool: {all} characters");
+    assert!(all <= 157_900, "every tool: {all} characters");
     assert!(first <= 36_000, "the tools offered from the start: {first} characters");
     let guide = include_str!("../../../../skills/nuzky-edit/SKILL.md").replace("\r\n", "\n");
     let graphics = include_str!("../../../../skills/nuzky-edit/motion-graphics.md").replace("\r\n", "\n").len();
@@ -1777,6 +1800,9 @@ fn a_rough_cut_cuts_captions_and_exports_in_one_call_and_one_undo_step() {
     let run = c.call("begin_run", json!({"label":"whole"}))["run_id"].clone();
     c.call("apply_edits", json!({"run_id":run,"request_id":"whole","edits":framed(1.0)}));
     c.call("end_run", json!({"run_id":run,"action":"keep"}));
+    // Without the face model wide footage stays as it is on the vertical canvas, and the agent is told.
+    let barred = c.call("rough_cut", json!({"transcript_key":key,"captions":false,"jumps":"keep"}));
+    assert!(barred["bars"].to_string().contains("black bars"), "{barred}");
     let versions = c.call("list_history", json!({}))["versions"].as_array().unwrap().len();
 
     let mut ask = json!({"transcript_key":key,"delete":[[1,1]],"delete_hesitations":[2],"project_name":"Kamera",
@@ -1788,6 +1814,7 @@ fn a_rough_cut_cuts_captions_and_exports_in_one_call_and_one_undo_step() {
     ask["corrections"][0]["expected"] = json!("stojí");
     let cut = c.call("rough_cut", ask);
     assert_eq!(cut["words_corrected"], 1, "{cut}");
+    assert!(cut["slips_left"].is_null(), "{cut}");
     let (before, after) =
         (cut["cut"]["duration_us"]["before"].as_i64().unwrap(), cut["cut"]["duration_us"]["after"].as_i64().unwrap());
     assert!(after < before - 400_000, "{cut}");
@@ -1806,6 +1833,8 @@ fn a_rough_cut_cuts_captions_and_exports_in_one_call_and_one_undo_step() {
     let export = wait_job(&mut c, &cut["export"], Duration::from_secs(120), |_| false);
     assert_eq!(export["status"], "done", "{export}");
     assert!(c.dir.join("cut.mp4").is_file());
+    c.call("undo_run", json!({"run_id":cut["undo_run_id"]}));
+    assert_eq!(c.call("get_state", json!({}))["canvas"]["width"], 1080, "its agent can take it back");
     c.finish();
 }
 

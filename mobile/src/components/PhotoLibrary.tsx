@@ -11,10 +11,12 @@ import {
 } from 'expo-media-library/next';
 import { Folder, Images } from 'lucide-react-native';
 import { useCallback, useEffect, useState } from 'react';
-import { FlatList, Linking, Platform, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { FlatList, Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { showActionSheet } from '../ActionSheet';
 import { call, fail, fileUri } from '../engine';
+import { useLayout, useRoom } from '../layout';
 import type { Source } from '../importMedia';
 import { FIXED_TEXT, color, font, gallery, time } from '../theme';
 import type { Project } from '../types';
@@ -38,6 +40,8 @@ export type Pick = {
   picture: string | null;
   durationUs: number;
   kind: 'video' | 'image' | 'audio';
+  /** The file's name, where the system tells it. */
+  name?: string;
 };
 
 export const fromLibrary = (item: AssetMetadata): Pick => ({
@@ -47,6 +51,7 @@ export const fromLibrary = (item: AssetMetadata): Pick => ({
   picture: item.id,
   durationUs: item.mediaType === MediaType.VIDEO ? (item.duration ?? 0) * 1000 : PHOTO_US,
   kind: item.mediaType === MediaType.VIDEO ? 'video' : 'image',
+  name: item.filename ?? undefined,
 });
 
 type Asset = Project['assets'][number];
@@ -63,7 +68,7 @@ export async function fromAsset(asset: Asset): Promise<Pick> {
             () => null,
           );
   const durationUs = asset.kind === 'image' ? PHOTO_US : asset.durationUs;
-  return { key: asset.path, source: { uri: asset.path }, path: asset.path, picture, durationUs, kind: asset.kind };
+  return { key: asset.path, source: { uri: asset.path }, path: asset.path, picture, durationUs, kind: asset.kind, name: asset.name };
 }
 
 type Access = 'asking' | 'all' | 'limited' | 'denied';
@@ -134,6 +139,7 @@ export function LibraryGrid({
   onPick,
   onFiles,
   onPhotos,
+  alone,
 }: {
   library: PhotoLibrary;
   busy: boolean;
@@ -144,12 +150,16 @@ export function LibraryGrid({
   onPick: (item: Pick) => void;
   onFiles: () => void;
   onPhotos: () => void;
+  /** It has a page to itself, down to the end of the window, and Files is a button beside it. */
+  alone?: boolean;
 }) {
-  const { width } = useWindowDimensions();
+  const { width } = useRoom();
+  const { bottom } = useSafeAreaInsets();
+  const stacked = useLayout() === 'stacked';
   const tile = (width - (COLUMNS - 1) * 2) / COLUMNS;
   if (access === 'denied')
     return (
-      <View style={styles.denied}>
+      <View style={[styles.denied, stacked && styles.deniedOver, alone && styles.alone]}>
         <Text style={styles.deniedText}>Nuzky can't see your library. Pick what this project needs:</Text>
         <Button kind="raised" Icon={Images} label={`Pick from ${gallery}`} disabled={busy} onPress={onPhotos} />
         <Button kind="raised" Icon={Folder} label="Import from Files" disabled={busy} onPress={onFiles} />
@@ -161,7 +171,7 @@ export function LibraryGrid({
   return (
     <>
       {access === 'limited' && (
-        <View style={styles.limited}>
+        <View style={[styles.limited, alone && styles.alone]}>
           <Text style={styles.limitedText}>Nuzky sees only what you allowed.</Text>
           <Pressable accessibilityRole="button" onPress={allowMore} style={styles.link}>
             <Text style={styles.linkLabel}>Allow more</Text>
@@ -169,12 +179,12 @@ export function LibraryGrid({
         </View>
       )}
       <FlatList<AssetMetadata | null>
-        data={sees ? [null, ...items] : []}
+        data={sees ? (alone ? items : [null, ...items]) : []}
         style={styles.flex}
         numColumns={COLUMNS}
         keyExtractor={(item) => item?.id ?? 'files'}
         columnWrapperStyle={styles.gridRow}
-        contentContainerStyle={styles.grid}
+        contentContainerStyle={[styles.grid, alone && { paddingBottom: bottom }]}
         onEndReached={more}
         renderItem={({ item }) => {
           if (!item)
@@ -229,6 +239,9 @@ const tabular = { fontVariant: ['tabular-nums' as const] };
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   denied: { flex: 1, justifyContent: 'center', gap: 12, paddingHorizontal: 20 },
+  /** Ends over the fold of a tall window. */
+  deniedOver: { justifyContent: 'flex-start', paddingTop: 24 },
+  alone: { paddingHorizontal: 28 },
   deniedText: { color: color.fg, fontFamily: font.regular, fontSize: 15, lineHeight: 21, paddingBottom: 4 },
   link: { minHeight: 44, justifyContent: 'center', alignItems: 'center' },
   linkLabel: { color: color.accent, fontFamily: font.semibold, fontSize: 14 },

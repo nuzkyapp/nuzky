@@ -94,6 +94,9 @@ pub struct ClaudeRequest {
     /// Nuzky's tools as MCP's `tools/list` lists them; null for a question without any.
     pub tools: Value,
     pub prompt: Message,
+    /// Names the chat to OpenRouter, which then keeps it at the one provider whose cache holds it
+    /// (https://openrouter.ai/docs/guides/best-practices/prompt-caching).
+    pub session: Option<String>,
     /// The conversation as the Messages API takes it. The turn adds what it keeps once it ends.
     pub history: Arc<Mutex<Vec<Value>>>,
     pub run: Arc<dyn Tools>,
@@ -234,6 +237,9 @@ fn converse(
         // Nothing reads a question's request again, and writing to the cache costs more than plain input.
         if !question {
             body["cache_control"] = cache.clone();
+        }
+        if let Some(session) = req.session.as_ref().filter(|_| req.service == Service::OpenRouter) {
+            body["session_id"] = json!(session);
         }
         if let Some(effort) = &req.effort {
             body["output_config"] = json!({"effort": effort});

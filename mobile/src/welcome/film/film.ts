@@ -23,6 +23,8 @@ const MIDDLE = 195;
 const WIDEST = 450;
 /** How much of what a low screen has no room for goes from the top, as the words under the last rider need theirs. */
 const FROM_TOP = 0.8;
+/** The least of the take over the first cut, so the scissors show on a screen that is wider than tall. */
+const OVER_CUT = 50;
 /** Where the take is cut, from the first question to the last. */
 const CUTS = [222, 368, 510, 632];
 const EDGES = [0, ...CUTS, HEIGHT];
@@ -121,6 +123,8 @@ export class Film {
   calm = false;
   private stage: Stage = { width: 390, height: HEIGHT, top: 54, gaps: [] };
   private scale = 1;
+  /** Of the surface. expo-gl names its size only from the start, also once the window has another one. */
+  private density = 1;
   private cropped = 0;
   private left = 0;
 
@@ -185,6 +189,7 @@ export class Film {
     this.quads = new Quads(gl);
     this.pictures = files.map((file) => picture(gl, file));
     this.sized = '';
+    this.density = gl.drawingBufferWidth / this.stage.width;
     this.gl = gl;
   }
 
@@ -217,7 +222,7 @@ export class Film {
   place(stage: Stage) {
     this.stage = stage;
     this.scale = Math.max(stage.height / HEIGHT, stage.width / WIDEST);
-    this.cropped = (HEIGHT - stage.height / this.scale) * FROM_TOP;
+    this.cropped = Math.min((HEIGHT - stage.height / this.scale) * FROM_TOP, CUTS[0] - OVER_CUT);
     this.left = MIDDLE - stage.width / this.scale / 2;
     if (this.step >= 1 && this.step <= 4 && !this.clock.busy) this.part(this.step, 0);
   }
@@ -658,9 +663,9 @@ export class Film {
   draw(presents = true) {
     const { gl, stage, scale } = this;
     if (!gl) return;
-    const width = gl.drawingBufferWidth;
-    const height = gl.drawingBufferHeight;
-    const wide = Math.round(width);
+    const width = Math.round(stage.width * this.density);
+    const height = Math.round(stage.height * this.density);
+    const wide = width;
     const tall = Math.round((width * HEIGHT * scale) / stage.width);
     if (this.sized !== `${wide} ${tall}`) {
       this.take = target(gl, wide, tall);

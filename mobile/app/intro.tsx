@@ -22,7 +22,6 @@ import {
   StyleSheet,
   Text,
   View,
-  useWindowDimensions,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -33,7 +32,9 @@ import { Glass } from '../src/Glass';
 import { Import, Stopped, type Progress } from '../src/importMedia';
 import { beginWith, leavePicking, skipPicking, useIntro } from '../src/intro';
 import { Arrive, type Rect } from '../src/intro/motion';
+import { useRoom } from '../src/layout';
 import { say } from '../src/Messages';
+import { EdgeButtons } from '../src/Screen';
 import { FIXED_TEXT, LARGE_TEXT, color, font, gallery, time } from '../src/theme';
 import { Button, GlassButton } from '../src/ui';
 import { useBack } from '../src/useBack';
@@ -74,7 +75,7 @@ const placeOf = (view: ComponentRef<typeof View> | null) =>
 export default function PickVideo() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { width, height } = useWindowDimensions();
+  const { width, height } = useRoom();
   const [access, setAccess] = useState<Access>('asking');
   const [items, setItems] = useState<AssetMetadata[] | null>(null);
   const [more, setMore] = useState(false);
@@ -289,13 +290,15 @@ export default function PickVideo() {
         <Text accessibilityRole="header" maxFontSizeMultiplier={FIXED_TEXT} style={styles.title}>
           Start with a video{'\n'}of you talking
         </Text>
-        <GlassButton
-          Icon={Images}
-          iconSize={20}
-          label={`Choose where from, now ${album?.title ?? LIBRARY}`}
-          disabled={busy}
-          onPress={chooseAlbum}
-        />
+        <EdgeButtons>
+          <GlassButton
+            Icon={Images}
+            iconSize={20}
+            label={`Choose where from, now ${album?.title ?? LIBRARY}`}
+            disabled={busy}
+            onPress={chooseAlbum}
+          />
+        </EdgeButtons>
       </Animated.View>
       {access === 'denied' ? (
         <View style={styles.empty}>

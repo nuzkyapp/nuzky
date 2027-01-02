@@ -1,9 +1,10 @@
 import { useState, type ReactNode } from 'react';
-import { ScrollView, StyleSheet, useWindowDimensions } from 'react-native';
+import { ScrollView, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { useRoom } from '../layout';
 import { LockNote, HEAD_SIDEWAYS, PanelFrame, PanelHead } from './parts';
-import { useLock } from './state';
+import { useLock, usePanelSlot } from './state';
 
 /** The head and the edges of a panel. */
 const AROUND = 62;
@@ -13,8 +14,8 @@ const TOOLBAR = 70;
 const PREVIEW = 260;
 
 /** How tall the controls of a panel over the item toolbar may be, so the preview and the toolbar stay on the screen. */
-function useRoom() {
-  const { width, height } = useWindowDimensions();
+function useControlsRoom() {
+  const { width, height } = useRoom();
   const insets = useSafeAreaInsets();
   return Math.max(100, height - insets.bottom - AROUND - (width > height ? HEAD_SIDEWAYS : TOOLBAR + PREVIEW));
 }
@@ -41,13 +42,14 @@ export function ToolPanel({
   onClose?: () => void;
 }) {
   const lock = useLock();
-  const room = useRoom();
+  const room = useControlsRoom();
+  const slot = usePanelSlot();
   const [tall, setTall] = useState(0);
   return (
     <PanelFrame above={!dock}>
       <PanelHead title={title} detail={detail} mono={mono} right={right} done={done} onClose={onClose} />
       <LockNote reason={lock} />
-      {dock ? (
+      {dock || slot ? (
         children
       ) : (
         <ScrollView

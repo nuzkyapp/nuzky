@@ -9,6 +9,8 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::given::Given;
+
 /// Set by the AI panel for a client that hands on only answers up to this many bytes.
 pub const LIMIT_VAR: &str = "NUZKY_ANSWER_BYTES";
 
@@ -35,10 +37,14 @@ pub(crate) fn tool() -> Result<Tool> {
     ))
 }
 
-/// The tools of a client that gets long answers in parts, as `tool_list` lists them.
+/// The tools of a client that gets long answers in parts and definitions as it works, as `tool_list` lists them.
 pub fn tool_list() -> Result<Value> {
     let mut tools = crate::tool_list()?;
-    tools.as_array_mut().context("Tools must be a list")?.push(serde_json::to_value(tool()?)?);
+    for own in [tool()?, crate::given::tool()?] {
+        let mut own = serde_json::to_value(own)?;
+        own["_meta"]["nuzky/always"] = Value::Bool(true);
+        tools.as_array_mut().context("Tools must be a list")?.push(own);
+    }
     Ok(tools)
 }
 
@@ -48,11 +54,14 @@ struct Answer {
     unread: Vec<usize>,
     /// Whether edits wait until all of it is read; what the agent opened as a resource holds none back.
     holds_edits: bool,
+    /// The tools it defines.
+    gives: Vec<String>,
 }
 
 pub(crate) struct Parts {
     limit: usize,
     answers: Mutex<Vec<Answer>>,
+    pub given: Option<Given>,
 }
 
 /// `text` cut into pieces of at most `most` bytes, after a line or a comma where one is near the end of the piece.
@@ -76,14 +85,25 @@ fn list(parts: &[usize]) -> String {
 impl Parts {
     pub fn from_env() -> Option<Parts> {
         let limit: usize = std::env::var(LIMIT_VAR).ok()?.parse().ok()?;
-        (limit > 2 * NOTE_BYTES).then(|| Parts { limit, answers: Mutex::default() })
+        (limit > 2 * NOTE_BYTES).then(|| Parts {
+            limit,
+            answers: Mutex::default(),
+            given: Given::of_the_conversation(),
+        })
     }
 
-    /// `result` as it is when it fits, else its first part and how to read the others.
-    pub fn first(&self, of: &str, mut result: CallToolResult) -> CallToolResult {
+    fn read_whole(&self, defined: Vec<String>) {
+        if let Some(given) = self.given.as_ref().filter(|_| !defined.is_empty()) {
+            given.add(defined);
+        }
+    }
+
+    /// `result`, which defines the tools `gives`, as it is when it fits, else its first part and how to read the others.
+    pub fn first(&self, of: &str, mut result: CallToolResult, gives: Vec<String>) -> CallToolResult {
         let texts: Vec<&str> = result.content.iter().filter_map(|c| c.as_text()).map(|t| t.text.as_str()).collect();
         let text = texts.join("\n");
         if text.len() <= self.limit - NOTE_BYTES {
+            self.read_whole(gives);
             return result;
         }
         let parts = split(&text, self.limit - NOTE_BYTES);
@@ -96,7 +116,7 @@ impl Parts {
              before it ends.\n\n{}",
             parts[0]
         );
-        answers.push(Answer { of: of.to_owned(), parts, unread: (2..=count).collect(), holds_edits: true });
+        answers.push(Answer { of: of.to_owned(), parts, unread: (2..=count).collect(), holds_edits: true, gives });
         result.content.retain(|c| c.as_text().is_none());
         result.content.insert(0, ContentBlock::text(first));
         result.structured_content = None;
@@ -112,7 +132,8 @@ impl Parts {
         let parts = split(&text, self.limit - NOTE_BYTES);
         let count = parts.len();
         let mut answers = self.answers.lock().unwrap();
-        answers.push(Answer { of: uri.to_owned(), parts, unread: (1..=count).collect(), holds_edits: false });
+        let unread = (1..=count).collect();
+        answers.push(Answer { of: uri.to_owned(), parts, unread, holds_edits: false, gives: Vec::new() });
         format!(
             "[Nuzky] {uri} is too long to come at once. Read parts 1 to {count} with {READ_MORE}, answer {}.",
             answers.len()
@@ -137,25 +158,33 @@ impl Parts {
         };
         let text = format!("[Nuzky] Part {part} of {count} of answer {answer} ({}).\n\n{text}", kept.of);
         kept.unread.retain(|unread| *unread != part);
+        if kept.unread.is_empty() {
+            self.read_whole(std::mem::take(&mut kept.gives));
+        }
         CallToolResult::success(vec![ContentBlock::text(text)])
     }
 
-    /// Why `tool` may not change anything yet: an answer the agent has read only a part of.
-    pub fn refuse(&self, tool: &str, arguments: &Value) -> Option<CallToolResult> {
+    /// Why `tool` may not run yet, with the tools the refusal defines: it would change something after an answer the
+    /// agent has read only a part of, or the agent has not read what it does and takes.
+    pub fn refuse(&self, tools: &[Tool], tool: &str, arguments: &Value) -> Option<(CallToolResult, Vec<String>)> {
         // They only close or take back what is already there, so an agent can always stop.
-        if matches!(tool, "end_run" | "undo_run" | "undo_to" | "resolve_recovery")
-            || crate::rules::find(tool).is_none_or(|rules| rules.reads(arguments))
-        {
-            return None;
-        }
+        let changes = !matches!(tool, "end_run" | "undo_run" | "undo_to" | "resolve_recovery")
+            && crate::rules::find(tool).is_some_and(|rules| !rules.reads(arguments));
         let answers = self.answers.lock().unwrap();
-        let (i, answer) = answers.iter().enumerate().find(|(_, a)| a.holds_edits && !a.unread.is_empty())?;
-        Some(CallToolResult::error(vec![ContentBlock::text(format!(
-            "ANSWER_UNREAD: you have read only a part of what {} answered, so nothing was changed. Read answer {}, part {} with {READ_MORE}, then call {tool} again.",
-            answer.of,
-            i + 1,
-            list(&answer.unread)
-        ))]))
+        let waits = |a: &Answer| {
+            !a.unread.is_empty() && (a.holds_edits && changes || a.gives.iter().any(|defined| defined == tool))
+        };
+        if let Some((i, answer)) = answers.iter().enumerate().find(|(_, a)| waits(a)) {
+            let refused = CallToolResult::error(vec![ContentBlock::text(format!(
+                "ANSWER_UNREAD: you have read only a part of what {} answered, so nothing was changed. Read answer {}, part {} with {READ_MORE}, then call {tool} again.",
+                answer.of,
+                i + 1,
+                list(&answer.unread)
+            ))]);
+            return Some((refused, Vec::new()));
+        }
+        let refused = self.given.as_ref()?.refuse(tools, tool)?;
+        Some((refused, vec![tool.to_owned()]))
     }
 }
 

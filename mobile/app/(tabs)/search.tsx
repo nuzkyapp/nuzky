@@ -2,7 +2,7 @@ import { useFocusEffect, useRouter } from 'expo-router';
 import { Search as SearchIcon } from 'lucide-react-native';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { quotedAfter } from '../../../src/lib/transcript';
 import { openPanel } from '../../src/editor/state';
@@ -11,7 +11,8 @@ import { fold, matches, open, refresh } from '../../src/library';
 import type { HomeProject, Said } from '../../src/types';
 import { useHasTeams } from '../../src/teams';
 import { color, field, font, time } from '../../src/theme';
-import { Group, Row, ScreenTitle } from '../../src/ui';
+import { useTabEnd } from '../../src/Screen';
+import { Group, Row, TitleRow } from '../../src/ui';
 
 const TYPING_MS = 250;
 
@@ -53,7 +54,7 @@ function uncovered(found: Said, projects: HomeProject[]): string | null {
 
 export default function Search() {
   const router = useRouter();
-  const insets = useSafeAreaInsets();
+  const end = useTabEnd(96);
   const all = useEngine((s) => s.projects);
   const collections = useEngine((s) => s.collections);
   const hasTeams = useHasTeams();
@@ -76,7 +77,7 @@ export default function Search() {
 
   const show = async (project: HomeProject, atUs?: number) => {
     if (!(await open(project))) return;
-    router.push('/editor');
+    router.navigate('/editor');
     if (atUs === undefined) return;
     useEngine.setState((s) => ({ transport: { ...s.transport, tUs: atUs } }));
     call('seek', { tUs: atUs }).catch(() => {});
@@ -86,9 +87,7 @@ export default function Search() {
   return (
     <SafeAreaView edges={['top']} style={styles.screen}>
       <View style={styles.top}>
-        <View style={styles.titleRow}>
-          <ScreenTitle>Search</ScreenTitle>
-        </View>
+        <TitleRow title="Search" />
         <View style={styles.field}>
           <SearchIcon size={18} color={color.muted} />
           <TextInput
@@ -111,7 +110,7 @@ export default function Search() {
         contentInsetAdjustmentBehavior="never"
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
-        contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 96 }]}>
+        contentContainerStyle={[styles.content, { paddingBottom: end }]}>
         {found.length > 0 && (
           <Group title={hits.length > 0 ? 'Projects' : undefined}>
             {found.map((p) => (
@@ -153,7 +152,6 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
   top: { paddingTop: 4, paddingHorizontal: 20, gap: 16 },
   content: { paddingTop: 16, paddingHorizontal: 20, gap: 16 },
-  titleRow: { minHeight: 44, justifyContent: 'center' },
   field: {
     ...field.box,
     height: 44,

@@ -1,7 +1,7 @@
 import { FORMATS, canvasSize, formatLabel } from '../../src/lib/presets';
 import type { TimelineInfo } from '../../src/lib/types';
 import { promptText } from './ActionSheet';
-import { openPanel, useEditor } from './editor/state';
+import { openPanel, select, useEditor } from './editor/state';
 import { VOICEOVER, closeVoiceover } from './editor/voiceover';
 import { call, edit, fail, openTimeline, pauseToMove, seek, sessionEpoch, undo, useEngine } from './engine';
 import { say, sayDone } from './Messages';
@@ -59,7 +59,11 @@ export async function duplicateTimeline(timeline: TimelineInfo, format?: Format)
     const { after, now } = await change({ type: 'duplicateTimeline', timelineId: timeline.id, ...size });
     if (!size) return sayDone(`Opened “${now?.name}”, a copy of “${timeline.name}”.`, after);
     const pictures = after.project.tracks.some((t) => t.kind === 'video' && t.clips.some((c) => c.content.type === 'media'));
-    const reframe = pictures ? { label: 'Reframe', run: () => openPanel('format') } : null;
+    const openFormat = () => {
+      select(null);
+      openPanel('format');
+    };
+    const reframe = pictures ? { label: 'Reframe', run: openFormat } : null;
     sayDone(`Opened “${now?.name}”, a copy in ${formatLabel(size.width, size.height)}.`, after, reframe);
   } catch (e) {
     fail(e);

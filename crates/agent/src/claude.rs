@@ -58,6 +58,10 @@ captions and export. Load another only when this request is sure to use it, neve
 all such tools with one ToolSearch call, such as select:mcp__nuzky__build_captions,mcp__nuzky__apply_edits, in the same \
 step as other calls.";
 
+/// How long what Claude Code writes to the provider's cache lasts. A variable, as Claude Code ignores a value it does not
+/// know in `--settings` without a word.
+const CACHE_LIFETIME_VAR: &str = "CLAUDE_CODE_PROMPT_CACHE_TTL";
+
 pub(crate) fn command(req: &TurnRequest) -> Command {
     let on_demand = loads_tools_on_demand(req.version.as_deref());
     // There the instructions come from the MCP server alone, which start with the creator's own rules.
@@ -98,6 +102,7 @@ pub(crate) fn command(req: &TurnRequest) -> Command {
     .args([if req.resume { "--resume" } else { "--session-id" }, &req.session]);
     if let Some(from) = &req.fork_of {
         c.args(["--resume", from, "--fork-session"]);
+        c.env(CACHE_LIFETIME_VAR, "5m");
     }
     if let Some(model) = &req.model {
         c.args(["--model", model]);
