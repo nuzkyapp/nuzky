@@ -17,7 +17,7 @@
         {
           "name": "get_state",
           "summary": "The project as it is now: its media, tracks and clips, canvas, open run and revision. Read it before the first edit and whenever a call says something changed.",
-          "output": "`assets`, `tracks` with their `clips`, `canvas`, `duration_us`, `revision`, `open_run`, `selection` and more. A clip is a row of its `id`, `startUs`, `durationUs`, its `text` or `sourceInUs`, and its other settings where they are not the usual ones or the track's `shared_` ones. Long projects leave out the clips of a track; ask for those with `range`, and for whole clips with `clip_ids`. `untranscribed` lists the heard files whose speech is not transcribed yet. A project with several timelines also lists `timelines`, with which one is `open`. `style` is the fingerprint of the style in force: another one than you read means `get_style` again. A video made for a team also says its `team`.",
+          "output": "`assets`, `tracks` with their `clips`, `canvas`, `duration_us`, `revision`, `open_run`, `selection` and more. A clip is a row of its `id`, `startUs`, `durationUs`, its `text` or `sourceInUs`, and its other settings where they are not the usual ones or the track's `shared_` ones. Long projects leave out the clips of a track; ask for those with `range`, and for whole clips with `clip_ids`. `untranscribed` lists the heard files whose speech is not transcribed yet. A project with several timelines also lists `timelines`, with which one is `open`. `style` is the fingerprint of the style in force: another one than you read means `get_style` again. A video made for a team also says its `team`. `notes` explains the rarer fields the answer has, such as `unlinked`.",
           "errors": ["UNKNOWN_TIMELINE"],
           "arguments": {},
           "result": {
@@ -500,7 +500,7 @@
         {
           "name": "get_transcript",
           "summary": "What is said and shown, with the time of every word.",
-          "output": "`words`: a string for each sentence with a line for each word, `number start-end text` in microseconds, `?` and the probability after the times of a word that was hard to hear, and `(pause N)` after a word before a silence. With `detail: \"sentences\"`, `sentences` instead, each `first-last start-end text`. Also a `map` of the picture, the `transcript_key` and the `cuts` you can bring back; cut pauses are only counted, in `cut_pauses`, unless you pass `cut_pauses: true`. A long video comes in pages; pass `next_cursor` for the next one.",
+          "output": "`words`: a string for each sentence with a line for each word, `number start-end text` in microseconds, `?` and the probability after the times of a word that was hard to hear, and `(pause N)` after a word before a silence. With `detail: \"sentences\"`, `sentences` instead, each `first-last start-end text`. Also a `map` of the picture, the `transcript_key` and the `cuts` you can bring back; cut pauses are only counted, in `cut_pauses`, unless you pass `cut_pauses: true`. A long video comes in pages; pass `next_cursor` for the next one. When they are not empty, `notes` explains `cuts` and, on the first page, `unavailable` and `names`.",
           "errors": ["SPEECH_CHANGED", "UNKNOWN_TIMELINE"],
           "arguments": {},
           "result": {
@@ -525,7 +525,7 @@
           "summary": "Find things in the video: repeated sentences, filler words, silences, loudness, shots, beats, sentences said with emphasis, frames for a cover, or captions over a face.",
           "changes": ["nuzky"],
           "output": "Depends on `kind`. For `retakes`, each sentence starts with its words' numbers and `suggested_delete` is ready for `edit_transcript`. The kinds that read files answer with a job. What a long file's `loudness` or `beats` leave out is in `omitted`; ask for a part of the file with `range_us`.",
-          "errors": ["CANCELLED"],
+          "errors": ["CANCELLED", "AUDIO_NOT_READY", "VISION_UNAVAILABLE"],
           "arguments": {"kind": "retakes"},
           "result": {
             "fillers": [],
@@ -1135,7 +1135,7 @@
           "name": "inspect_frames",
           "summary": "See frames of the timeline as they will be exported, or of a finished export.",
           "output": "A line of JSON with the times, and a PNG with four frames a row. A last row that is not full is a second PNG.",
-          "errors": ["INVALID_RANGE", "EXPORT_NOT_DONE", "UNKNOWN_TIMELINE"],
+          "errors": ["INVALID_RANGE", "EXPORT_NOT_DONE", "UNKNOWN_TIMELINE", "MATTE_NOT_READY", "MODEL_DECLINED"],
           "arguments": {"times_us": [500000, 2000000], "width": 320},
           "result": {"text": {"labels": "seconds.microseconds", "revision": 8, "times_us": [500000, 2000000]}, "image": "PNG"}
         },

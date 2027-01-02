@@ -1678,8 +1678,8 @@ fn the_tools_every_request_carries_stay_small() {
     for name in ["get_guide", "get_state", "begin_run", "end_run", "get_transcript", "job"] {
         assert!(always.contains(&name), "{name} is not offered from the start: {always:?}");
     }
-    assert!(all <= 157_900, "every tool: {all} characters");
-    assert!(first <= 36_000, "the tools offered from the start: {first} characters");
+    assert!(all <= 149_500, "every tool: {all} characters");
+    assert!(first <= 17_500, "the tools offered from the start: {first} characters");
     let guide = include_str!("../../../../skills/nuzky-edit/SKILL.md").replace("\r\n", "\n");
     let graphics = include_str!("../../../../skills/nuzky-edit/motion-graphics.md").replace("\r\n", "\n").len();
     assert!(graphics <= 22_900, "the motion-graphics topic: {graphics} characters");
