@@ -265,7 +265,7 @@ function Stage({ project, c, startUs, endUs }: { project: Project; c: ReelCandid
 
   return (
     <>
-      <Pressable accessible={false} onPress={toggle} style={[styles.stage, { width, height }, place && [styles.stageBeside, { left: place.left + (place.width - width) / 2, top: (place.height - height) / 2 }]]}>
+      <Pressable accessible={false} onPress={toggle} style={[styles.stage, { width, height }, place && [styles.stageBeside, { left: place.left + (place.width - width) / 2, top: place.top + (place.height - height) / 2 }]]}>
         <Preview style={StyleSheet.absoluteFill} />
         {kept && <CropGuide {...kept} />}
       </Pressable>
