@@ -101,7 +101,7 @@ export default function RecordYourself() {
       await leaveWork();
       await beginWith(await keep(file, `Video of me${/\.\w+$/.exec(film.uri)?.[0] ?? '.mp4'}`));
       router.dismissTo('/');
-      router.push('/editor');
+      router.navigate('/editor');
     } catch (e) {
       if (!dropped.current && String(e) !== 'Error') fail(e);
       setPhase('ready');

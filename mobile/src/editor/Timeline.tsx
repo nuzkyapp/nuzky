@@ -774,7 +774,10 @@ export function Timeline({ project, bottomInset, compact: low, strip, missing, o
                 right={x(durationUs)}
                 view={view}
                 label="Add text"
-                onPress={() => openPanel('text')}
+                onPress={() => {
+                  select(null);
+                  openPanel('text');
+                }}
               />
             )}
             {!compact && (
