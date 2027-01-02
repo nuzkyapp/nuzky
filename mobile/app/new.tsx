@@ -149,11 +149,11 @@ export default function NewProject() {
       <NavBar
         left={<GlassButton Icon={X} label="Close" onPress={() => router.back()} />}
         title="New project"
-        subtitle={sees ? library.title : undefined}
+        subtitle={sees && !page ? library.title : undefined}
         right={
           sees ? (
             <>
-              <GlassButton Icon={Images} label="Choose an album" onPress={library.chooseAlbum} />
+              <GlassButton Icon={Images} label={page ? `Choose an album, now ${library.title}` : 'Choose an album'} onPress={library.chooseAlbum} />
               {page && <GlassButton Icon={Folder} label="Import from Files" disabled={busy} onPress={() => addFiles('pickFiles')} />}
             </>
           ) : undefined
@@ -253,7 +253,7 @@ export default function NewProject() {
           </View>
         )}
         {page && chosen.length === 0 && <View style={styles.flex} />}
-        <View style={styles.formatRow}>
+        <View style={[styles.formatRow, page && styles.formatBeside]}>
           <Text style={styles.formatLabel}>Format</Text>
           <Segmented
             label="Format"
@@ -316,10 +316,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     gap: 16,
   },
-  barBeside: { minHeight: 44, paddingHorizontal: 0 },
+  barBeside: { minHeight: 44, marginTop: 4, paddingHorizontal: 0 },
   templateBeside: { marginHorizontal: 0, marginTop: 8, marginBottom: 0 },
   filterBeside: { paddingTop: 22, paddingHorizontal: 28, paddingBottom: 18 },
-  panelBeside: { flex: 1, backgroundColor: 'transparent', borderTopWidth: 0, paddingTop: 6, paddingHorizontal: 0, paddingBottom: 41 },
+  panelBeside: { flex: 1, backgroundColor: 'transparent', borderTopWidth: 0, paddingTop: 1, paddingHorizontal: 0, paddingBottom: 41 },
   summary: { flexDirection: 'row', justifyContent: 'space-between', gap: 12, paddingHorizontal: 6, marginBottom: -4 },
   order: { flexShrink: 1, color: color.muted, fontFamily: font.regular, fontSize: 14, lineHeight: 20, ...tabular },
   orderLength: { color: color.fg, fontFamily: font.semibold, fontSize: 14, lineHeight: 20, ...tabular },
@@ -353,6 +353,7 @@ const styles = StyleSheet.create({
   totalLength: { color: color.fg, fontFamily: font.bold, fontSize: 20, letterSpacing: -0.3, ...tabular },
   totalCount: { color: color.muted, fontFamily: font.medium, fontSize: 12, ...tabular },
   formatRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  formatBeside: { paddingLeft: 6 },
   formatLabel: { color: color.fg, fontFamily: font.medium, fontSize: 15 },
   formats: { borderRadius: 16 },
   formatSegment: { borderRadius: 13 },
