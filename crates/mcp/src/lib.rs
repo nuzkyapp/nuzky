@@ -30,6 +30,7 @@ mod limits;
 mod media;
 mod mix;
 pub mod model_download;
+mod notes;
 mod offered;
 pub mod online_speech;
 pub mod own_voices;
@@ -215,6 +216,55 @@ fn slim(schema: &mut Value) {
     }
 }
 
+/// Arguments whose null says something other than leaving them out.
+const NULL_MEANS: &[(&str, &str)] = &[("build_captions", "anim_in"), ("build_captions", "anim_out")];
+
+/// Leaves out of a tool's arguments what the server holds to either way (`parse` refuses an unknown argument, a negative
+/// count and a wrong type, and takes null as left out) and every request would carry again.
+/// `additionalProperties: true` is none of them: without it some of OpenRouter's providers drop the fields a schema does
+/// not list.
+fn lean(tool: &str, schema: &mut Value) {
+    spare_checks(schema);
+    for (name, field) in schema.get_mut("properties").and_then(Value::as_object_mut).into_iter().flatten() {
+        if !NULL_MEANS.contains(&(tool, name.as_str())) {
+            spare_null(field);
+        }
+    }
+}
+
+fn spare_checks(schema: &mut Value) {
+    let Some(object) = schema.as_object_mut() else { return };
+    object.retain(|key, value| match key.as_str() {
+        "additionalProperties" => *value != false,
+        "default" => *value != false && *value != serde_json::json!([]) && *value != serde_json::json!({}),
+        "minimum" => value.as_u64() != Some(0),
+        _ => true,
+    });
+    if let Some(items) = object.get_mut("items") {
+        spare_checks(items);
+    }
+    if let Some(fields) = object.get_mut("properties").and_then(Value::as_object_mut) {
+        fields.values_mut().for_each(spare_checks);
+    }
+}
+
+fn spare_null(field: &mut Value) {
+    if let Some(kinds) = field.get_mut("type") {
+        if let Some(all) = kinds.as_array_mut() {
+            all.retain(|kind| kind != "null");
+        }
+        if let Some([one]) = kinds.as_array().map(Vec::as_slice) {
+            *kinds = one.clone();
+        }
+    }
+    if let Some(values) = field.get_mut("enum").and_then(Value::as_array_mut) {
+        values.retain(|value| !value.is_null());
+    }
+    if let Some(text) = field["description"].as_str().and_then(|text| text.strip_suffix(" | null")) {
+        field["description"] = text.into();
+    }
+}
+
 /// The style by name that apply_edits writes out before the engine reads the edits (`caption_styles::write_out`).
 fn name_styles(schema: &mut Value) {
     let variants = schema["$defs"]["EditCmd"]["oneOf"].as_array_mut().into_iter().flatten();
@@ -258,10 +308,11 @@ fn tool<T: JsonSchema>(name: &'static str, description: &'static str) -> Result<
     } else {
         schema_text::brief_defs(&mut schema);
     }
+    lean(name, &mut schema);
     let mut object = schema.as_object().context("Tool schema must be an object")?.clone();
     if tools::takes_timeline(name) {
         let properties = object.entry("properties").or_insert_with(|| serde_json::json!({}));
-        properties["timeline"] = serde_json::json!({"type": ["string", "null"], "description": TIMELINE_ARGUMENT});
+        properties["timeline"] = serde_json::json!({"type": "string", "description": TIMELINE_ARGUMENT});
     }
     allow_more_fields(&mut object);
     let rules = rules::find(name).with_context(|| format!("Tool {name} has no access rules"))?;
@@ -355,7 +406,7 @@ fn catalog() -> Result<Vec<Tool>> {
         tool::<params::GetGuide>("get_guide", &guide::DESCRIPTION)?,
         tool::<params::State>(
             "get_state",
-            "Read compact project assets (soundOnlyIn: \"left\" or \"right\" on a file whose prepared sound is on that side only; play it in both ears with updateClip mono), tracks and clips, thumbnails, reel_candidates (see propose_reels), imported (the CapCut draft it was opened from and what did not come over; topic capcut), timelines (only when the project has several: id, name, canvas, duration_us, clips and which is open; everything else here is of the open one, or of timeline; topic timelines), unlinked (true when the user unlinked the tracks: trimClip, deleteClips, addClip, duplicateClip, freezeFrame and speed of main-track clips then change the main track alone; topic edits), untranscribed (heard files to transcribe first; empty when all speech is ready to read), selection and playhead (empty and 0 headless), timeline-layout speech_layout_key (for apply_edits), team (the video is made for it, and its style and things hold), style (another one than get_style's last: read it again), revision, open_run and recovery_checkpoint. Times are integer microseconds; ranges are [start,end). A clip is a row [id, startUs, durationUs, text (text tracks) or sourceInUs, other settings by updateClip's names]. locked: the user locked the track, so no edit may change its clips (topic edits). A track's shared_ fields hold for its clips unless their row says otherwise. Left out: what is null, empty or as it starts (volume and speed 1, adjust and fades 0, transform centred, scale 1; not hidden, muted, locked or keepInPlace) and, with words_omitted, captions' timed words. A file without path is assets_folder/name. Past 8000 characters the tracks with the longest clips, text tracks first, give clips_omitted and clips_between_us: read a part with range (the same rows, only their files). clip_ids gives clips whole, with style, words and scene, as pasteClips takes them; read all at once. Otherwise a 3D scene is the #ids and [places] of its objects for updateGraphic.set. duration_us, caption_stats (count, max_chars, max_words) and missing_fonts (font families of text clips and covers that this computer does not have, so that text is drawn in Inter) always describe the full timeline. Use caption_stats after manual text corrections. Media source out = sourceInUs + durationUs * speed; speed 0 is a freeze frame, the frame at sourceInUs held without sound. reverse plays that part of the file from its end, sound included; ramp [{at, speed}] makes the speed move evenly between points along the clip (at 0 its start, 1 its end), and speed is then the ramp's average. The main track is magnetic: edits pack clips back-to-back from zero. Read the guide's topic with get_guide before editing.",
+            "Read the project: assets, tracks and clips, thumbnails, reel_candidates and all else that is set. Left out: what is null, empty or as it starts and, with words_omitted, captions' timed words. Times are integer microseconds; ranges are [start,end). A clip is a row [id, startUs, durationUs, text (text tracks) or sourceInUs, other settings by updateClip's names]; a track's shared_ fields hold for its clips unless their row says otherwise. A file without path is assets_folder/name. Tracks too long for one answer give clips_omitted and clips_between_us: read a part with range (the same rows, only their files). clip_ids gives clips whole, with style, words and scene, as pasteClips takes them; read all at once. untranscribed: heard files to transcribe first; empty when all speech is ready to read. style: another one than get_style's last means read it again. selection and playhead are empty and 0 without the app. Use caption_stats after manual text corrections. Media source out = sourceInUs + durationUs * speed. The main track is magnetic: edits pack clips back-to-back from zero. notes says what a rarer field means. Read the guide's topic with get_guide before editing.",
         )?,
         tool::<params::Begin>(
             "begin_run",
@@ -387,7 +438,7 @@ fn catalog() -> Result<Vec<Tool>> {
         )?,
         tool::<params::Import>(
             "import_media",
-            "Probe existing local file paths, or ids of list_team_images, and add assets through the owning run. Relative paths resolve beside the project. Optional request_id: reuse it with the same paths after a save failure to finish the original import without adding the assets twice. Returns asset_ids, and without_sound [{asset_id, reason}] for videos added without sound because Nuzky cannot play theirs; tell the user the reason. Follow with addClip edits to place them in the video, or put an image such as a logo on a cover with setThumbnail overlays, which leaves the video as it is. No uploads, downloads or automatic insertion. For a picture on the web, use import_web_image.",
+            "Add existing local files, or ids of list_team_images, to the project's media through the owning run; relative paths resolve beside the project. Returns asset_ids, and without_sound [{asset_id, reason}] for videos whose sound Nuzky cannot play; tell the user the reason. Place them with addClip edits, or put an image such as a logo on a cover with setThumbnail overlays, which leaves the video as it is. For a picture on the web, use import_web_image.",
         )?,
         tool::<params::Relink>(
             "relink_media",
@@ -420,7 +471,7 @@ fn catalog() -> Result<Vec<Tool>> {
         tool::<params::AddSticker>("add_sticker", &STICKER_DESCRIPTION)?,
         tool::<params::Inspect>(
             "inspect_frames",
-            "Render 1–16 timeline times_us as one or two PNG contact sheets with timestamp labels and revision. Or, instead of times_us, sample: \"changes\" picks the frames itself: in range_us=[start,end) (whole timeline by default) it looks at a candidate every 0.25 s (at most 120, further apart in a longer range; candidate_every_us), compares their perceptual hashes and keeps a frame only if it differs from each of the last four kept by more than min_change of 64 bits (default 16; gestures within one shot mostly stay below it, a cut to other footage is 30 or more), at most max_frames (1-16, default 16) per page. It returns times_us of the kept frames, skipped (candidates that looked like a kept frame) and next: pass it as cursor, with sample and without range_us or min_change, for the next page without repeats; null when the range is done. A static talking head gives one frame per shot. export_job_id, the job_id of a finished export_video you started, shows times_us of the exported file itself, decoded from the file rather than rendered from the timeline; only times_us (inside the file) and width go with it. width is per-frame pixels (96–1280; default 320). safe_area=true overlays translucent unsafe margins on vertical canvases to check captions and faces. clip_id of a motion graphic shows frames across the whole graphic over its footage instead, or at times_us, with its findings, contrast [{node, at, time_us, contrast, lowest}] of each text against what is behind it while it shows whole (WCAG ratio, the median and the lowest tenth of the pixels, its shadow not counted) and motion [{node, enter, settle, overshoot, peak_speed, peak_scale, peak_turn, peak_tilt, trim, reveal, value}] of each node that moves, with trim, reveal and value at each frame; only times_us, width and safe_area go with it. Clips with a background or eye contact need the person found or the eyes measured in their frames first: MATTE_NOT_READY names the job doing it; wait with job action wait, then inspect again. When the face and person models are missing, keep waiting while the open app asks the user (phase waiting_for_user); after MODEL_DECLINED carry on without tools that need them. Missing media or times outside the timeline are errors.",
+            "Render 1–16 timeline times_us as one or two PNG contact sheets with timestamp labels and revision. Or, instead of times_us, sample: \"changes\" picks the frames that differ itself in range_us=[start,end) (whole timeline by default), at most max_frames (1-16, default 16) a page; a static talking head gives one frame per shot. It returns their times_us and next: pass it as cursor, with sample and without range_us or min_change, for the next page; null when the range is done. export_job_id, the job_id of a finished export_video you started, shows times_us of the exported file itself; only times_us (inside the file) and width go with it. width is per-frame pixels (96–1280; default 320). safe_area=true overlays translucent unsafe margins on vertical canvases to check captions and faces. clip_id of a motion graphic shows frames across the whole graphic over its footage instead, or at times_us, with its findings, contrast and motion (topic motion-graphics); only times_us, width and safe_area go with it.",
         )?,
         tool::<params::Activity>(
             "activity",
@@ -432,7 +483,7 @@ fn catalog() -> Result<Vec<Tool>> {
         )?,
         tool::<params::Analyze>(
             "analyze",
-            "Local analysis, by kind. The guide's topic named with a kind (get_guide) says what its result means and what to do with it.\n\nOf the whole timeline, without asset_id, answering at once with words numbered exactly as get_transcript (same transcript_key); TRANSCRIPT_MISSING while a heard clip is untranscribed:\n- retakes (topic cut; takes and takes_key: topic restore): groups of attempts at one sentence, also inside one sentence: sentences, keep (an index), why; fillers; maybe_fillers, yours to decide; unfinished, words said again right after; review, with a reason; suggested_delete: INCLUSIVE word ranges ready for edit_transcript delete. Sentences and fillers are from-to [what is wrong with it] text; get_transcript times the words.\n- fillers (topic cut): fillers and maybe_fillers as in retakes and hesitations {after_word,start_us,end_us}, voice of at least 0.15 s between two words of one clip.\n- emphasis (topic zoom): zooms {from,to,start_us,end_us,text,score,scale}, sentences of 1.2-8 s and three words or more, loudness against the median sentence; scale 1.15-1.3 by score.\nAUDIO_NOT_READY names a job that prepares the sound of the files; wait with job action wait, then analyze again.\n\nOf the whole timeline, without asset_id, as a job (wait with job action wait):\n- covered_faces (topic reframe; read-only): covered [{clip_id, kind (caption, text, sticker or graphic), label, start_us, end_us, time_us, face, layer, suggestion}] in timeline time; face and layer are [x,y,w,h] canvas pixels; suggestion {layer, edits}, null when no free place exists.\n- thumbnail_frames (topic cover): candidates {time_us, score, parts, faces, subject_box, crops}; parts are 0..1, higher is better; boxes are [x,y,w,h] canvas pixels. VISION_UNAVAILABLE where covers cannot run.\n- still (topic speed-through-waits): still [[start_us, end_us]], where the main track's videos do not change for 2 s or more, down to a line of small text.\n\nOf one file, with asset_id, as a job, in source microseconds:\n- silences: threshold_db, min_silence_us (400000), pad_us (120000).\n- loudness: dbfs, RMS per window_us from range_us[0] on (up to 600 values, or 3000 with window_us given), loudest [[at_us, dbfs]] in 0.1 s, integrated_lufs (null for silence) and true_peak_dbtp of the whole file.\n- scenes: threshold (0.18), min_gap_us (300000).\n- beats of a song (topic beats): bpm (folded into 78-160), confidence 0..1 (under 0.3 there is no steady beat to cut to), beats (how many), first_downbeat (index of the first beat that starts a 4/4 bar), steady_from_us (beats before it continue its grid back through an intro), beats_us from index first_listed on (past 64 beats only those in range_us), drops [{beat, at_us, rise_db}] and sections [{beat, at_us, level_db}].\n- fillers: hesitation sounds, filler words and stutters in the file's stored words and hesitations; transcribe first.",
+            "Local analysis, by kind. The guide's topic named with a kind (get_guide) says what its result means and what to do with it.\n\nOf the whole timeline, without asset_id, answering at once with words numbered as in get_transcript (same transcript_key); TRANSCRIPT_MISSING while a heard clip is untranscribed:\n- retakes (topic cut; takes and takes_key: topic restore): groups of attempts at one sentence, with keep (an index) and why, fillers, unfinished and review, each from-to [what is wrong with it] text; maybe_fillers are yours to decide; suggested_delete: INCLUSIVE word ranges ready for edit_transcript delete.\n- fillers (topic cut): fillers and maybe_fillers, and hesitations {after_word,start_us,end_us}, voice of at least 0.15 s between two words of one clip.\n- emphasis (topic zoom): zooms on the sentences said loudest.\n\nOf the whole timeline, without asset_id, as a job (wait with job action wait): covered_faces (topic reframe), thumbnail_frames (topic cover), still (topic speed-through-waits).\n\nOf one file, with asset_id, as a job, in source microseconds: silences (threshold_db, min_silence_us 400000, pad_us 120000), loudness (range_us, window_us), scenes (threshold 0.18, min_gap_us 300000), beats (topic beats; range_us), fillers (transcribe first).",
         )?,
         tool::<params::SegmentSubject>(
             "segment_subject",
@@ -476,7 +527,7 @@ fn catalog() -> Result<Vec<Tool>> {
         )?,
         tool::<params::GetTranscript>(
             "get_transcript",
-            "Read what the video says and shows: transcript_key, revision, map, words: a string per sentence with a line per word, i start_us-end_us text (\"7 905000-1200000 laptop.\"), ?p after the times if recognition was unsure (under 0.6), (pause N) before N>=300000 us of silence, with its speed if sped up; untranscribed asset ids, and unavailable [{asset_id, kind, reason}] for those whose words cannot show: kind missing (the file is gone; relink_media brings its words and corrections back), unreadable (the file or its transcript cannot be read, reason says why) or changed (words of it were corrected, but no transcript matches the file now; transcribing it again recognises it anew). Tell the user the reason; never transcribe a missing file. map says what the timeline shows as it is now, and files not used yet: each view with its faces, free places for text, faults and writing, what changes or where a hand reaches and when, smiles and the loudest sentences. i/from/to are global zero-based INCLUSIVE word indices valid for this transcript_key. Sentences split at phrase punctuation or gaps >=600000 us. range_us=[start,end) gives the whole sentences in it, not renumbered. A page has at most about 45000 characters: while next_cursor is not null, pass it as cursor with the same range_us and detail, and read every page before choosing cuts. Read long videos cheaply with detail: \"sentences\" (sentences, each from-to start_us-end_us text, instead of words) and limit (1-500 a page), and words only to cut inside one. Use word indices with edit_transcript; never map source times by hand. names lists how the user spells names they say, such as tools or brands, saved in the app (Settings › Models › Names); recognition made after a name was saved reads it as a hint, which makes the spelling likelier, never certain. A word that sounds like one of them but reads otherwise was probably misheard: check its sentence and fix it with correct_words; leave an ordinary word that only looks alike. names_error says why the user's saved names could not be read. cuts lists what cuts of the transcript (the user's too) took out and can still bring back: {id, kind (retake, filler, hesitation, manual), at_us (where it lies now), duration_us, text (the words it took)}; cut pauses are only counted, in cut_pauses, unless cut_pauses: true. On a page, a cut comes with the sentence after it. Bring one back with apply_edits {\"type\":\"restoreSpeechCuts\",\"ids\":[...]} in a run.",
+            "Read what the video says and shows. words: a string per sentence with a line per word, i start_us-end_us text (\"7 905000-1200000 laptop.\"), ?p after the times if recognition was unsure (under 0.6), (pause N) before N>=300000 us of silence, with its speed if sped up. detail: \"sentences\" gives sentences instead, each from-to start_us-end_us text: read long videos so, cheaply, and words only to cut inside one. i/from/to are global zero-based INCLUSIVE word indices valid for this transcript_key: use them with edit_transcript, never map source times by hand. map says what the timeline shows as it is now, and files not used yet, and when. range_us=[start,end) gives the whole sentences in it, not renumbered. While next_cursor is not null, pass it as cursor with the same range_us and detail, and read every page before choosing cuts. notes says what to do about unavailable files, the user's names and cuts that can be brought back.",
         )?,
         tool::<params::GetCuts>(
             "get_cuts",

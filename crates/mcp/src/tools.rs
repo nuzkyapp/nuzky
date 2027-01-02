@@ -36,9 +36,9 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::{
-    activity, chapters, compact, cuts, dub, findings, foresight, inputs, media, mix, online_speech, pacing, params::*,
-    phone, read_aloud, reels, team_style::Whose, team_things, transcript, translate, video_map, vision_models,
-    waveform,
+    activity, chapters, compact, cuts, dub, findings, foresight, inputs, media, mix, notes, online_speech, pacing,
+    params::*, phone, read_aloud, reels, team_style::Whose, team_things, transcript, translate, video_map,
+    vision_models, waveform,
 };
 
 pub(crate) mod alone;
@@ -627,6 +627,7 @@ impl Backend {
                     }
                     video_map::start(&self.host, &self.client.id, &project, state);
                 }
+                notes::state(&mut value);
                 Ok(value)
             }
             "begin_run" => {
@@ -1023,6 +1024,7 @@ impl Backend {
                 info["candidate_every_us"] = json!(every);
                 info["skipped"] = json!(found.skipped);
                 info["next"] = json!(found.next);
+                notes::changes(&mut info);
                 if found.times.is_empty() {
                     info["times_us"] = json!([]);
                     return Ok(CallToolResult::success(vec![ContentBlock::text(info.to_string())]));
@@ -1957,7 +1959,9 @@ impl Backend {
                 }
             };
             check_cancel(&cancel)?;
-            Ok(json!({"asset_id": asset.id, "time_basis": "source", "analysis": result}))
+            let mut answer = json!({"asset_id": asset.id, "time_basis": "source", "analysis": result});
+            notes::analysis(args.kind, &mut answer);
+            Ok(answer)
         })
     }
 
@@ -3095,6 +3099,7 @@ impl Backend {
         if let Some(map) = map {
             result["map"] = json!(map);
         }
+        notes::transcript(&mut result, from == 0);
         Ok(result)
     }
 
