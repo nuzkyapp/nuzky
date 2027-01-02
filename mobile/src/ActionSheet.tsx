@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, type ComponentRef } from 'react';
 import {
   ActionSheetIOS,
   Alert,
@@ -78,11 +78,17 @@ export function promptNumber(title: string, now: string, numbers: Numbers, onSet
   );
 }
 
+/** Android opens no keyboard for a field of a modal whose window has no focus yet, which comes shortly after it shows. */
+const WINDOW_FOCUS_MS = 100;
+
 /** Where the sheets of `showActionSheet` and `prompt` appear off iOS; the root layout holds one. */
 export function ActionSheetHost() {
   const open = useOpen((s) => s.open);
   const insets = useSafeAreaInsets();
   const [text, setText] = useState('');
+  const input = useRef<ComponentRef<typeof TextInput>>(null);
+  const windowShown = useRef(false);
+  if (!open) windowShown.current = false;
   useEffect(() => setText(open?.kind === 'prompt' ? open.value : ''), [open]);
   if (Platform.OS === 'ios' || !open) return null;
 
@@ -97,8 +103,13 @@ export function ActionSheetHost() {
     open.buttons.find((b) => b.style === 'cancel')?.onPress?.();
   };
 
+  const focusOnceShown = () => {
+    windowShown.current = true;
+    setTimeout(() => input.current?.focus(), WINDOW_FOCUS_MS);
+  };
+
   return (
-    <Modal transparent statusBarTranslucent navigationBarTranslucent animationType="fade" onRequestClose={cancel}>
+    <Modal transparent statusBarTranslucent navigationBarTranslucent animationType="fade" onShow={focusOnceShown} onRequestClose={cancel}>
       <Pressable accessibilityLabel="Close" style={styles.backdrop} onPress={cancel} />
       {open.kind === 'sheet' ? (
         <View style={[styles.sheet, { paddingBottom: insets.bottom + 8 }]}>
@@ -129,7 +140,8 @@ export function ActionSheetHost() {
           <Text style={styles.question}>{open.title}</Text>
           {!!open.message && <Text style={styles.message}>{open.message}</Text>}
           <TextInput
-            autoFocus
+            ref={input}
+            autoFocus={windowShown.current}
             multiline
             keyboardType={open.keyboard}
             value={text}
