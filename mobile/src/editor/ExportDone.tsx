@@ -544,7 +544,7 @@ const styles = StyleSheet.create({
   factsBeside: { fontSize: 14, textAlign: 'left' },
   targetsBeside: { justifyContent: 'flex-start', gap: 10, paddingVertical: 12 },
   targetsUnder: { justifyContent: 'center', gap: 10 },
-  targetBeside: { flex: 1, maxWidth: 84 },
+  targetBeside: { flexGrow: 1, flexShrink: 1, maxWidth: 84 },
   tileBeside: { width: '100%', height: 'auto', aspectRatio: 1, borderRadius: 22 },
   tabs: { paddingHorizontal: 16, paddingBottom: 8 },
   row: { flex: 1, flexDirection: 'row' },
