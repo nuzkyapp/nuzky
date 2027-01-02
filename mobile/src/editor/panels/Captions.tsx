@@ -249,6 +249,8 @@ function Start({ project, busy, children }: { project: Project; busy: boolean; c
 const NO_CLIPS: Clip[] = [];
 /** How tall a slot has to be for the row of languages over the tabs. */
 const LANGUAGE_ROOM = 330;
+/** How wide one has to be for the count of words beside three buttons in the head. */
+const DETAIL_ROOM = 330;
 /** The style new captions start in, the computer's too. */
 const FIRST_STYLE = CAPTION_STYLES[0];
 
@@ -326,7 +328,7 @@ function Made({ project, track, busy, children }: { project: Project; track: Tra
     <PanelFrame>
       <PanelHead
         title="Captions"
-        detail={facts.filter(Boolean).join(' · ')}
+        detail={alone && slot.width < DETAIL_ROOM ? undefined : facts.filter(Boolean).join(' · ')}
         right={slot && <LanguageButtons project={project} track={track} language={language} translates={alone} />}
       />
       {!alone && <Languages project={project} track={track} language={language} buttons={!slot} />}
