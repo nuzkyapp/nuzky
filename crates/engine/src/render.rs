@@ -411,7 +411,12 @@ fn placement(
             let mut ages = if style.arrive_from.is_some() {
                 letter_ages(text, words, t_us - clip.start_us)
             } else if style.word_fade {
-                word_fade_ages(text, words, t_us - clip.start_us)
+                word_fade_ages(
+                    text,
+                    words,
+                    t_us - clip.start_us,
+                    clip.duration_us - clip.anim_out.map_or(0, |out| out.duration_us),
+                )
             } else {
                 None
             };

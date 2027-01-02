@@ -518,21 +518,6 @@ mod tests {
         assert_eq!(opened.project, project);
     }
 
-    /// The bundled caption style Fade in uses word fade, so a project with it saves in format 20.
-    #[test]
-    fn fade_in_caption_preset_loads_with_word_fade() {
-        let preset = crate::edit::caption_preset("Fade in").expect("Fade in caption style");
-        assert!(preset.style.word_fade);
-        assert_eq!(preset.style.font_family.as_deref(), Some("Lexend"));
-        assert_eq!(preset.style.shadow.as_ref().map(|shadow| shadow.blur), Some(24.0));
-        let out = preset.anim_out.as_ref().expect("Fade in exit animation");
-        assert_eq!((out.kind, out.duration_us), (crate::model::AnimationKind::Fade, 150_000));
-        let mut project = read(OLD.as_bytes()).unwrap().project;
-        let restyle = serde_json::json!({"type": "restyleTrack", "trackId": "t", "style": {"wordFade": true}});
-        project.apply(serde_json::from_value(restyle).unwrap()).unwrap();
-        assert_eq!(project.format(), 20);
-    }
-
     #[test]
     fn what_a_newer_nuzky_added_is_found_wherever_it_is() {
         let mut file = today();

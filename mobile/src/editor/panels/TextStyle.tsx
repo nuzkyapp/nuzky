@@ -12,12 +12,14 @@ import {
   SHADOW,
   WEIGHT_NAMES,
   across,
+  arriveFromPatch,
   boxColorPatch,
   boxOpacity,
   boxOpacityPatch,
   nearestWeight,
   shadowPatch,
   sizeRange,
+  wordFadePatch,
   type StylePatch,
 } from '../../../../src/lib/textStyle';
 import type { TextShadow } from '../../../../src/lib/types';
@@ -173,15 +175,15 @@ export function StyleRows({ part, ...props }: StyleProps & { part: StylePart }) 
           colors(
             'Letters sharpen from',
             (s) => s.arriveFrom,
-            (c) => ({ arriveFrom: c }),
+            arriveFromPatch,
             { on: all((s) => !s.arriveFrom), patch: { arriveFrom: null } },
             [ARRIVE_FROM, ...COLORS],
           )}
         {!still && (
           <Switch
             label="Words fade in"
-            on={texts.map((s) => !!s.wordFade)}
-            onChange={(on) => onChange({ wordFade: on }, 'wordFade')}
+            on={texts.map((t) => !!t.style.wordFade)}
+            onChange={(on) => onChange(wordFadePatch(on), 'wordFade')}
           />
         )}
       </>

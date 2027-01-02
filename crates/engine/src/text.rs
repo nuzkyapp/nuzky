@@ -1549,24 +1549,31 @@ pub fn letter_ages(text: &str, words: &[CaptionWord], t_us: i64) -> Option<Vec<f
 }
 
 /// How many seconds ago each byte of `text` was said, `t_us` into its clip, negative for a word still to come: each
-/// word from when it is spoken, those of a text without word times one after another from its start. `None` once
-/// every word has faded in.
-pub fn word_fade_ages(text: &str, words: &[CaptionWord], t_us: i64) -> Option<Vec<f32>> {
-    let now = t_us as f32 / 1e6;
-    let mut ages = vec![f32::MAX; text.len()];
-    let mut assign = |range: Range<usize>, age: f32| ages[range].fill(age);
-    match word_ranges(text, words).filter(|ranges| !ranges.is_empty()) {
+/// word from when it is spoken, those of a text without word times one after another from its start, closer together
+/// in a short clip so that they are all in by the middle. None comes too late to be whole at `until_us`, when the clip
+/// starts to go. `None` once every word has faded in.
+pub fn word_fade_ages(text: &str, words: &[CaptionWord], t_us: i64, until_us: i64) -> Option<Vec<f32>> {
+    let (now, until) = (t_us as f32 / 1e6, until_us as f32 / 1e6);
+    let latest = (until - WORD_FADE_S).max(0.0);
+    let starts: Vec<(Range<usize>, f32)> = match word_ranges(text, words).filter(|ranges| !ranges.is_empty()) {
         Some(ranges) => {
-            for (word, range) in words.iter().zip(ranges) {
-                assign(range, now - word.start_us as f32 / 1e6);
-            }
+            ranges.into_iter().zip(words).map(|(range, word)| (range, word.start_us as f32 / 1e6)).collect()
         }
         None => {
-            for (i, word) in text.split_whitespace().enumerate() {
-                let start = word.as_ptr() as usize - text.as_ptr() as usize;
-                assign(start..start + word.len(), now - i as f32 * WORD_APART_S);
-            }
+            let parts: Vec<&str> = crate::writing::words(text).collect();
+            let gaps = parts.len().saturating_sub(1).max(1) as f32;
+            let apart = WORD_APART_S.min((until / 2.0 - WORD_FADE_S).max(0.0) / gaps);
+            let place = |part: &str| part.as_ptr() as usize - text.as_ptr() as usize;
+            parts
+                .iter()
+                .enumerate()
+                .map(|(i, part)| (place(part)..place(part) + part.len(), i as f32 * apart))
+                .collect()
         }
+    };
+    let mut ages = vec![f32::MAX; text.len()];
+    for (range, start) in starts {
+        ages[range].fill(now - start.min(latest));
     }
     ages.iter().any(|age| *age < WORD_FADE_S).then_some(ages)
 }
@@ -1998,7 +2005,7 @@ mod tests {
             marked: None,
         };
         let (text, words) = ("First second", [word("First", 0), word("second", 500_000)]);
-        let mut at = |t_us: i64| match word_fade_ages(text, &words, t_us) {
+        let mut at = |t_us: i64| match word_fade_ages(text, &words, t_us, 2_000_000) {
             Some(ages) => renderer.render_fading(text, &look, 1.0, 900.0, None, &[], &ages).image,
             None => renderer.render_spoken(text, &look, 1.0, 900.0, None, &[]).image,
         };
@@ -2008,7 +2015,7 @@ mod tests {
             let frame = at(t_us);
             assert_eq!((frame.width, frame.height), (whole.width, whole.height), "canvas at {t_us} µs");
         }
-        assert!(word_fade_ages(text, &words, 1_000_000).is_none(), "settled after the last word fades in");
+        assert!(word_fade_ages(text, &words, 1_000_000, 2_000_000).is_none(), "settled after the last word fades in");
         // Word 1 is partway visible at 0.08 s and word 2 is not drawn yet.
         let first_only = renderer.render_spoken("First", &look, 1.0, 900.0, None, &[]).image;
         assert!(ink(&early) > 0 && ink(&early) < ink(&first_only), "word 1 is partly faded in");
@@ -2036,9 +2043,15 @@ mod tests {
         assert!(band_ink(&mid, right_band.clone()) > 0, "word 2 has started to show at 0.58 s");
         assert!(band_ink(&mid, right_full) < band_ink(&whole, right_band), "word 2 is still fading in at 0.58 s");
         assert!(ink(&mid) < ink(&whole), "the caption is not all there yet");
-        // Without word times, words still stagger in one after another from the start.
-        assert!(word_fade_ages("one two", &[], 50_000).is_some());
-        assert!(word_fade_ages("one two", &[], 500_000).is_none());
+        // Without word times they come one after another, all of them whole well before a short clip goes, and so does
+        // a word said as it goes.
+        let typed = "seven words typed over a short caption";
+        let early = word_fade_ages(typed, &[], 100_000, 600_000).unwrap();
+        assert!(early[0] > *early.last().unwrap() && word_fade_ages(typed, &[], 320_000, 600_000).is_none());
+        assert!(word_fade_ages(text, &words, 590_000, 600_000).is_some_and(|ages| ages[0] >= WORD_FADE_S));
+        assert!(word_fade_ages(text, &words, 600_001, 600_000).is_none());
+        let japanese = word_fade_ages("今日は新しいカメラで撮影します", &[], 100_000, 2_000_000).unwrap();
+        assert!(japanese[0] > *japanese.last().unwrap(), "writing without spaces comes by phrases");
         // The last frame of the fade, and the settled caption, are the normal caption exactly.
         let last = renderer.render_fading(text, &look, 1.0, 900.0, None, &[], &[10.0; 12]).image;
         assert_eq!(last.data, whole.data, "the last frame of the fade is the caption that stays");

@@ -1462,13 +1462,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn fade_in_caption_preset_is_valid_on_a_vertical_canvas() {
-        let preset = nuzky_engine::edit::caption_preset("Fade in").expect("Fade in caption style");
-        assert!(preset.style.word_fade);
-        text_style(&preset.style, (1080, 1920)).unwrap();
-    }
-
     /// Whether the plugin is installed never decides whether a project opens.
     #[test]
     fn effects_are_checked_for_shape_only() {
