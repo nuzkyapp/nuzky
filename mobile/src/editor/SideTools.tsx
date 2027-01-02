@@ -104,7 +104,10 @@ function DockFace({ tool, open, panel, tile, style }: Look & { tool: DockTool; o
   const press = () => {
     if (why) return sayWhy(why);
     if (tool.open) return tool.open();
-    openPanel(panel === tool.id ? null : tool.id);
+    const next = panel === tool.id ? null : tool.id;
+    // The AI leaves a clip selected, whose own tools would stand in the way of one for the whole video.
+    if (next && next !== 'ai') select(null);
+    openPanel(next);
   };
   return (
     <ToolFace Icon={tool.Icon} label={tool.label} open={open} why={why} tile={tile} style={style} onPress={closing(tile, !tool.open || !!why, press)} />
@@ -123,7 +126,11 @@ function useToolRoom(removes: boolean) {
   return whole.layout === 'stacked' ? ALONG : toolsThatFit(whole, 2, removes ? 1 : 0);
 }
 
-const toggleMore = (panel: string | null) => () => openPanel(panel === MORE_TOOLS ? null : MORE_TOOLS);
+const toggleMore = (panel: string | null) => () => {
+  // Over the AI these are the whole video's tools also while a clip is selected.
+  if (panel === 'ai') select(null);
+  openPanel(panel === MORE_TOOLS ? null : MORE_TOOLS);
+};
 
 /** The tools in the capsule at the edge, with Delete under it. */
 export function SideTools(given: Given) {

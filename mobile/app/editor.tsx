@@ -143,7 +143,11 @@ export default function EditorScreen() {
   const whole = useWhole();
   const step = useStep();
   const teaches = step !== null && step !== 'whole';
-  const page = teaches ? pageOf(whole) : null;
+  const exports = useExportCovers();
+  const made = useMade((s) => !!s.open);
+  const versions = useVersions((s) => !!s.looks);
+  /** What covers the editor lays itself out in the whole window. */
+  const page = teaches && !exports && !made && !versions ? pageOf(whole) : null;
   return (
     <Region frame={page?.frame ?? null} insets={page?.insets}>
       <Editor paged={whole.layout !== 'phone' && !teaches} />

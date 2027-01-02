@@ -53,6 +53,8 @@ export function PagedEditor(props: Props) {
   const { height, insets, layout, width } = useWhole();
   const { buttons, dock, film } = places;
   const stacked = layout === 'stacked';
+  /** Panels of the whole video that are there also while a clip is selected. */
+  const ofWhole = panel === 'ai' || panel === 'project';
   const tools = { project, item, picking, panel: marked };
   return (
     <View style={styles.screen}>
@@ -130,7 +132,7 @@ export function PagedEditor(props: Props) {
                   {panel === MORE_TOOLS ? (
                     <MorePanel {...tools} />
                   ) : panel ? (
-                    <OpenTool project={project} panel={panel} item={panel === 'ai' ? null : item} picking={picking && panel !== 'ai'} />
+                    <OpenTool project={project} panel={panel} item={ofWhole ? null : item} picking={picking && !ofWhole} />
                   ) : (
                     props.silent && <SilentSong song={props.silent} />
                   )}

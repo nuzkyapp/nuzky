@@ -102,10 +102,11 @@ export default function FillShots() {
     };
   }, [files]);
 
+  const upright = !!page;
   useEffect(() => {
-    if (page) strip.current?.scrollTo({ y: Math.max(0, Math.floor(at / ACROSS) - 1) * SHOT, animated: true });
+    if (upright) strip.current?.scrollTo({ y: Math.max(0, Math.floor(at / ACROSS) - 1) * SHOT, animated: true });
     else strip.current?.scrollTo({ x: Math.max(0, at - 1) * ((width - 40) / ACROSS), animated: true });
-  }, [at, width, page]);
+  }, [at, width, upright]);
 
   const next = shots?.[at];
   const filled = shots?.filter((_, i) => picks[i]).length ?? 0;
