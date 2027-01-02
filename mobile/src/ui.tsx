@@ -224,10 +224,12 @@ type RowProps = {
 export function Row({ Icon, label, detail, value, onPress, acts, danger, disabled, reason, toggle, right, style }: RowProps) {
   const stacked = useRoom().fontScale >= LARGE_TEXT;
   const plain = !onPress && !toggle && !right;
+  /** A label of one word never breaks; beside it a long value is cut instead. */
+  const word = !stacked && !detail && !label.includes(' ');
   const end = (
     <>
       {value !== undefined && (
-        <Text numberOfLines={stacked ? undefined : 1} style={[styles.rowValue, stacked && styles.rowValueUnder]}>
+        <Text numberOfLines={stacked ? undefined : 1} style={[styles.rowValue, word && styles.rowValueCut, stacked && styles.rowValueUnder]}>
           {value}
         </Text>
       )}
@@ -237,7 +239,7 @@ export function Row({ Icon, label, detail, value, onPress, acts, danger, disable
   const body = (
     <View accessible={plain} style={[styles.row, detail || stacked ? styles.rowTall : null, (disabled || !!reason) && styles.dimmed, style]}>
       {Icon && <Icon size={18} color={danger ? color.danger : color.muted} />}
-      <View style={[styles.rowText, stacked && styles.rowStacked]}>
+      <View style={[word ? styles.rowWord : styles.rowText, stacked && styles.rowStacked]}>
         <Text style={[styles.rowLabel, danger && { color: color.danger }]}>{label}</Text>
         {detail && <Text style={styles.rowDetail}>{detail}</Text>}
         {stacked && end}
@@ -431,10 +433,12 @@ const styles = StyleSheet.create({
   row: { minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16 },
   rowTall: { minHeight: 60, paddingVertical: 8 },
   rowText: { flex: 1, gap: 2 },
+  rowWord: { flexGrow: 1 },
   rowStacked: { alignItems: 'flex-start', gap: 6 },
   rowLabel: { color: color.fg, fontFamily: font.medium, fontSize: 15 },
   rowDetail: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
   rowValue: { maxWidth: '70%', color: color.muted, fontFamily: font.regular, fontSize: 15 },
+  rowValueCut: { flexShrink: 1 },
   rowValueUnder: { maxWidth: '100%' },
   dimmed: { opacity: 0.4 },
   switch: { width: 44, height: 26, borderRadius: 13, padding: 2, backgroundColor: '#ffffff29', justifyContent: 'center' },
